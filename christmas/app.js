@@ -42,7 +42,7 @@ function tick(now){
  if(animate.checked&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
 }
 function requestDraw(){if(!frameId&&!document.hidden)frameId=requestAnimationFrame(tick);}
-function queueResize(){paintGrainBackground();clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
+function queueResize(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{paintGrainBackground();renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
 function toggleMotion(){previous=0;requestDraw();}
 animate.addEventListener('change',toggleMotion);
 phaseInput.addEventListener('input',()=>{animate.checked=false;phase=Number(phaseInput.value)/100*Math.PI*2;$('#phase-value').textContent=Math.round(Number(phaseInput.value))+'%';requestDraw();});
@@ -61,7 +61,7 @@ $('#hide').onclick=$('#show').onclick=hide;
 $('#save').onclick=()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='christmas-ink-settings.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 document.addEventListener('keydown',e=>{if(e.target.matches('input,button'))return;if(e.code==='Space'){e.preventDefault();animate.checked=!animate.checked;toggleMotion();}if(e.key.toLowerCase()==='h')hide();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();});
-window.addEventListener('ink-ready',requestDraw);
+window.addEventListener('ink-ready',requestDraw);window.addEventListener('resize',queueResize);
 // Dragging the panel changes a transform only; it never changes the type layout.
 let drag;
 $('#panel-handle').addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;const rect=$('#panel').getBoundingClientRect();drag={x:e.clientX,y:e.clientY,left:rect.left,top:rect.top};e.currentTarget.setPointerCapture(e.pointerId);});
@@ -72,15 +72,21 @@ if(matchMedia('(prefers-reduced-motion:reduce)').matches)animate.checked=false;
 if(innerWidth<700)collapse(true);
 const grainImage=new Image();
 grainImage.onload=()=>{renderer?.setGrain(grainImage);addressRenderer?.setGrain(grainImage);paintGrainBackground();requestDraw();};
-grainImage.src='textures/paper-original.jpg';
+// Fetch the full original only when the optional texture is enabled.
 function paintGrainBackground(){
  const canvas=$('#grain-background');canvas.hidden=!state.hardMix;
- if(!state.hardMix||!grainImage?.complete||!grainImage.naturalWidth)return;
+ if(state.hardMix&&!grainImage.src)grainImage.src='textures/paper-original.jpg';
+ if(!state.hardMix||!grainImage.complete||!grainImage.naturalWidth)return;
  const w=Math.round(innerWidth*devicePixelRatio),h=Math.round(innerHeight*devicePixelRatio),key=w+'/'+h+'/'+state.paper;
  if(canvas.dataset.key===key)return;canvas.dataset.key=key;canvas.width=w;canvas.height=h;
  const ctx=canvas.getContext('2d');ctx.drawImage(grainImage,0,0,w,h);const pixels=ctx.getImageData(0,0,w,h),d=pixels.data;
- const rgb=state.paper.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16));
- for(let i=0;i<d.length;i+=4){for(let c=0;c<3;c++)d[i+c]=d[i+c]+rgb[c]>=255?255:0;d[i+3]=255;}
+ const base=PrintColor.color(state.paper),lookup=PrintColor.gray,palette=PrintColor.palette;
+ // Same profile conversion and threshold as the text shader.
+ for(let i=0;i<d.length;i+=4){
+  const gray=d[i]*4;let index=0;
+  for(let c=0;c<4;c++)index=index*2+(lookup[gray+c]+base[c]>=255?1:0);
+  d[i]=palette[index*3];d[i+1]=palette[index*3+1];d[i+2]=palette[index*3+2];d[i+3]=255;
+ }
  ctx.putImageData(pixels,0,0);
 }
 sync();

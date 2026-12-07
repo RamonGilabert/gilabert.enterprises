@@ -50,3 +50,7 @@ body.hard-mix main{filter:url(#hard-mix-filter)}
 
 body.hard-mix main{filter:none;background:transparent}
 #grain-background{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
+
+/* Tighter leading keeps the headline lockup just under half the screen. */
+.type-wrap,h1{line-height:.97}
+h1{height:5.15em}

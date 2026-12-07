@@ -13,7 +13,9 @@ Static HTML, CSS, and JavaScript. Publish the `main` branch root with GitHub Pag
 - Reduced-motion preferences start with animation paused.
 - Native text remains accessible and is the fallback if WebGL fails.
 
-Controls: Space pauses, H hides the panel. Drag the panel by its header. Double-click a slider to reset it. Settings persist locally and can be downloaded as JSON.
+Hard Mix converts the original grayscale texture through the Photoshop document’s U.S. Web Coated (SWOP) v2 profile, blends in CMYK, then converts the binary CMYK result back to display RGB. The original 7952 × 5304 JPEG is preserved unchanged. The address animates at most three letters at once at a lower strength; headline letters have individual timing.
+
+Controls are hidden by default. Space pauses, H hides the panel. Drag the panel by its header. Double-click a slider to reset it. Settings persist locally and can be downloaded as JSON.
 
 ## Assets
 
