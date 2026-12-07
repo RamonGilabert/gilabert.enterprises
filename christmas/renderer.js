@@ -1,304 +1,282 @@
-/* Cached blur pyramid: expensive convolutions run only when the type size or
-   tracking changes. Animation is a single full-screen triangle and 2–3 samples. */
+/* Each letter has its own padded blur cache. Letter densities overlap before a
+   final threshold, so there are no screen-space letter boundaries to cut ink. */
 class InkRenderer {
-  constructor(canvas, title, onFailure, footer=false) {
-    this.footer=footer; this.canvas = canvas; this.title = title; this.onFailure = onFailure;
-    this.gl = canvas.getContext('webgl', { alpha:true, antialias:false,
-      depth:false, stencil:false, premultipliedAlpha:true, preserveDrawingBuffer:false,
-      powerPreference:'low-power' });
-    if (!this.gl) throw new Error('WebGL unavailable');
-    this.levels = [0, .6, 1.2, 2.2, 3.8, 6]; this.textures = [];
+  constructor(canvas,title,onFailure,footer=false){
+    this.canvas=canvas;this.title=title;this.onFailure=onFailure;this.footer=footer;
+    this.gl=canvas.getContext('webgl',{alpha:true,antialias:false,depth:false,stencil:false,premultipliedAlpha:true,preserveDrawingBuffer:false,powerPreference:'low-power'});
+    if(!this.gl)throw new Error('WebGL unavailable');
+    this.levels=[0,.6,1.2,2.2,3.8,6];this.hotspotMoving=false;
     this.init();
-    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost=true; onFailure(); });
-    canvas.addEventListener('webglcontextrestored', () => { this.lost=false; this.key=null; this.init(); this.resize(this.settings); this.canvas.hidden=false; window.dispatchEvent(new Event('ink-ready')); });
+    canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();this.lost=true;onFailure();});
+    canvas.addEventListener('webglcontextrestored',()=>{
+      try{this.lost=false;this.key=null;this.init();this.resize(this.settings);this.canvas.hidden=false;window.dispatchEvent(new Event('ink-ready'));}
+      catch(error){this.lost=true;onFailure();console.error('Ink restore:',error);}
+    });
   }
-  shader(type, source) {
-    const gl=this.gl, shader=gl.createShader(type);
-    gl.shaderSource(shader,source); gl.compileShader(shader);
-    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+  shader(type,source){
+    const gl=this.gl,shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
     return shader;
   }
-  program(fragment) {
-    const gl=this.gl, p=gl.createProgram();
-    const vs=this.shader(gl.VERTEX_SHADER, 'attribute vec2 position; varying vec2 uv; void main(){uv=position*.5+.5;gl_Position=vec4(position,0.,1.);}');
+  program(fragment,vertex){
+    const gl=this.gl,program=gl.createProgram();
+    const vs=this.shader(gl.VERTEX_SHADER,vertex||'attribute vec2 position;varying vec2 uv;void main(){uv=position*.5+.5;gl_Position=vec4(position,0.,1.);}');
     const fs=this.shader(gl.FRAGMENT_SHADER,fragment);
-    gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
-    gl.deleteShader(vs);gl.deleteShader(fs);
-    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
-    return p;
+    gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);gl.deleteShader(vs);gl.deleteShader(fs);
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+    return program;
   }
-  use(p){const gl=this.gl;gl.useProgram(p);gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);const a=gl.getAttribLocation(p,'position');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);}
+  location(program,name){return this.gl.getUniformLocation(program,name);}
+  use(program){
+    const gl=this.gl;gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,this.screenBuffer);
+    const position=gl.getAttribLocation(program,'position');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
+  }
   init(){
-    const gl=this.gl;
-    this.buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
+    const gl=this.gl;this.atlasTextures=[];this.fieldTexture=null;this.originalTexture=null;
+    this.screenBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,this.screenBuffer);
     gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+    this.glyphBuffer=gl.createBuffer();this.framebuffer=gl.createFramebuffer();
     this.blurProgram=this.program(`precision highp float;
-      varying vec2 uv; uniform sampler2D source; uniform vec2 stepSize;
+      varying vec2 uv;uniform sampler2D source;uniform vec2 stepSize;
       void main(){float value=0.;float total=0.;
         for(int i=-12;i<=12;i++){float x=float(i);float weight=exp(-x*x/32.);
           value+=texture2D(source,uv+stepSize*x).a*weight;total+=weight;}
         gl_FragColor=vec4(1.,1.,1.,value/total);}`);
     this.downsampleProgram=this.program(`precision highp float;
-      varying vec2 uv; uniform sampler2D source; uniform vec2 halfTexel;
+      varying vec2 uv;uniform sampler2D source;uniform vec2 halfTexel;
       void main(){float value=texture2D(source,uv+vec2(-halfTexel.x,-halfTexel.y)).a;
         value+=texture2D(source,uv+vec2(halfTexel.x,-halfTexel.y)).a;
         value+=texture2D(source,uv+vec2(-halfTexel.x,halfTexel.y)).a;
         value+=texture2D(source,uv+vec2(halfTexel.x,halfTexel.y)).a;
         gl_FragColor=vec4(1.,1.,1.,value*.25);}`);
-    const derivatives=gl.getExtension('OES_standard_derivatives');
-    this.drawProgram=this.program(`${derivatives?'#extension GL_OES_standard_derivatives : enable\n':''}precision highp float;
-      varying vec2 uv;
-      uniform sampler2D t0,t1,t2,t3,t4,t5,motionMap,grainMap;
-      uniform float phase,blur,spread,softness,depth,delay,original;
-      uniform float motionRows,motionTop,motionHeight,motionWidth;uniform vec4 paperCMYK,inkCMYK;
-      uniform vec2 logicalSize;uniform vec3 ink,paper;uniform float hardMix;uniform vec4 posterRect;
-      float sampleBlur(vec2 p,float r){
-        if(r<.6)return mix(texture2D(t0,p).a,texture2D(t1,p).a,r/.6);
-        if(r<1.2)return mix(texture2D(t1,p).a,texture2D(t2,p).a,(r-.6)/.6);
-        if(r<2.2)return mix(texture2D(t2,p).a,texture2D(t3,p).a,(r-1.2));
-        if(r<3.8)return mix(texture2D(t3,p).a,texture2D(t4,p).a,(r-2.2)/1.6);
-        return mix(texture2D(t4,p).a,texture2D(t5,p).a,clamp((r-3.8)/2.2,0.,1.));
+    this.glyphProgram=this.program(`precision highp float;
+      varying vec2 uv;varying vec3 params;uniform sampler2D t0,t1,t2,t3,t4,t5;
+      float sampleBlur(float r){
+        if(r<.6)return mix(texture2D(t0,uv).a,texture2D(t1,uv).a,r/.6);
+        if(r<1.2)return mix(texture2D(t1,uv).a,texture2D(t2,uv).a,(r-.6)/.6);
+        if(r<2.2)return mix(texture2D(t2,uv).a,texture2D(t3,uv).a,r-1.2);
+        if(r<3.8)return mix(texture2D(t3,uv).a,texture2D(t4,uv).a,(r-2.2)/1.6);
+        return mix(texture2D(t4,uv).a,texture2D(t5,uv).a,clamp((r-3.8)/2.2,0.,1.));
       }
       void main(){
-        // The map stores current amplitudes, not frequencies or phase offsets.
-        // Mixing neighboring amplitudes can never accumulate spatial phase waves.
-        float line=(1.-uv.y-motionTop)/motionHeight;
-        float fraction=fract(line);
-        // Keep the body of a line constant, but blend overlapping halos at the
-        // line boundary. A hard row switch would cut a descending blur in half.
-        float row=floor(line)+.5+.5*smoothstep(.84,1.,fraction)-.5*(1.-smoothstep(0.,.16,fraction));
-        row=clamp(row,.5,motionRows-.5);
-        vec2 motion=texture2D(motionMap,vec2(uv.x,row/(motionRows+1.))).rg;
-        float localWave=motion.r;
-        float wave=${this.footer?'localWave':'mix(.5-.5*cos(phase),localWave,delay)'};
-        float amount=${this.footer?'wave*depth':'mix(1.,wave,depth)'}*(1.-original);
-        vec2 point=uv;
-        // A single pressure per glyph: the cursor never slices through a letter.
-        float hot=motion.g*(1.-original);
-        float r=min(6.,blur*amount+hot*${this.footer?'1.2':'1.9'});
-        float inkSpread=spread*amount+hot*.38;
-        float field=sampleBlur(point,r);
-        // Lowering the isocontour expands the ink and bridges adjacent glyphs.
-        float threshold=max(.045,.5/(1.+r*.38)-inkSpread*.25);
-        float feather=min(threshold*.95,.035+softness*.22*amount);
-        ${derivatives?'feather=max(feather,min(threshold*.95,fwidth(field)*.7));':''}
-        float shaped=smoothstep(threshold-feather,threshold+feather,field);
-        float raw=texture2D(t0,uv).a;
-        float alpha=mix(raw,shaped,smoothstep(0.,.25,r+inkSpread));
-        if(hardMix>.5){
-          vec2 p=vec2(posterRect.x+uv.x*posterRect.z,1.-posterRect.y-(1.-uv.y)*posterRect.w);
-          float gray=texture2D(grainMap,p).r;
-          float tableY=(motionRows+.5)/(motionRows+1.);
-          vec4 grain=texture2D(motionMap,vec2((gray*255.+.5)/motionWidth,tableY));
-          // Photoshop Hard Mix in the reference document's inverted CMYK.
-          vec4 base=mix(paperCMYK,inkCMYK,alpha);
-          vec4 mixed=step(vec4(1.),base+grain);
-          float index=dot(mixed,vec4(8.,4.,2.,1.));
-          vec3 result=texture2D(motionMap,vec2((256.+index+.5)/motionWidth,tableY)).rgb;
-          // Keep texture inside the original ink coverage, including its soft bleed.
-          gl_FragColor=vec4(result*alpha,alpha);
-        }else gl_FragColor=vec4(ink*alpha,alpha);
+        float density=sampleBlur(params.x)*.5/params.y;
+        float spread=max(0.,(.5/(1.+params.x*.38)-params.y)*4.);
+        float effect=smoothstep(0.,.25,params.x+spread);
+        gl_FragColor=vec4(density,texture2D(t0,uv).a,density*params.z,density*effect);
+      }`, 'attribute vec2 position;attribute vec2 atlasUV;attribute vec3 inkParams;varying vec2 uv;varying vec3 params;void main(){uv=atlasUV;params=inkParams;gl_Position=vec4(position,0.,1.);}');
+    const derivatives=gl.getExtension('OES_standard_derivatives');
+    this.finalProgram=this.program(`${derivatives?'#extension GL_OES_standard_derivatives : enable\n':''}precision highp float;
+      varying vec2 uv;uniform sampler2D fieldMap,originalMap;uniform vec3 ink;uniform float original;
+      void main(){
+        float alpha;
+        if(original>.5)alpha=texture2D(originalMap,uv).a;
+        else{
+          vec4 field=texture2D(fieldMap,uv);
+          float feather=clamp(field.b/max(field.r,.0001),.003,.475);
+          ${derivatives?'feather=max(feather,min(.475,fwidth(field.r)*.7));':''}
+          float shaped=smoothstep(.5-feather,.5+feather,field.r);
+          alpha=mix(field.g,shaped,clamp(field.a/max(field.r,.0001),0.,1.));
+        }
+        gl_FragColor=vec4(ink*alpha,alpha);
       }`);
-    this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
-    this.framebuffer=gl.createFramebuffer();
+    this.glyphAttributes=['position','atlasUV','inkParams'].map(name=>gl.getAttribLocation(this.glyphProgram,name));
+    this.finalUniforms={field:this.location(this.finalProgram,'fieldMap'),originalMap:this.location(this.finalProgram,'originalMap'),ink:this.location(this.finalProgram,'ink'),original:this.location(this.finalProgram,'original')};
+    this.glyphSamplers=this.levels.map((_,i)=>this.location(this.glyphProgram,'t'+i));
     gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
   }
   texture(width,height,source){
-    const gl=this.gl,t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+    const gl=this.gl,texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     if(source){gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);}
     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
-    return t;
+    return texture;
+  }
+  packAtlas(tiles,scale,maxSize){
+    const padding=Math.ceil(4*6*this.fontSize/48*scale+4);
+    const items=tiles.map(tile=>({tile,width:Math.ceil(tile.width*scale)+padding*2,height:Math.ceil(tile.height*scale)+padding*2})).sort((a,b)=>b.height-a.height);
+    const area=items.reduce((sum,item)=>sum+item.width*item.height,0),minimum=Math.max(...items.map(item=>item.width));
+    const candidates=new Set([Math.min(maxSize,Math.ceil(Math.max(minimum,Math.sqrt(area))/64)*64),maxSize]);
+    for(let width=128;width<=maxSize;width*=2)if(width>=minimum)candidates.add(width);
+    let best;
+    for(const width of candidates){
+      if(width<minimum||width>maxSize)continue;
+      let x=0,y=0,rowHeight=0;const placements=[];
+      for(const item of items){if(x+item.width>width){x=0;y+=rowHeight;rowHeight=0;}placements.push({...item,x,y});x+=item.width;rowHeight=Math.max(rowHeight,item.height);}
+      const height=y+rowHeight;
+      if(height<=maxSize&&(!best||width*height<best.width*best.height))best={width,height,padding,placements};
+    }
+    return best;
   }
   resize(settings){
-    this.settings=settings;if(this.lost)return;
-    const gl=this.gl, rect=this.title.getBoundingClientRect();
-    const style=getComputedStyle(this.title),fontSize=parseFloat(style.fontSize),lineHeight=parseFloat(style.lineHeight);
-    // Bound GPU work independently of display DPR; retain full resolution on phones.
-    const outerPad=fontSize*.5, surfaceWidth=rect.width+outerPad*2, surfaceHeight=rect.height+outerPad*2;
+    this.settings=settings;if(this.lost||!settings)return;
+    const gl=this.gl,rect=this.title.getBoundingClientRect(),style=getComputedStyle(this.title);
+    const fontSize=parseFloat(style.fontSize),lineHeight=parseFloat(style.lineHeight),outerPad=fontSize*.5;
+    const surfaceWidth=rect.width+outerPad*2,surfaceHeight=rect.height+outerPad*2;
     const dpr=Math.min(devicePixelRatio||1,2,Math.sqrt(2200000/(surfaceWidth*surfaceHeight)));
     const w=Math.max(1,Math.round(surfaceWidth*dpr)),h=Math.max(1,Math.round(surfaceHeight*dpr));
     this.originX=rect.left-outerPad;this.originY=rect.top-outerPad;
-    this.posterRect=[(rect.left-outerPad)/innerWidth,(rect.top-outerPad)/innerHeight,surfaceWidth/innerWidth,surfaceHeight/innerHeight];
-    if(this.key===`${w}/${h}/${fontSize}/${settings.tracking}`)return;
-    this.key=`${w}/${h}/${fontSize}/${settings.tracking}`;
-    this.canvas.width=w;this.canvas.height=h;this.width=w;this.height=h;
-    this.logicalSize=[surfaceWidth/fontSize*48,surfaceHeight/fontSize*48];
+    const key=[w,h,fontSize,lineHeight,settings.tracking,rect.width,rect.height].join('/');
+    if(this.key===key)return;this.key=key;
+    this.fontSize=fontSize;this.surfaceWidth=surfaceWidth;this.surfaceHeight=surfaceHeight;
+    this.width=w;this.height=h;this.canvas.width=w;this.canvas.height=h;
     const mask=document.createElement('canvas');mask.width=w;mask.height=h;const ctx=mask.getContext('2d');
     ctx.scale(dpr,dpr);ctx.fillStyle='#fff';ctx.textBaseline='alphabetic';
-    ctx.font=`${this.footer?600:500} ${fontSize}px DaVinci`;ctx.letterSpacing=`${settings.tracking*fontSize/48}px`;
-    const metrics=ctx.measureText('Hg');
-    const asc=metrics.fontBoundingBoxAscent||fontSize*.9,desc=metrics.fontBoundingBoxDescent||fontSize*.25;
-    const base=(lineHeight-asc-desc)/2+asc;
-    const lines=this.footer?[this.title.textContent]:['On the twelfth of','December at half','past six in the','afternoon a new'];
-    const pad=(this.footer?0:fontSize*.15)+outerPad;
-    lines.forEach((line,i)=>ctx.fillText(line,pad,pad+base+i*lineHeight));
-    if(!this.footer){ctx.font=`italic 500 ${fontSize}px DaVinci`;ctx.fillText('tradition',pad,pad+base+4*lineHeight);
-    const italicWidth=ctx.measureText('tradition').width;
-    ctx.font=`500 ${fontSize}px DaVinci`;ctx.fillText(' begins.',pad+italicWidth,pad+base+4*lineHeight);}
-    this.textures.forEach(t=>gl.deleteTexture(t));if(this.motionTexture)gl.deleteTexture(this.motionTexture);
-    this.motionTexture=this.makeMotionMap(ctx,fontSize,lineHeight,pad,outerPad,base,w,h,dpr);
-    this.textures=[this.texture(w,h,mask)];
-    // Large glyphs need an antialiased mask pyramid before convolution. Spacing
-    // Gaussian taps several pixels apart skips thin strokes and produces combs.
-    const sources=[{texture:this.textures[0],width:w,height:h}];
-    const maxSigma=this.levels.at(-1)*fontSize/48*dpr;
+    const regular=`${this.footer?600:500} ${fontSize}px DaVinci`,italic=`italic 500 ${fontSize}px DaVinci`;
+    ctx.font=regular;ctx.letterSpacing=`${settings.tracking*fontSize/48}px`;
+    const metrics=ctx.measureText('Hg'),asc=metrics.fontBoundingBoxAscent||fontSize*.9,desc=metrics.fontBoundingBoxDescent||fontSize*.25;
+    const base=(lineHeight-asc-desc)/2+asc,pad=outerPad+(this.footer?0:fontSize*.15);
+    const lines=this.footer?[[{text:this.title.textContent,font:regular}]]:[
+      [{text:'On the twelfth of',font:regular}],[{text:'December at half',font:regular}],
+      [{text:'past six in the',font:regular}],[{text:'afternoon a new',font:regular}],
+      [{text:'tradition',font:italic},{text:' begins.',font:regular}]
+    ];
+    const previous=this.glyphs||[],tiles=new Map();this.glyphs=[];
+    lines.forEach((segments,line)=>{
+      let segmentX=pad;const baseline=pad+base+line*lineHeight;
+      for(const segment of segments){
+        ctx.font=segment.font;ctx.fillText(segment.text,segmentX,baseline);
+        Array.from(segment.text).forEach((char,index)=>{
+          if(!/\S/.test(char))return;
+          const metric=ctx.measureText(char),prefix=ctx.measureText(segment.text.slice(0,index+1)).width;
+          const left=Number.isFinite(metric.actualBoundingBoxLeft)?metric.actualBoundingBoxLeft:0;
+          const right=Number.isFinite(metric.actualBoundingBoxRight)?metric.actualBoundingBoxRight:metric.width;
+          const ascent=Number.isFinite(metric.actualBoundingBoxAscent)?metric.actualBoundingBoxAscent:fontSize*.75;
+          const descent=Number.isFinite(metric.actualBoundingBoxDescent)?metric.actualBoundingBoxDescent:fontSize*.2;
+          const tileKey=segment.font+'\n'+char;
+          if(!tiles.has(tileKey))tiles.set(tileKey,{char,font:segment.font,left,ascent,width:Math.max(.1,left+right),height:Math.max(.1,ascent+descent)});
+          const tile=tiles.get(tileKey),x=segmentX+prefix-metric.width-left,y=baseline-ascent,indexInLayout=this.glyphs.length;
+          const prior=previous[indexInLayout];
+          this.glyphs.push({char,line,x,y,width:tile.width,height:tile.height,centerX:x+tile.width*.5,centerY:y+tile.height*.5,tile,seed:prior?.seed||[Math.random(),Math.random(),Math.random()],pressure:prior?.pressure||0,amount:0});
+        });
+        segmentX+=ctx.measureText(segment.text).width;
+      }
+    });
+    if(this.footer&&(!this.footerGroups||this.footerCount!==this.glyphs.length)){
+      const shuffled=this.glyphs.map((_,index)=>index);
+      for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
+      this.footerGroups=[[],[],[]];shuffled.forEach((index,i)=>this.footerGroups[i%3].push(index));this.footerSeed=Math.random()*1000;this.footerCount=this.glyphs.length;
+    }
+    const maxSize=gl.getParameter(gl.MAX_TEXTURE_SIZE)||4096;let scale=dpr,packing;
+    for(let attempt=0;attempt<20;attempt++){
+      packing=this.packAtlas([...tiles.values()],scale,maxSize);
+      if(packing&&packing.width*packing.height<=4000000)break;
+      scale*=.8;
+    }
+    if(!packing)throw new Error('Unable to allocate letter atlas');
+    this.atlasWidth=packing.width;this.atlasHeight=packing.height;this.atlasScale=scale;this.atlasPadding=packing.padding;
+    const atlas=document.createElement('canvas');atlas.width=packing.width;atlas.height=packing.height;
+    const atlasCtx=atlas.getContext('2d');atlasCtx.scale(scale,scale);atlasCtx.fillStyle='#fff';atlasCtx.textBaseline='alphabetic';atlasCtx.letterSpacing='0px';
+    for(const item of packing.placements){
+      const tile=item.tile;tile.atlasX=item.x+packing.padding;tile.atlasY=item.y+packing.padding;
+      tile.pixelWidth=Math.ceil(tile.width*scale);tile.pixelHeight=Math.ceil(tile.height*scale);
+      tile.slot={x:item.x,y:item.y,width:item.width,height:item.height};
+      atlasCtx.font=tile.font;atlasCtx.fillText(tile.char,tile.atlasX/scale+tile.left,tile.atlasY/scale+tile.ascent);
+    }
+    this.atlasTextures.forEach(texture=>gl.deleteTexture(texture));
+    if(this.fieldTexture)gl.deleteTexture(this.fieldTexture);if(this.originalTexture)gl.deleteTexture(this.originalTexture);
+    gl.activeTexture(gl.TEXTURE0);gl.disable(gl.BLEND);
+    this.originalTexture=this.texture(w,h,mask);this.fieldTexture=this.texture(w,h);
+    this.atlasTextures=[this.texture(packing.width,packing.height,atlas)];
+    this.buildBlurCache();
+    this.glyphData=new Float32Array(this.glyphs.length*6*7);
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.glyphBuffer);gl.bufferData(gl.ARRAY_BUFFER,this.glyphData.byteLength,gl.DYNAMIC_DRAW);
+    this.title.classList.add('rendered');
+  }
+  buildBlurCache(){
+    const gl=this.gl,w=this.atlasWidth,h=this.atlasHeight,maxSigma=6*this.fontSize/48*this.atlasScale;
+    const sources=[{texture:this.atlasTextures[0],width:w,height:h}];
     gl.activeTexture(gl.TEXTURE0);gl.bindFramebuffer(gl.FRAMEBUFFER,this.framebuffer);
-    this.use(this.downsampleProgram);
-    gl.uniform1i(gl.getUniformLocation(this.downsampleProgram,'source'),0);
-    const halfTexel=gl.getUniformLocation(this.downsampleProgram,'halfTexel');
+    this.use(this.downsampleProgram);gl.uniform1i(this.location(this.downsampleProgram,'source'),0);
+    const halfTexel=this.location(this.downsampleProgram,'halfTexel');
     while(maxSigma*Math.max(sources.at(-1).width/w,sources.at(-1).height/h)>4){
       const source=sources.at(-1),width=Math.max(1,Math.ceil(source.width/2)),height=Math.max(1,Math.ceil(source.height/2));
       if(width===source.width&&height===source.height)break;
-      const texture=this.texture(width,height);
-      gl.bindTexture(gl.TEXTURE_2D,source.texture);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
-      gl.viewport(0,0,width,height);
-      gl.uniform2f(halfTexel,.5/source.width,.5/source.height);gl.drawArrays(gl.TRIANGLES,0,3);
-      sources.push({texture,width,height});
+      const texture=this.texture(width,height);gl.bindTexture(gl.TEXTURE_2D,source.texture);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);gl.viewport(0,0,width,height);
+      gl.uniform2f(halfTexel,.5/source.width,.5/source.height);gl.drawArrays(gl.TRIANGLES,0,3);sources.push({texture,width,height});
     }
-    this.use(this.blurProgram);gl.uniform1i(gl.getUniformLocation(this.blurProgram,'source'),0);
-    const step=gl.getUniformLocation(this.blurProgram,'stepSize');
+    this.use(this.blurProgram);gl.uniform1i(this.location(this.blurProgram,'source'),0);const step=this.location(this.blurProgram,'stepSize');
     for(const radius of this.levels.slice(1)){
-      const sigma=radius*fontSize/48*dpr;
-      const source=sources.find(s=>sigma*Math.max(s.width/w,s.height/h)<=4)||sources.at(-1);
-      const {width,height}=source,scaleX=width/w,scaleY=height/h;
-      const temp=this.texture(width,height),target=this.texture(width,height);
+      const sigma=radius*this.fontSize/48*this.atlasScale;
+      const source=sources.find(item=>sigma*Math.max(item.width/w,item.height/h)<=4)||sources.at(-1);
+      const {width,height}=source,temp=this.texture(width,height),target=this.texture(width,height);
       gl.viewport(0,0,width,height);gl.bindTexture(gl.TEXTURE_2D,source.texture);
       gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,temp,0);
-      // At most one texel between taps, including odd-sized pyramid levels.
-      gl.uniform2f(step,sigma*scaleX/(4*width),0);gl.drawArrays(gl.TRIANGLES,0,3);
+      gl.uniform2f(step,sigma/(4*w),0);gl.drawArrays(gl.TRIANGLES,0,3);
       gl.bindTexture(gl.TEXTURE_2D,temp);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target,0);
-      gl.uniform2f(step,0,sigma*scaleY/(4*height));gl.drawArrays(gl.TRIANGLES,0,3);
-      this.textures.push(target);gl.deleteTexture(temp);
+      gl.uniform2f(step,0,sigma/(4*h));gl.drawArrays(gl.TRIANGLES,0,3);
+      this.atlasTextures.push(target);gl.deleteTexture(temp);
     }
-    sources.slice(1).forEach(source=>gl.deleteTexture(source.texture));
-    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-    this.use(this.drawProgram);
-    this.textures.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'t'+i),i);});
-    gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.motionTexture);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'motionMap'),6);
-    this.originX=rect.left-outerPad;this.originY=rect.top-outerPad;
-    this.posterRect=[(rect.left-outerPad)/innerWidth,(rect.top-outerPad)/innerHeight,surfaceWidth/innerWidth,surfaceHeight/innerHeight];
-    if(this.grainTexture){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,this.grainTexture);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'grainMap'),7);}
-    this.title.classList.add('rendered');
-  }
-  makeMotionMap(ctx,fontSize,lineHeight,pad,outerPad,base,w,h,dpr){
-    const gl=this.gl,surfaceWidth=w/dpr,surfaceHeight=h/dpr;
-    const strings=this.footer?[this.title.textContent]:['On the twelfth of','December at half','past six in the','afternoon a new','tradition begins.'];
-    // One small texture row per line. Glyph interiors have a constant amplitude;
-    // only the narrow gaps between glyphs blend, preserving the letter shapes.
-    const width=Math.max(272,Math.ceil(surfaceWidth/fontSize*96)),height=strings.length;
-    this.motionData=new Uint8Array(width*(height+1)*4);
-    for(let i=3;i<this.motionData.length;i+=4)this.motionData[i]=255;
-    // Last row shares the sampler with the small print colour lookup tables.
-    this.motionData.set(PrintColor.gray,width*height*4);
-    for(let i=0;i<16;i++)this.motionData.set(PrintColor.palette.subarray(i*3,i*3+3),(width*height+256+i)*4);
-    this.motionWidth=width;this.motionRows=height;
-    this.motionTop=pad/surfaceHeight;this.motionHeight=lineHeight/surfaceHeight;
-    this.seeds ||= strings.map(line=>Array.from(line,()=>Array.from({length:3},()=>Math.random())));
-    this.motionLayout=strings.map((line,row)=>{
-      const glyphs=[];ctx.font=`${this.footer?600:500} ${fontSize}px DaVinci`;
-      for(let i=0;i<line.length;i++){
-        let before=0,advance=0;
-        if(!this.footer&&row===4&&i<9){ctx.font=`italic 500 ${fontSize}px DaVinci`;before=ctx.measureText(line.slice(0,i)).width;advance=ctx.measureText(line.slice(0,i+1)).width-before;}
-        else if(!this.footer&&row===4){ctx.font=`italic 500 ${fontSize}px DaVinci`;const lead=ctx.measureText('tradition').width;ctx.font=`500 ${fontSize}px DaVinci`;before=lead+ctx.measureText(line.slice(9,i)).width;advance=ctx.measureText(line.slice(9,i+1)).width-(before-lead);}
-        else{before=ctx.measureText(line.slice(0,i)).width;advance=ctx.measureText(line.slice(0,i+1)).width-before;}
-        const metric=ctx.measureText(line[i]);
-        const origin=pad+before+advance-metric.width;
-        glyphs.push({left:(origin-metric.actualBoundingBoxLeft)/surfaceWidth*width,right:(origin+metric.actualBoundingBoxRight)/surfaceWidth*width});
-      }
-      const edges=[0],fades=[0];
-      for(let i=1;i<glyphs.length;i++){
-        edges.push(Math.max(edges.at(-1),(glyphs[i-1].right+glyphs[i].left)*.5));
-        fades.push(Math.max(.75,Math.min(3,(glyphs[i].left-glyphs[i-1].right)*.5)));
-      }
-      edges.push(width);fades.push(0);
-      const first=new Uint8Array(width),second=new Uint8Array(width),blend=new Float32Array(width);
-      for(let x=0,j=0;x<width;x++){
-        while(j<glyphs.length-1&&x+.5>=edges[j+1])j++;
-        first[x]=second[x]=j;
-        if(j>0&&x+.5<edges[j]+fades[j]){first[x]=j-1;blend[x]=(x+.5-edges[j]+fades[j])/(2*fades[j]);}
-        else if(j<glyphs.length-1&&x+.5>edges[j+1]-fades[j+1]){second[x]=j+1;blend[x]=(x+.5-edges[j+1]+fades[j+1])/(2*fades[j+1]);}
-      }
-      return {centers:glyphs.map(g=>(g.left+g.right)*.5/width*surfaceWidth),centerY:pad+base+row*lineHeight-fontSize*.3,pressure:new Float32Array(line.length),first,second,blend,values:new Float32Array(line.length),letters:Array.from(line).flatMap((c,i)=>/\S/.test(c)?[i]:[])};
-    });
-    if(this.footer&&!this.footerGroups){
-      const shuffled=this.motionLayout[0].letters.slice();
-      for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
-      this.footerGroups=[[],[],[]];shuffled.forEach((index,i)=>this.footerGroups[i%3].push(index));
-      this.footerSeed=Math.random()*1000;
-    }
-    gl.activeTexture(gl.TEXTURE6);const texture=this.texture(width,height+1);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height+1,0,gl.RGBA,gl.UNSIGNED_BYTE,this.motionData);
-    return texture;
+    sources.slice(1).forEach(source=>gl.deleteTexture(source.texture));gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   }
   updateMotion(phase,pointer){
-    const width=this.motionWidth,dt=pointer?.dt??1/60;
-    this.hotspotMoving=false;
-    this.motionLayout.forEach((line,row)=>{
-      const values=line.values;
-      if(this.footer){
-        values.fill(0);
-        // At most one letter in each of three shuffled groups is active.
-        // Each pulse eases in and out, with a resting interval before relocation.
-        for(let lane=0;lane<3;lane++){
-          const time=phase/2.8+lane*.37,cycle=Math.floor(time),fraction=time-cycle;
-          if(fraction<=.1||fraction>=.82)continue;
-          const hash=Math.sin((cycle+1)*127.1+lane*311.7+this.footerSeed)*43758.5453;
-          const group=this.footerGroups[lane],index=group[Math.floor((hash-Math.floor(hash))*group.length)];
-          values[index]=Math.sin((fraction-.1)/.72*Math.PI)**2;
-        }
-      }else{
-        for(let i=0;i<values.length;i++){
-          const seed=this.seeds[row][i];
-          const angle=phase*(.55+seed[0]*.9)+seed[1]*Math.PI*2+.6*Math.sin(phase*.19+seed[2]*Math.PI*2);
-          values[i]=.5-.5*Math.cos(angle);
-        }
+    const dt=Math.max(0,Math.min(.05,pointer?.dt??1/60));this.hotspotMoving=false;
+    if(this.footer){
+      this.glyphs.forEach(glyph=>glyph.amount=0);
+      for(let lane=0;lane<3;lane++){
+        const time=phase/2.8+lane*.37,cycle=Math.floor(time),fraction=time-cycle;if(fraction<=.1||fraction>=.82)continue;
+        const group=this.footerGroups[lane];if(!group.length)continue;
+        const hash=Math.sin((cycle+1)*127.1+lane*311.7+this.footerSeed)*43758.5453;
+        this.glyphs[group[Math.floor((hash-Math.floor(hash))*group.length)]].amount=Math.sin((fraction-.1)/.72*Math.PI)**2;
       }
-      const pressure=line.pressure;
-      for(let i=0;i<pressure.length;i++){
-        const distance=pointer?Math.hypot((this.originX||0)+line.centers[i]-pointer.x,(this.originY||0)+line.centerY-pointer.y):Infinity;
-        const t=pointer?Math.min(1,distance/Math.max(1,pointer.radius)):1;
-        const target=(1-t*t*(3-2*t))*(pointer?.strength||0);
-        // Each glyph retains its own ink after the pointer moves away. Keeping
-        // pressure uniform inside the glyph prevents a travelling distortion.
-        const ease=pointer?.reduced?1:1-Math.exp(-dt*(target>pressure[i]?14:2));
-        pressure[i]+=(target-pressure[i])*ease;
-        if(Math.abs(target-pressure[i])<.001)pressure[i]=target;
-        else this.hotspotMoving=true;
-      }
-      for(let x=0;x<width;x++){
-        const a=values[line.first[x]],b=values[line.second[x]];
-        this.motionData[(row*width+x)*4]=Math.round((a+(b-a)*line.blend[x])*255);
-        const pa=pressure[line.first[x]],pb=pressure[line.second[x]];
-        this.motionData[(row*width+x)*4+1]=Math.round((pa+(pb-pa)*line.blend[x])*255);
-      }
-    });
-    const gl=this.gl;gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.motionTexture);
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,width,this.motionRows+1,gl.RGBA,gl.UNSIGNED_BYTE,this.motionData);
+    }else for(const glyph of this.glyphs){
+      const seed=glyph.seed,angle=phase*(.55+seed[0]*.9)+seed[1]*Math.PI*2+.6*Math.sin(phase*.19+seed[2]*Math.PI*2);
+      glyph.amount=.5-.5*Math.cos(angle);
+    }
+    for(const glyph of this.glyphs){
+      const distance=pointer?Math.hypot(this.originX+glyph.centerX-pointer.x,this.originY+glyph.centerY-pointer.y):Infinity;
+      const t=pointer?Math.min(1,distance/Math.max(1,pointer.radius)):1,target=(1-t*t*(3-2*t))*(pointer?.strength||0);
+      const ease=pointer?.reduced?1:1-Math.exp(-dt*(target>glyph.pressure?14:2));glyph.pressure+=(target-glyph.pressure)*ease;
+      if(Math.abs(target-glyph.pressure)<.001)glyph.pressure=target;else this.hotspotMoving=true;
+    }
   }
-  setGrain(image){
-    this.grainImage=image;const gl=this.gl;if(this.grainTexture)gl.deleteTexture(this.grainTexture);
-    gl.activeTexture(gl.TEXTURE7);this.grainTexture=this.texture(image.width,image.height,image);
-    this.use(this.drawProgram);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'grainMap'),7);
+  fillGlyphData(settings,phase){
+    const globalWave=.5-.5*Math.cos(phase),data=this.glyphData,scale=this.atlasScale;let offset=0;
+    for(const glyph of this.glyphs){
+      const wave=this.footer?glyph.amount:globalWave*(1-settings.stagger)+glyph.amount*settings.stagger;
+      const amount=this.footer?wave*settings.depth:1-settings.depth+wave*settings.depth;
+      const radius=Math.min(6,settings.blur*(this.footer?1.9:1)*amount+glyph.pressure*(this.footer?1.2:1.9));
+      const spread=settings.merge*(this.footer?1.5:1)*amount+glyph.pressure*.38;
+      const threshold=Math.max(.045,.5/(1+radius*.38)-spread*.25);
+      const feather=Math.min(threshold*.95,.035+settings.softness*.22*amount)*.5/threshold;
+      const upper=this.levels.find(level=>level>=radius)??6;
+      const padPixels=Math.ceil(3*upper*this.fontSize/48*scale+2),pad=padPixels/scale,tile=glyph.tile;
+      const left=glyph.x-pad,top=glyph.y-pad,right=glyph.x+tile.pixelWidth/scale+pad,bottom=glyph.y+tile.pixelHeight/scale+pad;
+      const x0=left/this.surfaceWidth*2-1,x1=right/this.surfaceWidth*2-1,y0=1-top/this.surfaceHeight*2,y1=1-bottom/this.surfaceHeight*2;
+      const u0=(tile.atlasX-padPixels)/this.atlasWidth,u1=(tile.atlasX+tile.pixelWidth+padPixels)/this.atlasWidth;
+      const v0=1-(tile.atlasY-padPixels)/this.atlasHeight,v1=1-(tile.atlasY+tile.pixelHeight+padPixels)/this.atlasHeight;
+      glyph.radius=radius;glyph.padPixels=padPixels;
+      const quad=glyph.quad||(glyph.quad={});quad.left=left;quad.top=top;quad.right=right;quad.bottom=bottom;
+      for(let vertex=0;vertex<6;vertex++){
+        const rightSide=vertex===2||vertex===3||vertex===5,bottomSide=vertex===1||vertex===4||vertex===5;
+        data[offset++]=rightSide?x1:x0;data[offset++]=bottomSide?y1:y0;
+        data[offset++]=rightSide?u1:u0;data[offset++]=bottomSide?v1:v0;
+        data[offset++]=radius;data[offset++]=threshold;data[offset++]=feather;
+      }
+    }
   }
   draw(settings,phase,original,pointer){
-    if(this.lost||!this.textures.length)return;
-    this.updateMotion(phase,pointer);
-    const gl=this.gl,u=this.uniforms;this.use(this.drawProgram);gl.viewport(0,0,this.width,this.height);
-    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?settings[name]*1.65:settings[name]);
-    gl.uniform1f(u.spread,this.footer?settings.merge*1.35:settings.merge);gl.uniform1f(u.delay,settings.stagger);
-    gl.uniform1f(u.phase,phase);gl.uniform1f(u.original,original?1:0);
-    gl.uniform2fv(u.logicalSize,this.logicalSize);
-    gl.uniform1f(u.motionWidth,this.motionWidth);
-    gl.uniform4fv(u.paperCMYK,PrintColor.color(settings.paper).map(x=>x/255));
-    gl.uniform4fv(u.inkCMYK,PrintColor.color(settings.ink).map(x=>x/255));
-    gl.uniform1f(u.motionRows,this.motionRows);gl.uniform1f(u.motionTop,this.motionTop);gl.uniform1f(u.motionHeight,this.motionHeight);
-    const rgb=settings.ink.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16)/255);gl.uniform3fv(u.ink,rgb);
-    gl.uniform1f(u.hardMix,settings.hardMix&&this.grainTexture?1:0);
-    gl.uniform3fv(u.paper,settings.paper.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16)/255));
-    gl.uniform4fv(u.posterRect,this.posterRect);
-    gl.drawArrays(gl.TRIANGLES,0,3);
+    if(this.lost||!this.atlasTextures.length)return;
+    this.updateMotion(phase,pointer);const gl=this.gl;
+    if(!original){
+      this.fillGlyphData(settings,phase);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,this.framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.fieldTexture,0);
+      gl.viewport(0,0,this.width,this.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(this.glyphProgram);gl.bindBuffer(gl.ARRAY_BUFFER,this.glyphBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,this.glyphData);
+      const [position,atlasUV,inkParams]=this.glyphAttributes;
+      gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,28,0);
+      gl.enableVertexAttribArray(atlasUV);gl.vertexAttribPointer(atlasUV,2,gl.FLOAT,false,28,8);
+      gl.enableVertexAttribArray(inkParams);gl.vertexAttribPointer(inkParams,3,gl.FLOAT,false,28,16);
+      this.atlasTextures.forEach((texture,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,texture);gl.uniform1i(this.glyphSamplers[i],i);});
+      gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.drawArrays(gl.TRIANGLES,0,this.glyphs.length*6);gl.disable(gl.BLEND);
+      // Other attribute arrays must not reference the small full-screen buffer.
+      gl.disableVertexAttribArray(atlasUV);gl.disableVertexAttribArray(inkParams);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,this.width,this.height);this.use(this.finalProgram);
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.fieldTexture);gl.uniform1i(this.finalUniforms.field,0);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.originalTexture);gl.uniform1i(this.finalUniforms.originalMap,1);
+    const ink=settings.ink.match(/[a-f\d]{2}/gi).map(value=>parseInt(value,16)/255);gl.uniform3fv(this.finalUniforms.ink,ink);
+    gl.uniform1f(this.finalUniforms.original,original?1:0);gl.drawArrays(gl.TRIANGLES,0,3);
   }
 }

@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,hardMix:true,paper:'#f0161d',ink:'#000000'});
+const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,paper:'#c1281c',ink:'#000000'});
 const specs = [
  ['blur','Blur radius',0,6,.05,'ink',' px'],
  ['merge','Ink spread',0,1,.01,'ink',''],
@@ -14,8 +14,8 @@ let state={...defaults},phase=0,previous=0,frameId=0,renderer,addressRenderer,co
 const controls=new Map(),animate=$('#animate'),phaseInput=$('#phase');
 const pointer=new InkPointer(matchMedia('(prefers-reduced-motion:reduce)').matches);
 const presets={subtle:{blur:.7,merge:.22,softness:.12,speed:10,depth:1,stagger:.3},bleed:{blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5},melt:{blur:3.8,merge:.7,softness:.45,speed:10,depth:1,stagger:.7}};
-try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){state.hardMix=saved.textureScope==='type'?saved.hardMix!==false:true;for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
-const persist=()=>{try{localStorage.setItem('christmas-ink-v3',JSON.stringify({...state,textureScope:'type'}));}catch{}};
+try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if((key!=='paper'||saved.paperVersion===2)&&/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
+const persist=()=>{try{localStorage.setItem('christmas-ink-v3',JSON.stringify({...state,paperVersion:2}));}catch{}};
 for(const [key,label,min,max,step,section,unit]of specs){
  const row=document.createElement('div');row.className='row';
  row.innerHTML=`<label for="${key}">${label}<output id="${key}-value"></output></label><input id="${key}" type="range" min="${min}" max="${max}" step="${step}">`;
@@ -25,14 +25,12 @@ for(const [key,label,min,max,step,section,unit]of specs){
 }
 function sync(){
  for(const [key,{input,output,unit}]of controls){input.value=state[key];output.textContent=Number(state[key].toFixed(2))+unit;}
- $('#hard-mix').checked=state.hardMix;loadTypeTexture();
  const style=document.documentElement.style;
  style.setProperty('--paper',state.paper);style.setProperty('--ink',state.ink);
  style.setProperty('--tracking',`${state.tracking/48}em`);
  $('#paper-color').value=state.paper;$('#ink-color').value=state.ink;
  $('meta[name="theme-color"]').content=state.paper;
 }
-$('#hard-mix').addEventListener('change',e=>{state.hardMix=e.target.checked;sync();persist();requestDraw();});
 function tick(now){
  frameId=0;const dt=previous?Math.min((now-previous)/1000,.05):0;previous=now;
  if(animate.checked&&!compare)phase+=dt*Math.PI*2/state.speed;
@@ -94,13 +92,8 @@ $('#panel-handle').onpointerup=$('#panel-handle').onpointercancel=()=>drag=null;
 function fallback(){ $('#headline').classList.remove('rendered');$('#ink-canvas').hidden=true;cancelAnimationFrame(frameId);frameId=0; }
 if(matchMedia('(prefers-reduced-motion:reduce)').matches)animate.checked=false;
 if(innerWidth<700)collapse(true);
-const grainImage=new Image();
-grainImage.onload=()=>{renderer?.setGrain(grainImage);addressRenderer?.setGrain(grainImage);requestDraw();};
-// The unchanged original is used only inside the letter masks.
-function loadTypeTexture(){if(state.hardMix&&!grainImage.src)grainImage.src='textures/paper-original.jpg';}
-
 sync();
 Promise.all([document.fonts.load('500 48px DaVinci'),document.fonts.load('italic 500 48px DaVinci'),document.fonts.load('600 14px DaVinci')]).then(()=>{
- try{renderer=new InkRenderer($('#ink-canvas'),$('#headline'),fallback);renderer.resize(state);addressRenderer=new InkRenderer($('#address-canvas'),$('#address'),()=>{$('#address').classList.remove('rendered');$('#address-canvas').hidden=true;},true);addressRenderer.resize(state);if(grainImage.complete&&grainImage.naturalWidth){renderer.setGrain(grainImage);addressRenderer.setGrain(grainImage);}new ResizeObserver(queueResize).observe($('#address'));requestDraw();new ResizeObserver(queueResize).observe($('#headline'));new IntersectionObserver(entries=>{typeVisible=entries[0].isIntersecting;if(!typeVisible){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();}).observe($('#headline'));}
+ try{renderer=new InkRenderer($('#ink-canvas'),$('#headline'),fallback);renderer.resize(state);addressRenderer=new InkRenderer($('#address-canvas'),$('#address'),()=>{$('#address').classList.remove('rendered');$('#address-canvas').hidden=true;},true);addressRenderer.resize(state);new ResizeObserver(queueResize).observe($('#address'));requestDraw();new ResizeObserver(queueResize).observe($('#headline'));new IntersectionObserver(entries=>{typeVisible=entries[0].isIntersecting;if(!typeVisible){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();}).observe($('#headline'));}
  catch(error){console.error('Ink renderer:',error);fallback();}
 });

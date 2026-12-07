@@ -10,8 +10,10 @@ const reduced=new InkPointer(true);reduced.move(20,30);reduced.step(1/60);assert
 const events={},winEvents={},elements=new Map(),classes=new Set(['clean']);let frame,draws=0;
 function element(id){if(!elements.has(id))elements.set(id,{id,style:{setProperty(){}},dataset:{},hidden:false,checked:false,value:0,isContentEditable:false,events:{},matches(){return false;},closest(){return null;},setPointerCapture(i){this.captured=i},addEventListener(n,f){this.events[n]=f},setAttribute(){},append(){}});return elements.get(id);}
 const doc={hidden:false,fonts:{load:()=>new Promise(()=>{})},body:{classList:{contains:c=>classes.has(c),toggle(c,on){if(on===undefined)on=!classes.has(c);on?classes.add(c):classes.delete(c)}}},documentElement:{style:{setProperty(){}},addEventListener(n,f){events['html:'+n]=f}},querySelector:element,querySelectorAll:()=>[],createElement:()=>element('new'),addEventListener(n,f){events[n]=f}};
-const ctx=vm.createContext({document:doc,window:{addEventListener(n,f){winEvents[n]=f}},localStorage:{getItem:()=>null,setItem(){}},matchMedia:()=>({matches:false}),innerWidth:1000,innerHeight:800,devicePixelRatio:2,Image:class{},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame(f){frame=f;return 1},cancelAnimationFrame(){frame=null},console});
+// Deliberately omit Image/fetch: loading the page must not request texture assets.
+const ctx=vm.createContext({document:doc,window:{addEventListener(n,f){winEvents[n]=f}},localStorage:{getItem:()=>null,setItem(){}},matchMedia:()=>({matches:false}),innerWidth:1000,innerHeight:800,devicePixelRatio:2,setTimeout:()=>1,clearTimeout(){},requestAnimationFrame(f){frame=f;return 1},cancelAnimationFrame(){frame=null},console});
 vm.runInContext(files('interaction.js')+'\n'+files('app.js'),ctx);
+assert.equal(vm.runInContext('state.paper',ctx),'#c1281c');
 vm.runInContext('renderer={draw(){},lost:false};addressRenderer={draw(){}};',ctx);
 const key=(extra={})=>({code:'KeyC',target:element('main'),preventDefault(){},...extra});
 events.keydown(key());assert(!classes.has('clean'));events.keydown(key({ctrlKey:true}));assert(!classes.has('clean'));events.keydown(key({repeat:true}));assert(!classes.has('clean'));events.keydown(key());assert(classes.has('clean'));
@@ -33,5 +35,5 @@ vm.runInContext('addressRenderer={frames:0,hotspotMoving:true,draw(){this.hotspo
 for(let i=0;i<100&&frame;i++){const f=frame;frame=null;f(12000+i*16.7);}
 assert.equal(vm.runInContext('addressRenderer.frames',ctx),30,'Footer release also keeps paused rendering alive');assert(!frame);
 const html=files('index.html');assert(!/id="(?:show|hide)"/.test(html));assert(html.includes('class="clean"'));assert(html.includes('interaction.js'));
-assert(files('renderer.js').includes('float r=min(6.,blur*amount+hot*'));
+assert(!/textures\/|print-color\.js/.test(html),'Page has no image texture or print-colour dependencies');
 console.log('Passed: C-only controls, touch capture/cancel, ignored secondary touches, capped frame intervals, slow pointer release, paused glyph/footer release, cleanup, and reduced-motion direct response.');

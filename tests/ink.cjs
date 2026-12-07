@@ -1,43 +1,97 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-vm.runInThisContext(fs.readFileSync(__dirname+'/../christmas/print-color.js','utf8')+'\nglobalThis.PrintColor=PrintColor;');
-vm.runInThisContext(fs.readFileSync(__dirname+'/../christmas/renderer.js','utf8')+'\nglobalThis.InkRenderer=InkRenderer;');
-const gl=new Proxy({},{get:(_,k)=>k==='createTexture'?()=>({}):()=>{}});
-const ctx={measureText(s){return {width:s.length*24,actualBoundingBoxLeft:0,actualBoundingBoxRight:s===' '?0:s.length*24-3}}};
-function mock(footer){const r=Object.create(InkRenderer.prototype);Object.assign(r,{gl,footer,title:{textContent:'One Five Five Laguna Street San Francisco'}});r.motionTexture=r.makeMotionMap(ctx,48,48,24,24,38,1200,footer?110:310,1);return r;}
-const footer=mock(true),headline=mock(false),tail=footer.motionData.slice(footer.motionWidth*footer.motionRows*4);
-const chosen=new Set();let max=0;
-for(let p=0;p<1200;p+=.11){footer.updateMotion(p);const active=Array.from(footer.motionLayout[0].values).flatMap((v,i)=>v>0?[i]:[]);max=Math.max(max,active.length);assert(active.length<=3);active.forEach(i=>chosen.add(i));for(const v of footer.motionLayout[0].values)assert(v>=0&&v<=1);}
-assert(max===3);assert(chosen.size>25);assert.deepEqual(footer.motionData.slice(footer.motionWidth*footer.motionRows*4),tail);
-headline.updateMotion(10000);const vals=headline.motionLayout[0].values;assert(Math.max(...vals)-Math.min(...vals)>.7);
-// Hotspot pressure belongs to each glyph and outlives the pointer leaving it.
-for(const isFooter of [false,true]){
- const r=mock(isFooter),line=r.motionLayout[0],last=line.letters.at(-1);
- r.originX=143;r.originY=81;
- const pointer={x:r.originX+line.centers[0],y:r.originY+line.centerY,radius:60,strength:1,dt:1/60,reduced:false};
- const colorRow=r.motionData.slice(r.motionWidth*r.motionRows*4);
- r.updateMotion(1,pointer);
- assert(line.pressure[0]>0&&line.pressure[0]<.3,'Ink rises gradually at the hovered letter');
- assert(line.pressure[1]>0&&line.pressure[1]<line.pressure[0],'Nearby glyphs receive different pressures');
- assert.equal(line.pressure[last],0,'Distant glyphs are untouched');assert(r.hotspotMoving);
- for(let frame=0;frame<90;frame++)r.updateMotion(1,pointer);
- assert.equal(line.pressure[0],1);
- const glyphPixels=new Set();
- for(let x=0;x<r.motionWidth;x++)if(line.first[x]===0&&line.second[x]===0)glyphPixels.add(r.motionData[x*4+1]);
- assert.deepEqual([...glyphPixels],[255],'Hotspot stays uniform across a glyph instead of cutting a wave through it');
- pointer.x=r.originX+line.centers[last];r.updateMotion(1,pointer);
- assert(line.pressure[0]>.95&&line.pressure[0]<1,'Ink lingers after moving to a distant letter');
- assert(line.pressure[last]>0&&line.pressure[last]<.3);assert(r.hotspotMoving);
- for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);
- assert.equal(line.pressure[0],0);assert.equal(line.pressure[last],1);assert(!r.hotspotMoving,'Settled letters release the RAF loop');
- pointer.strength=0;r.updateMotion(1,pointer);assert(line.pressure[last]>.95);assert(r.hotspotMoving);
- for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);
- assert(line.pressure.every(v=>v===0));assert(!r.hotspotMoving);
- pointer.reduced=true;pointer.strength=1;r.updateMotion(1,pointer);assert.equal(line.pressure[last],1);assert(!r.hotspotMoving);
- pointer.x=r.originX+line.centers[0];r.updateMotion(1,pointer);assert.equal(line.pressure[last],0);assert.equal(line.pressure[0],1);assert(!r.hotspotMoving);
- assert.deepEqual(r.motionData.slice(r.motionWidth*r.motionRows*4),colorRow,'Interaction preserves the print colour lookup');
+const source=fs.readFileSync(__dirname+'/../christmas/renderer.js','utf8');
+const close=(a,b,message)=>assert(Math.abs(a-b)<1e-5,message||`${a} != ${b}`);
+// Stateful GL double checks ordering, feedback and buffers, not GLSL pixels.
+function mockGL(){
+ const calls=[],state={unit:0,textures:new Map(),enabled:new Set(),attributes:new Map(),blend:false},constants=new Map();let serial=1;
+ const methods={
+  createShader:()=>({id:serial++}),createProgram:()=>({id:serial++,shaders:[],uniforms:new Map()}),createBuffer:()=>({id:serial++}),createFramebuffer:()=>({id:serial++}),createTexture:()=>({id:serial++}),
+  shaderSource:(s,text)=>s.source=text,attachShader:(p,s)=>p.shaders.push(s),getShaderParameter:()=>true,getProgramParameter:()=>true,
+  getUniformLocation:(p,name)=>({p,name}),getAttribLocation:(p,name)=>({position:0,atlasUV:1,inkParams:2})[name],
+  getExtension:()=>({}),getParameter:()=>4096,useProgram:p=>state.program=p,
+  bindBuffer:(target,b)=>state.buffer=b,bufferData:(target,data)=>state.buffer.bytes=typeof data==='number'?data:data.byteLength,
+  bufferSubData:(target,offset,data)=>{assert(offset+data.byteLength<=state.buffer.bytes);state.buffer.data=data.slice();},
+  enableVertexAttribArray:i=>state.enabled.add(i),disableVertexAttribArray:i=>state.enabled.delete(i),
+  vertexAttribPointer:(i,size,type,normalized,stride,offset)=>state.attributes.set(i,{buffer:state.buffer,size,stride,offset}),
+  activeTexture:unit=>state.unit=unit-gl.TEXTURE0,bindTexture:(target,texture)=>state.textures.set(state.unit,texture),
+  texImage2D:(...args)=>{const t=state.textures.get(state.unit),image=args[5];t.width=args.length===6?image.width:args[3];t.height=args.length===6?image.height:args[4];assert(t.width>0&&t.height>0);},
+  bindFramebuffer:(target,fb)=>state.fb=fb,framebufferTexture2D:(target,attachment,kind,texture)=>state.fb.texture=texture,
+  enable:flag=>{if(flag===gl.BLEND)state.blend=true;},disable:flag=>{if(flag===gl.BLEND)state.blend=false;},
+  blendFunc:(a,b)=>state.blendFunc=[a,b],clear:()=>calls.push({type:'clear',fb:state.fb}),
+  drawArrays:(mode,first,count)=>{
+   for(const i of state.enabled){const a=state.attributes.get(i);assert(a,`Attribute ${i} has a buffer`);assert(a.offset+(first+count-1)*(a.stride||a.size*4)+a.size*4<=a.buffer.bytes,'No stale attribute reads outside fullscreen buffer');}
+   const samplers=state.program.shaders.flatMap(s=>[...s.source.matchAll(/uniform sampler2D ([^;]+);/g)].flatMap(m=>m[1].split(',')));
+   for(const name of samplers){const unit=state.program.uniforms.get(name)||0,t=state.textures.get(unit);assert(t,`Sampler ${name} is bound`);assert(!state.fb||t!==state.fb.texture,`Sampler ${name} must not read its framebuffer attachment`);}
+   calls.push({type:'draw',program:state.program,fb:state.fb,attachment:state.fb?.texture,blend:state.blend,blendFunc:state.blendFunc?.slice(),count});
+  }
+ };
+ for(const name of ['uniform1i','uniform1f','uniform2f','uniform2fv','uniform3fv'])methods[name]=(location,...values)=>location.p.uniforms.set(location.name,values.length===1?values[0]:values);
+ const gl=new Proxy({calls,state},{get(target,key){if(key in target)return target[key];if(key in methods)return methods[key];if(/^[A-Z0-9_]+$/.test(key)){if(!constants.has(key))constants.set(key,key==='TEXTURE0'?1000:key==='TEXTURE1'?1001:serial++);return constants.get(key);}return ()=>{};}});return gl;
 }
-// Verify exact document layer values and texture effects on both solids.
-assert.deepEqual(PrintColor.color('#f0161d'),[212,7,0,237]);assert.deepEqual(PrintColor.color('#000000'),[64,82,84,25]);
-function mix(base,gray){let index=0;for(let c=0;c<4;c++)index=index*2+(base[c]+PrintColor.gray[gray*4+c]>=255?1:0);return [...PrintColor.palette.slice(index*3,index*3+3)];}
-const paper=PrintColor.color('#f0161d'),ink=PrintColor.color('#000000');assert.deepEqual(mix(paper,0),[237,28,36]);assert.deepEqual(mix(ink,0),[0,0,0]);assert.notDeepEqual(mix(ink,200),[0,0,0]);assert.deepEqual(mix(ink,255),[255,255,255]);
-console.log(JSON.stringify({maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,headlineAmplitudeRange:[Math.min(...vals),Math.max(...vals)],paperWithDarkTexture:mix(paper,0),inkWithBrightTexture:mix(ink,200),lookupUnchanged:true}));
+function textContext(){
+ return {font:'500 48px DaVinci',letterSpacing:'0px',scale(){},fillText(){},measureText(text){
+  const font=parseFloat(this.font.match(/([\d.]+)px/)[1]),scale=font/48,advance=c=>c===' '?12:/[iljt]/.test(c)?14:c==='O'?31:24;
+  const width=[...text].reduce((sum,c)=>sum+advance(c)*scale,0),italic=this.font.startsWith('italic'),left=(text==='j'?-2:text==='f'?5:italic?3:0)*scale;
+  return {width,actualBoundingBoxLeft:left,actualBoundingBoxRight:width+(italic?7:-2)*scale,actualBoundingBoxAscent:35*scale,actualBoundingBoxDescent:/[gjpqy]/.test(text)?11*scale:1*scale,fontBoundingBoxAscent:39*scale,fontBoundingBoxDescent:12*scale};
+ }};
+}
+let randomSeed=123456;const math=Object.create(Math);math.random=()=>((randomSeed=(Math.imul(randomSeed,1664525)+1013904223)>>>0)/4294967296);
+const context=vm.createContext({Math:math,Float32Array,devicePixelRatio:3,getComputedStyle:t=>t.computed,document:{createElement:()=>({getContext:()=>textContext()})},window:{dispatchEvent(){}},Event:class{},console});
+vm.runInContext(source+'\nglobalThis.InkRenderer=InkRenderer;',context);
+const settings={blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,ink:'#000000',paper:'#c1281c'};
+function make(footer=false,fontSize=48){
+ const gl=mockGL(),canvas={getContext:()=>gl,addEventListener(){}},lineHeight=fontSize*1.02;
+ const title={textContent:'One Five Five Laguna Street San Francisco jfg',computed:{fontSize:`${fontSize}px`,lineHeight:`${lineHeight}px`},classList:{add(){}},getBoundingClientRect:()=>({left:143,top:81,width:footer?fontSize*23:fontSize*9,height:footer?lineHeight:lineHeight*5})};
+ const r=new context.InkRenderer(canvas,title,()=>{},footer);r.resize(settings);return r;
+}
+function checkGeometry(r){
+ for(const glyph of r.glyphs){glyph.pressure=1;glyph.amount=1;}r.fillGlyphData({...settings,blur:6,depth:1,stagger:1},1);
+ const tiles=[...new Set(r.glyphs.map(g=>g.tile))];
+ for(const [i,tile] of tiles.entries()){
+  const slot=tile.slot;assert(slot.x>=0&&slot.y>=0&&slot.x+slot.width<=r.atlasWidth&&slot.y+slot.height<=r.atlasHeight,'Atlas slot is in bounds');
+  assert(tile.atlasX>slot.x&&tile.atlasY>slot.y,'Ink has transparent atlas padding');
+  for(const other of tiles.slice(i+1)){const b=other.slot;assert(slot.x+slot.width<=b.x||b.x+b.width<=slot.x||slot.y+slot.height<=b.y||b.y+b.height<=slot.y,'Distinct atlas tiles never overlap');}
+ }
+ for(const [i,glyph] of r.glyphs.entries()){
+  const {tile,quad}=glyph,slot=tile.slot,pad=glyph.padPixels;
+  assert(quad.left<glyph.x&&quad.top<glyph.y&&quad.right>glyph.x+glyph.width&&quad.bottom>glyph.y+glyph.height,'Every ink edge and descender has a padded drawing halo');
+  assert(pad<r.atlasPadding,'Rendered halo stops inside its isolated atlas slot');
+  assert(tile.atlasX-pad>=slot.x&&tile.atlasY-pad>=slot.y&&tile.atlasX+tile.pixelWidth+pad<=slot.x+slot.width&&tile.atlasY+tile.pixelHeight+pad<=slot.y+slot.height,'Sampling stays inside the glyph slot including overhangs');
+  const rows=[];
+  for(let vertex=0;vertex<6;vertex++){
+   const offset=(i*6+vertex)*7,data=r.glyphData,u=data[offset+2],v=data[offset+3];assert(u>=0&&u<=1&&v>=0&&v<=1);close(data[offset+4],glyph.radius);rows.push([...data.slice(offset+4,offset+7)]);
+  }
+  assert(rows.every(row=>row.every((value,j)=>value===rows[0][j])),'One bleed pressure across all vertices of a glyph');
+  const next=r.glyphs[i+1];
+  if(next&&next.line===glyph.line){const middle=(glyph.x+glyph.width+next.x)/2;assert(quad.right>middle&&next.quad.left<middle,'Adjacent halos overlap across the old ownership boundary');assert(Math.min(quad.bottom,next.quad.bottom)>Math.max(quad.top,next.quad.top),'Adjacent halos also share vertical space');}
+ }
+}
+const headline=make(),footer=make(true),large=make(false,176);
+for(const r of [headline,footer,large]){
+ assert.equal(r.atlasTextures.length,6);assert(r.width*r.height<2210000,'Canvas stays within pixel budget');checkGeometry(r);r.gl.calls.length=0;r.draw(settings,1,false);
+ const draws=r.gl.calls.filter(c=>c.type==='draw');assert.equal(draws.length,2,'Each frame batches all letters then thresholds once');
+ assert.equal(draws[0].program,r.glyphProgram);assert.equal(draws[0].attachment,r.fieldTexture);assert(draws[0].blend);assert.deepEqual(draws[0].blendFunc,[r.gl.ONE,r.gl.ONE]);assert.equal(draws[0].count,r.glyphs.length*6);
+ assert.equal(draws[1].program,r.finalProgram);assert.equal(draws[1].fb,null);assert(!draws[1].blend);assert.equal(draws[1].count,3);
+ r.gl.calls.length=0;r.draw(settings,1,true);assert.equal(r.gl.calls.filter(c=>c.type==='draw').length,1,'Original uses the whole-line raster');assert.equal(r.finalProgram.uniforms.get('original'),1);
+}
+assert(footer.glyphs.some(g=>g.tile.left<0)&&footer.glyphs.some(g=>g.tile.left>0),'Coverage includes negative and positive side bearings');
+assert(headline.glyphs.some(g=>g.tile.font.startsWith('italic')&&g.tile.width>24),'Coverage includes italic right overhang');
+assert(footer.glyphs.find(g=>g.char==='g').height>footer.glyphs.find(g=>g.char==='e').height,'Coverage includes descenders');
+const finalSource=headline.finalProgram.shaders.map(s=>s.source).join('\n');
+assert(/clamp\(field\.b\/max\(field\.r,\.0001\),\.003,\.475\)/.test(finalSource),'Feather remains inside the half-density threshold');
+const smoothstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+assert.equal(smoothstep(.5-.475,.5+.475,1),1,'Saturated interiors stay opaque');assert(smoothstep(.5-.01,.5+.01,.31+.31)>.99,'Overlapping subthreshold halos can merge into ink');
+assert(!/PrintColor|grainMap|hardMix|motionMap/.test(source),'No image or print-colour shader path remains');
+const chosen=new Set();let max=0;
+for(let phase=0;phase<1200;phase+=.11){footer.updateMotion(phase);const active=footer.glyphs.flatMap((g,i)=>g.amount>0?[i]:[]);max=Math.max(max,active.length);assert(active.length<=3);active.forEach(i=>chosen.add(i));for(const g of footer.glyphs)assert(g.amount>=0&&g.amount<=1);}
+assert.equal(max,3);assert(chosen.size>25);headline.updateMotion(10000);const amounts=headline.glyphs.map(g=>g.amount);assert(Math.max(...amounts)-Math.min(...amounts)>.7);
+for(const r of [make(),make(true)]){
+ const first=r.glyphs[0],near=r.glyphs[1],last=r.glyphs.at(-1),pointer={x:r.originX+first.centerX,y:r.originY+first.centerY,radius:60,strength:1,dt:1/60,reduced:false};
+ r.updateMotion(1,pointer);assert(first.pressure>0&&first.pressure<.3);assert(near.pressure>0&&near.pressure<first.pressure);assert.equal(last.pressure,0);assert(r.hotspotMoving);
+ for(let frame=0;frame<90;frame++)r.updateMotion(1,pointer);assert.equal(first.pressure,1);
+ pointer.x=r.originX+last.centerX;pointer.y=r.originY+last.centerY;r.updateMotion(1,pointer);assert(first.pressure>.95&&first.pressure<1,'Old letters release slowly');assert(last.pressure>0&&last.pressure<.3);assert(r.hotspotMoving);
+ for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);assert.equal(first.pressure,0);assert.equal(last.pressure,1);assert(!r.hotspotMoving);
+ pointer.strength=0;r.updateMotion(1,pointer);assert(last.pressure>.95);assert(r.hotspotMoving);for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);assert(r.glyphs.every(g=>g.pressure===0));assert(!r.hotspotMoving);
+ pointer.reduced=true;pointer.strength=1;r.updateMotion(1,pointer);assert.equal(last.pressure,1);assert(!r.hotspotMoving);pointer.x=r.originX+first.centerX;pointer.y=r.originY+first.centerY;r.updateMotion(1,pointer);assert.equal(last.pressure,0);assert.equal(first.pressure,1);assert(!r.hotspotMoving);
+}
+console.log(JSON.stringify({paddedGlyphs:headline.glyphs.length+footer.glyphs.length+large.glyphs.length,largeAtlas:[large.atlasWidth,large.atlasHeight],drawsPerFrame:2,additiveOverlap:true,framebufferFeedback:false,maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,hotspotRelease:true}));
