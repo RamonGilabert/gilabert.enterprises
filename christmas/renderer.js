@@ -75,8 +75,8 @@ class InkRenderer {
         vec2 point=uv;
         // A single pressure per glyph: the cursor never slices through a letter.
         float hot=motion.g*(1.-original);
-        float r=min(6.,blur*amount+hot*${this.footer?'1.6':'2.6'});
-        float inkSpread=spread*amount+hot*.55;
+        float r=min(6.,blur*amount+hot*${this.footer?'1.2':'1.9'});
+        float inkSpread=spread*amount+hot*.38;
         float field=sampleBlur(point,r);
         // Lowering the isocontour expands the ink and bridges adjacent glyphs.
         float threshold=max(.045,.5/(1.+r*.38)-inkSpread*.25);
@@ -95,7 +95,8 @@ class InkRenderer {
           vec4 mixed=step(vec4(1.),base+grain);
           float index=dot(mixed,vec4(8.,4.,2.,1.));
           vec3 result=texture2D(motionMap,vec2((256.+index+.5)/motionWidth,tableY)).rgb;
-          gl_FragColor=vec4(result,1.);
+          // Keep texture inside the original ink coverage, including its soft bleed.
+          gl_FragColor=vec4(result*alpha,alpha);
         }else gl_FragColor=vec4(ink*alpha,alpha);
       }`);
     this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
@@ -286,8 +287,8 @@ class InkRenderer {
     if(this.lost||!this.textures.length)return;
     this.updateMotion(phase,pointer);
     const gl=this.gl,u=this.uniforms;this.use(this.drawProgram);gl.viewport(0,0,this.width,this.height);
-    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?settings[name]*1.1:settings[name]);
-    gl.uniform1f(u.spread,settings.merge);gl.uniform1f(u.delay,settings.stagger);
+    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?settings[name]*1.65:settings[name]);
+    gl.uniform1f(u.spread,this.footer?settings.merge*1.35:settings.merge);gl.uniform1f(u.delay,settings.stagger);
     gl.uniform1f(u.phase,phase);gl.uniform1f(u.original,original?1:0);
     gl.uniform2fv(u.logicalSize,this.logicalSize);
     gl.uniform1f(u.motionWidth,this.motionWidth);
