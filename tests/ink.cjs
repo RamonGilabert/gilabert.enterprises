@@ -38,7 +38,7 @@ function textContext(){
 let randomSeed=123456;const math=Object.create(Math);math.random=()=>((randomSeed=(Math.imul(randomSeed,1664525)+1013904223)>>>0)/4294967296);
 const context=vm.createContext({Math:math,Float32Array,devicePixelRatio:3,getComputedStyle:t=>t.computed,document:{createElement:()=>({getContext:()=>textContext()})},window:{dispatchEvent(){}},Event:class{},console});
 vm.runInContext(source+'\nglobalThis.InkRenderer=InkRenderer;',context);
-const settings={blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,ink:'#000000',paper:'#c1281c'};
+const settings={blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,ink:'#000000',paper:'#cd2c20'};
 function make(footer=false,fontSize=48){
  const gl=mockGL(),canvas={getContext:()=>gl,addEventListener(){}},lineHeight=fontSize*1.02;
  const title={textContent:'One Five Five Laguna Street San Francisco jfg',computed:{fontSize:`${fontSize}px`,lineHeight:`${lineHeight}px`},classList:{add(){}},getBoundingClientRect:()=>({left:143,top:81,width:footer?fontSize*23:fontSize*9,height:footer?lineHeight:lineHeight*5})};
@@ -59,7 +59,7 @@ function checkGeometry(r){
   assert(tile.atlasX-pad>=slot.x&&tile.atlasY-pad>=slot.y&&tile.atlasX+tile.pixelWidth+pad<=slot.x+slot.width&&tile.atlasY+tile.pixelHeight+pad<=slot.y+slot.height,'Sampling stays inside the glyph slot including overhangs');
   const rows=[];
   for(let vertex=0;vertex<6;vertex++){
-   const offset=(i*6+vertex)*7,data=r.glyphData,u=data[offset+2],v=data[offset+3];assert(u>=0&&u<=1&&v>=0&&v<=1);close(data[offset+4],glyph.radius);rows.push([...data.slice(offset+4,offset+7)]);
+   const offset=(i*6+vertex)*8,data=r.glyphData,u=data[offset+2],v=data[offset+3];assert(u>=0&&u<=1&&v>=0&&v<=1);close(data[offset+4],glyph.radius);rows.push([...data.slice(offset+4,offset+8)]);
   }
   assert(rows.every(row=>row.every((value,j)=>value===rows[0][j])),'One bleed pressure across all vertices of a glyph');
   const next=r.glyphs[i+1];
@@ -72,6 +72,7 @@ for(const r of [headline,footer,large]){
  const draws=r.gl.calls.filter(c=>c.type==='draw');assert.equal(draws.length,2,'Each frame batches all letters then thresholds once');
  assert.equal(draws[0].program,r.glyphProgram);assert.equal(draws[0].attachment,r.fieldTexture);assert(draws[0].blend);assert.deepEqual(draws[0].blendFunc,[r.gl.ONE,r.gl.ONE]);assert.equal(draws[0].count,r.glyphs.length*6);
  assert.equal(draws[1].program,r.finalProgram);assert.equal(draws[1].fb,null);assert(!draws[1].blend);assert.equal(draws[1].count,3);
+ assert.equal(r.gl.state.attributes.get(2).size,4);assert.equal(r.gl.state.attributes.get(2).stride,32,'The ink attribute includes density gain without overrunning the vertex buffer');
  r.gl.calls.length=0;r.draw(settings,1,true);assert.equal(r.gl.calls.filter(c=>c.type==='draw').length,1,'Original uses the whole-line raster');assert.equal(r.finalProgram.uniforms.get('original'),1);
 }
 assert(footer.glyphs.some(g=>g.tile.left<0)&&footer.glyphs.some(g=>g.tile.left>0),'Coverage includes negative and positive side bearings');
@@ -79,12 +80,62 @@ assert(headline.glyphs.some(g=>g.tile.font.startsWith('italic')&&g.tile.width>24
 assert(footer.glyphs.find(g=>g.char==='g').height>footer.glyphs.find(g=>g.char==='e').height,'Coverage includes descenders');
 const finalSource=headline.finalProgram.shaders.map(s=>s.source).join('\n');
 assert(/clamp\(field\.b\/max\(field\.r,\.0001\),\.003,\.475\)/.test(finalSource),'Feather remains inside the half-density threshold');
+assert(/float raw=completed>\.5\?texture2D\(originalMap,uv\)\.a:field\.g;/.test(finalSource),'Completed resting type uses the original full-resolution raster; introduction keeps the gain-masked field');
+assert(/alpha=mix\(raw,shaped,/.test(finalSource),'The unmodified original coverage reaches the output when effect weight is zero');
 const smoothstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
 assert.equal(smoothstep(.5-.475,.5+.475,1),1,'Saturated interiors stay opaque');assert(smoothstep(.5-.01,.5+.01,.31+.31)>.99,'Overlapping subthreshold halos can merge into ink');
 assert(!/PrintColor|grainMap|hardMix|motionMap/.test(source),'No image or print-colour shader path remains');
-const chosen=new Set();let max=0;
-for(let phase=0;phase<1200;phase+=.11){footer.updateMotion(phase);const active=footer.glyphs.flatMap((g,i)=>g.amount>0?[i]:[]);max=Math.max(max,active.length);assert(active.length<=3);active.forEach(i=>chosen.add(i));for(const g of footer.glyphs)assert(g.amount>=0&&g.amount<=1);}
-assert.equal(max,3);assert(chosen.size>25);headline.updateMotion(10000);const amounts=headline.glyphs.map(g=>g.amount);assert(Math.max(...amounts)-Math.min(...amounts)>.7);
+const chosen=new Set(),blockLengths=new Set();let max=0;
+for(let phase=0;phase<1200;phase+=.11){
+ footer.updateMotion(phase);const active=footer.glyphs.flatMap((g,i)=>g.amount>0?[i]:[]),expected=new Set();
+ assert.equal(footer.footerBlocks.length,2);
+ for(const block of footer.footerBlocks){
+  assert(Number.isInteger(block.start)&&block.start>=0);assert(block.length>=5&&block.length<=9);assert(block.start+block.length<=footer.glyphs.length);assert(block.pulse>=0&&block.pulse<=1);
+  blockLengths.add(block.length);if(block.pulse>0)for(let i=block.start;i<block.start+block.length;i++)expected.add(i);
+ }
+ assert.deepEqual([...active],[...expected].sort((a,b)=>a-b),'Footer motion follows contiguous letter blocks with no isolated ownership cells');
+ max=Math.max(max,active.length);assert(active.length<=18);if(active.length)assert(active.length>=5);active.forEach(i=>chosen.add(i));for(const g of footer.glyphs)assert(g.amount>=0&&g.amount<=1);
+}
+assert(max>9);assert(chosen.size>25);assert(blockLengths.size>1,'Block lengths vary over the animation');
+headline.updateMotion(10000);const amounts=headline.glyphs.map(g=>g.amount);assert(Math.max(...amounts)-Math.min(...amounts)>.7);
+// Every headline letter must actually return to an unmodified shape, including
+// at intermediate variation values where averaging two waves prevented rest.
+for(const stagger of [0,.5,1]){
+ const r=make(),rests=r.glyphs.map(()=>0),peaks=r.glyphs.map(()=>0);let mixed=false;
+ for(let phase=0;phase<40;phase+=.05){
+  r.updateMotion(phase,undefined,stagger);r.fillGlyphData({...settings,stagger},phase,1);
+  let active=0,resting=0;
+  for(const [i,g] of r.glyphs.entries()){
+   peaks[i]=Math.max(peaks[i],g.amount);
+   if(g.amount===0){
+    rests[i]++;resting++;assert.equal(g.radius,0,'A resting letter has exactly zero blur');
+    for(let vertex=0;vertex<6;vertex++){const offset=(i*6+vertex)*8;assert.equal(r.glyphData[offset+4],0);assert.equal(r.glyphData[offset+5],.5,'A resting letter has no ink spread');assert.equal(r.glyphData[offset+7],1);}
+   }else active++;
+  }
+  if(active&&resting)mixed=true;
+ }
+ assert(rests.every(count=>count>5),'Every letter rests across multiple frames');assert(peaks.every(value=>value>.98),'Every letter still reaches its bleeding phase');
+ if(stagger>0)assert(mixed,'Independent letters can bleed while their neighbours are fully sharp');
+}
+// Reveal changes ink density per glyph while retaining the same batched path.
+for(const r of [make(),make(true)]){
+ r.draw(settings,1,false);const baseline=r.glyphData.slice();
+ r.draw(settings,1,false,undefined,1);assert.deepEqual(r.glyphData,baseline,'Explicit completed reveal matches the existing default appearance');
+ let previous=r.glyphs.map(()=>0),sawStagger=false,sawPartial=false;
+ for(const progress of [0,.1,.25,.5,.75,.9,.999999,1]){
+  r.draw(settings,1,false,undefined,progress);
+  assert.equal(r.finalProgram.uniforms.get('completed'),progress===1?1:0,'Original coverage cannot bypass the ink appearance before completion');
+  const gains=r.glyphs.map(g=>g.gain);
+  for(let i=0;i<gains.length;i++){
+   const gain=gains[i];assert(Number.isFinite(gain)&&gain>=0&&gain<=1);assert(gain>=previous[i],'Letters gain ink monotonically during reveal');
+   if(progress===0)assert.equal(gain,0,'No ink density is drawn before reveal');if(progress===1)assert.equal(gain,1,'Reveal finishes at normal ink density');
+   for(let vertex=0;vertex<6;vertex++)close(r.glyphData[(i*6+vertex)*8+7],gain,'One reveal gain across every vertex of a glyph');
+   if(gain>0&&gain<1)sawPartial=true;
+  }
+  if(Math.max(...gains)-Math.min(...gains)>.01)sawStagger=true;previous=gains;
+ }
+ assert(sawPartial,'Appearance grows continuously instead of switching on');assert(sawStagger,'Ink appears with letter variation');assert.deepEqual(r.glyphData,baseline,'The reveal leaves no residual effect once complete');
+}
 for(const r of [make(),make(true)]){
  const first=r.glyphs[0],near=r.glyphs[1],last=r.glyphs.at(-1),pointer={x:r.originX+first.centerX,y:r.originY+first.centerY,radius:60,strength:1,dt:1/60,reduced:false};
  r.updateMotion(1,pointer);assert(first.pressure>0&&first.pressure<.3);assert(near.pressure>0&&near.pressure<first.pressure);assert.equal(last.pressure,0);assert(r.hotspotMoving);
@@ -94,4 +145,21 @@ for(const r of [make(),make(true)]){
  pointer.strength=0;r.updateMotion(1,pointer);assert(last.pressure>.95);assert(r.hotspotMoving);for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);assert(r.glyphs.every(g=>g.pressure===0));assert(!r.hotspotMoving);
  pointer.reduced=true;pointer.strength=1;r.updateMotion(1,pointer);assert.equal(last.pressure,1);assert(!r.hotspotMoving);pointer.x=r.originX+first.centerX;pointer.y=r.originY+first.centerY;r.updateMotion(1,pointer);assert.equal(last.pressure,0);assert.equal(first.pressure,1);assert(!r.hotspotMoving);
 }
-console.log(JSON.stringify({paddedGlyphs:headline.glyphs.length+footer.glyphs.length+large.glyphs.length,largeAtlas:[large.atlasWidth,large.atlasHeight],drawsPerFrame:2,additiveOverlap:true,framebufferFeedback:false,maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,hotspotRelease:true}));
+// Flat stem interiors exposed the footer's abrupt threshold crossing. Simulate
+// that worst-case coverage through the same RGBA8 field at 60 frames/second.
+const arrival=make(true,16),steps=[],q8=v=>Math.round(Math.min(1,Math.max(0,v))*255)/255;
+for(const g of arrival.glyphs){g.amount=0;g.pressure=0;g.seed=[0,0,0];}
+for(let frame=0;frame<=156;frame++){
+ arrival.fillGlyphData(settings,0,frame/156);
+ const d=arrival.glyphData,radius=d[4],threshold=d[5],softness=d[6],gain=d[7];
+ const density=.5/threshold*gain,spread=Math.max(0,(.5/(1+radius*.38)-threshold)*4);
+ const effect=Math.max(smoothstep(0,.25,radius+spread),1-smoothstep(.8,1,gain));
+ const red=q8(density),green=q8(gain),blue=q8(density*softness),opacity=q8(density*effect);
+ const feather=Math.min(.475,Math.max(.003,blue/Math.max(red,.0001)));
+ const shape=smoothstep(.5-feather,.5+feather,red),weight=Math.min(1,opacity/Math.max(red,.0001));
+ steps.push(green*(1-weight)+shape*weight);
+}
+assert.equal(steps[0],0);assert.equal(steps.at(-1),1);
+const largestRevealStep=Math.max(...steps.slice(1).map((value,index)=>Math.abs(value-steps[index])));
+assert(largestRevealStep<.075,'A resting footer stem must gain ink over multiple frames, never pop across a narrow contour');
+console.log(JSON.stringify({paddedGlyphs:headline.glyphs.length+footer.glyphs.length+large.glyphs.length,largeAtlas:[large.atlasWidth,large.atlasHeight],drawsPerFrame:2,additiveOverlap:true,framebufferFeedback:false,maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,hotspotRelease:true,largestRevealStep}));

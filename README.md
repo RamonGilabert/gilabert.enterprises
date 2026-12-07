@@ -14,7 +14,7 @@ Static HTML, CSS, and JavaScript. Publish the `main` branch root with GitHub Pag
 - Native text remains accessible and is the fallback if WebGL fails.
 - Texture overlays, Hard Mix controls, and image requests are removed.
 
-The address animates at most three letters at once, with 1.9× blur and 1.5× spread. Headline letters have independent timing. Mouse proximity or a primary touch adds a gentle bleed; each letter eases out slowly as the pointer moves away. Poster text is non-selectable and uses a pointer cursor. Both page backgrounds and the favicon use `#C1281C`.
+The address animates two shifting blocks of 5–9 letters with soft edges, using 1.9× blur and 1.5× spread. Headline letters have independent timing and exact-zero resting intervals; resting text uses the sharp original raster. Mouse proximity or a primary touch adds a gentle bleed; each letter eases out slowly as the pointer moves away. Poster text is non-selectable and uses a pointer cursor. Both page backgrounds and the favicon use `#CD2C20`. The initial 2.6-second reveal grows ink density from zero and settles into the continuous animation; reduced motion shows the type immediately. Only the mobile layout changes: type is measured to fill the available width, with roughly 12px margins and a larger footer. Desktop spacing and type proportions remain unchanged.
 
 Controls are hidden by default. Space pauses, C toggles the panel; there are no visible launch buttons. Drag the panel by its header. Double-click a slider to reset it. Settings persist locally and can be downloaded as JSON.
 

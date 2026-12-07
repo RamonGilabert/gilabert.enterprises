@@ -50,7 +50,7 @@ class InkRenderer {
         value+=texture2D(source,uv+vec2(halfTexel.x,halfTexel.y)).a;
         gl_FragColor=vec4(1.,1.,1.,value*.25);}`);
     this.glyphProgram=this.program(`precision highp float;
-      varying vec2 uv;varying vec3 params;uniform sampler2D t0,t1,t2,t3,t4,t5;
+      varying vec2 uv;varying vec4 params;uniform sampler2D t0,t1,t2,t3,t4,t5;
       float sampleBlur(float r){
         if(r<.6)return mix(texture2D(t0,uv).a,texture2D(t1,uv).a,r/.6);
         if(r<1.2)return mix(texture2D(t1,uv).a,texture2D(t2,uv).a,(r-.6)/.6);
@@ -59,14 +59,16 @@ class InkRenderer {
         return mix(texture2D(t4,uv).a,texture2D(t5,uv).a,clamp((r-3.8)/2.2,0.,1.));
       }
       void main(){
-        float density=sampleBlur(params.x)*.5/params.y;
+        float density=sampleBlur(params.x)*.5/params.y*params.w;
         float spread=max(0.,(.5/(1.+params.x*.38)-params.y)*4.);
-        float effect=smoothstep(0.,.25,params.x+spread);
-        gl_FragColor=vec4(density,texture2D(t0,uv).a,density*params.z,density*effect);
-      }`, 'attribute vec2 position;attribute vec2 atlasUV;attribute vec3 inkParams;varying vec2 uv;varying vec3 params;void main(){uv=atlasUV;params=inkParams;gl_Position=vec4(position,0.,1.);}');
+        // Reveal raises ink density through the contour instead of fading the
+        // finished letter. The raw channel also starts empty.
+        float effect=max(smoothstep(0.,.25,params.x+spread),1.-smoothstep(.8,1.,params.w));
+        gl_FragColor=vec4(density,texture2D(t0,uv).a*params.w,density*params.z,density*effect);
+      }`, 'attribute vec2 position;attribute vec2 atlasUV;attribute vec4 inkParams;varying vec2 uv;varying vec4 params;void main(){uv=atlasUV;params=inkParams;gl_Position=vec4(position,0.,1.);}');
     const derivatives=gl.getExtension('OES_standard_derivatives');
     this.finalProgram=this.program(`${derivatives?'#extension GL_OES_standard_derivatives : enable\n':''}precision highp float;
-      varying vec2 uv;uniform sampler2D fieldMap,originalMap;uniform vec3 ink;uniform float original;
+      varying vec2 uv;uniform sampler2D fieldMap,originalMap;uniform vec3 ink;uniform float original,completed;
       void main(){
         float alpha;
         if(original>.5)alpha=texture2D(originalMap,uv).a;
@@ -75,12 +77,15 @@ class InkRenderer {
           float feather=clamp(field.b/max(field.r,.0001),.003,.475);
           ${derivatives?'feather=max(feather,min(.475,fwidth(field.r)*.7));':''}
           float shaped=smoothstep(.5-feather,.5+feather,field.r);
-          alpha=mix(field.g,shaped,clamp(field.a/max(field.r,.0001),0.,1.));
+          // Resting ink uses the full-resolution whole-line mask. During the
+          // intro the raw field must remain gated by each letter's reveal gain.
+          float raw=completed>.5?texture2D(originalMap,uv).a:field.g;
+          alpha=mix(raw,shaped,clamp(field.a/max(field.r,.0001),0.,1.));
         }
         gl_FragColor=vec4(ink*alpha,alpha);
       }`);
     this.glyphAttributes=['position','atlasUV','inkParams'].map(name=>gl.getAttribLocation(this.glyphProgram,name));
-    this.finalUniforms={field:this.location(this.finalProgram,'fieldMap'),originalMap:this.location(this.finalProgram,'originalMap'),ink:this.location(this.finalProgram,'ink'),original:this.location(this.finalProgram,'original')};
+    this.finalUniforms={field:this.location(this.finalProgram,'fieldMap'),originalMap:this.location(this.finalProgram,'originalMap'),ink:this.location(this.finalProgram,'ink'),original:this.location(this.finalProgram,'original'),completed:this.location(this.finalProgram,'completed')};
     this.glyphSamplers=this.levels.map((_,i)=>this.location(this.glyphProgram,'t'+i));
     gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
   }
@@ -152,10 +157,9 @@ class InkRenderer {
         segmentX+=ctx.measureText(segment.text).width;
       }
     });
-    if(this.footer&&(!this.footerGroups||this.footerCount!==this.glyphs.length)){
-      const shuffled=this.glyphs.map((_,index)=>index);
-      for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
-      this.footerGroups=[[],[],[]];shuffled.forEach((index,i)=>this.footerGroups[i%3].push(index));this.footerSeed=Math.random()*1000;this.footerCount=this.glyphs.length;
+    if(this.footer&&!this.footerBlocks){
+      this.footerBlocks=[{start:0,length:0,pulse:0},{start:0,length:0,pulse:0}];
+      this.footerSeed=Math.random()*1000;
     }
     const maxSize=gl.getParameter(gl.MAX_TEXTURE_SIZE)||4096;let scale=dpr,packing;
     for(let attempt=0;attempt<20;attempt++){
@@ -179,7 +183,7 @@ class InkRenderer {
     this.originalTexture=this.texture(w,h,mask);this.fieldTexture=this.texture(w,h);
     this.atlasTextures=[this.texture(packing.width,packing.height,atlas)];
     this.buildBlurCache();
-    this.glyphData=new Float32Array(this.glyphs.length*6*7);
+    this.glyphData=new Float32Array(this.glyphs.length*6*8);
     gl.bindBuffer(gl.ARRAY_BUFFER,this.glyphBuffer);gl.bufferData(gl.ARRAY_BUFFER,this.glyphData.byteLength,gl.DYNAMIC_DRAW);
     this.title.classList.add('rendered');
   }
@@ -210,19 +214,30 @@ class InkRenderer {
     }
     sources.slice(1).forEach(source=>gl.deleteTexture(source.texture));gl.bindFramebuffer(gl.FRAMEBUFFER,null);
   }
-  updateMotion(phase,pointer){
+  updateMotion(phase,pointer,stagger=1){
     const dt=Math.max(0,Math.min(.05,pointer?.dt??1/60));this.hotspotMoving=false;
     if(this.footer){
       this.glyphs.forEach(glyph=>glyph.amount=0);
-      for(let lane=0;lane<3;lane++){
-        const time=phase/2.8+lane*.37,cycle=Math.floor(time),fraction=time-cycle;if(fraction<=.1||fraction>=.82)continue;
-        const group=this.footerGroups[lane];if(!group.length)continue;
+      for(let lane=0;lane<2;lane++){
+        const time=phase/2.8+lane*.47,cycle=Math.floor(time),fraction=time-cycle;
         const hash=Math.sin((cycle+1)*127.1+lane*311.7+this.footerSeed)*43758.5453;
-        this.glyphs[group[Math.floor((hash-Math.floor(hash))*group.length)]].amount=Math.sin((fraction-.1)/.72*Math.PI)**2;
+        const sizeHash=Math.sin((cycle+1)*83.7+lane*197.3+this.footerSeed)*19341.719;
+        const length=Math.min(this.glyphs.length,5+Math.floor((sizeHash-Math.floor(sizeHash))*5));
+        const start=Math.floor((hash-Math.floor(hash))*(this.glyphs.length-length+1));
+        const pulse=fraction<=.1||fraction>=.82?0:Math.sin((fraction-.1)/.72*Math.PI)**2;
+        const block=this.footerBlocks[lane];block.start=start;block.length=length;block.pulse=pulse;
+        for(let i=0;i<length;i++){
+          const strength=pulse*Math.sin((i+1)/(length+1)*Math.PI);
+          this.glyphs[start+i].amount=Math.max(this.glyphs[start+i].amount,strength);
+        }
       }
     }else for(const glyph of this.glyphs){
-      const seed=glyph.seed,angle=phase*(.55+seed[0]*.9)+seed[1]*Math.PI*2+.6*Math.sin(phase*.19+seed[2]*Math.PI*2);
-      glyph.amount=.5-.5*Math.cos(angle);
+      const seed=glyph.seed,variation=Math.max(0,Math.min(1,stagger));
+      const angle=phase*(1+variation*(.55+seed[0]*.9-1))+variation*(seed[1]*Math.PI*2+.6*Math.sin(phase*.19+seed[2]*Math.PI*2));
+      // Every letter has a real resting interval. Variation changes phase and
+      // frequency instead of averaging waves that rarely reach zero together.
+      const wave=.5-.5*Math.cos(angle),pulse=Math.max(0,Math.min(1,(wave-.18)/.67));
+      glyph.amount=pulse*pulse*(3-2*pulse);
     }
     for(const glyph of this.glyphs){
       const distance=pointer?Math.hypot(this.originX+glyph.centerX-pointer.x,this.originY+glyph.centerY-pointer.y):Infinity;
@@ -231,43 +246,49 @@ class InkRenderer {
       if(Math.abs(target-glyph.pressure)<.001)glyph.pressure=target;else this.hotspotMoving=true;
     }
   }
-  fillGlyphData(settings,phase){
-    const globalWave=.5-.5*Math.cos(phase),data=this.glyphData,scale=this.atlasScale;let offset=0;
+  fillGlyphData(settings,phase,reveal=1){
+    const data=this.glyphData,scale=this.atlasScale;let offset=0;
     for(const glyph of this.glyphs){
-      const wave=this.footer?glyph.amount:globalWave*(1-settings.stagger)+glyph.amount*settings.stagger;
+      const wave=glyph.amount;
       const amount=this.footer?wave*settings.depth:1-settings.depth+wave*settings.depth;
-      const radius=Math.min(6,settings.blur*(this.footer?1.9:1)*amount+glyph.pressure*(this.footer?1.2:1.9));
+      const delay=(this.footer ? .12 : glyph.line*.025)+glyph.seed[2]*.07;
+      const progress=Math.max(0,Math.min(1,(reveal-delay)/(1-delay))),gain=progress*progress*(3-2*progress);
+      // Small address glyphs need a visible ink reservoir during the reveal;
+      // a subpixel blur would make their flat interiors cross the contour at once.
+      const revealBlur=(1-gain)*(this.footer?2.8:1.4);
+      const radius=Math.min(6,settings.blur*(this.footer?1.9:1)*amount+glyph.pressure*(this.footer?1.2:1.9)+revealBlur);
       const spread=settings.merge*(this.footer?1.5:1)*amount+glyph.pressure*.38;
       const threshold=Math.max(.045,.5/(1+radius*.38)-spread*.25);
-      const feather=Math.min(threshold*.95,.035+settings.softness*.22*amount)*.5/threshold;
+      const normalFeather=Math.min(threshold*.95,.035+settings.softness*.22*amount)*.5/threshold;
+      const feather=normalFeather+(Math.max(.45,normalFeather)-normalFeather)*Math.sqrt(1-gain);
       const upper=this.levels.find(level=>level>=radius)??6;
       const padPixels=Math.ceil(3*upper*this.fontSize/48*scale+2),pad=padPixels/scale,tile=glyph.tile;
       const left=glyph.x-pad,top=glyph.y-pad,right=glyph.x+tile.pixelWidth/scale+pad,bottom=glyph.y+tile.pixelHeight/scale+pad;
       const x0=left/this.surfaceWidth*2-1,x1=right/this.surfaceWidth*2-1,y0=1-top/this.surfaceHeight*2,y1=1-bottom/this.surfaceHeight*2;
       const u0=(tile.atlasX-padPixels)/this.atlasWidth,u1=(tile.atlasX+tile.pixelWidth+padPixels)/this.atlasWidth;
       const v0=1-(tile.atlasY-padPixels)/this.atlasHeight,v1=1-(tile.atlasY+tile.pixelHeight+padPixels)/this.atlasHeight;
-      glyph.radius=radius;glyph.padPixels=padPixels;
+      glyph.radius=radius;glyph.padPixels=padPixels;glyph.gain=gain;
       const quad=glyph.quad||(glyph.quad={});quad.left=left;quad.top=top;quad.right=right;quad.bottom=bottom;
       for(let vertex=0;vertex<6;vertex++){
         const rightSide=vertex===2||vertex===3||vertex===5,bottomSide=vertex===1||vertex===4||vertex===5;
         data[offset++]=rightSide?x1:x0;data[offset++]=bottomSide?y1:y0;
         data[offset++]=rightSide?u1:u0;data[offset++]=bottomSide?v1:v0;
-        data[offset++]=radius;data[offset++]=threshold;data[offset++]=feather;
+        data[offset++]=radius;data[offset++]=threshold;data[offset++]=feather;data[offset++]=gain;
       }
     }
   }
-  draw(settings,phase,original,pointer){
+  draw(settings,phase,original,pointer,reveal=1){
     if(this.lost||!this.atlasTextures.length)return;
-    this.updateMotion(phase,pointer);const gl=this.gl;
+    this.updateMotion(phase,pointer,settings.stagger);const gl=this.gl;
     if(!original){
-      this.fillGlyphData(settings,phase);
+      this.fillGlyphData(settings,phase,reveal);
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.fieldTexture,0);
       gl.viewport(0,0,this.width,this.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(this.glyphProgram);gl.bindBuffer(gl.ARRAY_BUFFER,this.glyphBuffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,this.glyphData);
       const [position,atlasUV,inkParams]=this.glyphAttributes;
-      gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,28,0);
-      gl.enableVertexAttribArray(atlasUV);gl.vertexAttribPointer(atlasUV,2,gl.FLOAT,false,28,8);
-      gl.enableVertexAttribArray(inkParams);gl.vertexAttribPointer(inkParams,3,gl.FLOAT,false,28,16);
+      gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,32,0);
+      gl.enableVertexAttribArray(atlasUV);gl.vertexAttribPointer(atlasUV,2,gl.FLOAT,false,32,8);
+      gl.enableVertexAttribArray(inkParams);gl.vertexAttribPointer(inkParams,4,gl.FLOAT,false,32,16);
       this.atlasTextures.forEach((texture,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,texture);gl.uniform1i(this.glyphSamplers[i],i);});
       gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.drawArrays(gl.TRIANGLES,0,this.glyphs.length*6);gl.disable(gl.BLEND);
       // Other attribute arrays must not reference the small full-screen buffer.
@@ -277,6 +298,6 @@ class InkRenderer {
     gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.fieldTexture);gl.uniform1i(this.finalUniforms.field,0);
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.originalTexture);gl.uniform1i(this.finalUniforms.originalMap,1);
     const ink=settings.ink.match(/[a-f\d]{2}/gi).map(value=>parseInt(value,16)/255);gl.uniform3fv(this.finalUniforms.ink,ink);
-    gl.uniform1f(this.finalUniforms.original,original?1:0);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.uniform1f(this.finalUniforms.original,original?1:0);gl.uniform1f(this.finalUniforms.completed,reveal>=1?1:0);gl.drawArrays(gl.TRIANGLES,0,3);
   }
 }
