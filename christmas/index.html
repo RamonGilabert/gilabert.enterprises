@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f0161d"><meta name="description" content="On the twelfth of December at half past six in the afternoon a new tradition begins.">
+<title>A new tradition — Christmas</title>
+
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="surface" aria-hidden="true"><div class="paper-texture"></div><div class="streak-texture"></div></div>
+<div class="ink-wear" aria-hidden="true"></div>
+<main>
+<div class="type-wrap" id="type-wrap">
+<h1 id="headline"><span>On the twelfth of</span><span>December at half</span><span>past six in the</span><span>afternoon a new</span><span><em>tradition</em> begins.</span></h1>
+<canvas id="ink-canvas" aria-hidden="true"></canvas>
+</div>
+<div class="address-wrap"><p id="address">One Five Five Laguna Street San Francisco</p><canvas id="address-canvas" aria-hidden="true"></canvas></div>
+</main>
+<aside id="panel" aria-label="Motion controls">
+<header id="panel-handle"><div><strong>Ink bleed</strong><span>DaVinci · Motion study</span></div><button id="collapse" aria-label="Collapse controls" aria-expanded="true">−</button></header>
+<div id="controls">
+<div class="presets" aria-label="Motion presets"><button data-preset="subtle">Subtle</button><button data-preset="bleed" class="active">Bleed</button><button data-preset="melt">Melt</button></div>
+<section><h2>Ink</h2><div id="ink-controls"></div></section>
+<section><h2>Motion</h2><div id="motion-controls"></div><label class="switch">Animate<input id="animate" type="checkbox" checked></label><div class="row"><label for="phase">Cycle position<output id="phase-value">0%</output></label><input id="phase" type="range" min="0" max="100" step=".1" value="0"></div></section>
+<section><h2>Texture</h2><div id="texture-controls"></div></section>
+<section><h2>Type & colour</h2><div id="type-controls"></div><label class="color-row">Paper<input id="paper-color" type="color" value="#f0161d"></label><label class="color-row">Ink<input id="ink-color" type="color" value="#000000"></label></section>
+<footer><button id="compare">Hold for original</button><button id="reset">Reset</button></footer>
+<div class="utility"><button id="save">Save settings</button><button id="hide">Hide panel</button></div>
+<p class="hint">Space to pause · H to hide controls</p>
+</div>
+</aside>
+<button id="show" hidden>Controls</button>
+<script src="renderer.js"></script><script src="app.js"></script>
+</body></html>
