@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,paper:'#f0161d',ink:'#000000'});
+const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,hardMix:false,paper:'#f0161d',ink:'#000000'});
 const specs = [
  ['blur','Blur radius',0,6,.05,'ink',' px'],
  ['merge','Ink spread',0,1,.01,'ink',''],
@@ -13,7 +13,7 @@ const specs = [
 let state={...defaults},phase=0,previous=0,frameId=0,renderer,addressRenderer,compare=false,resizeTimer,typeVisible=true;
 const controls=new Map(),animate=$('#animate'),phaseInput=$('#phase');
 const presets={subtle:{blur:.7,merge:.22,softness:.12,speed:10,depth:1,stagger:.3},bleed:{blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5},melt:{blur:3.8,merge:.7,softness:.45,speed:10,depth:1,stagger:.7}};
-try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
+try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){state.hardMix=saved.hardMix===true;for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
 const persist=()=>{try{localStorage.setItem('christmas-ink-v3',JSON.stringify(state));}catch{}};
 for(const [key,label,min,max,step,section,unit]of specs){
  const row=document.createElement('div');row.className='row';
@@ -24,6 +24,7 @@ for(const [key,label,min,max,step,section,unit]of specs){
 }
 function sync(){
  for(const [key,{input,output,unit}]of controls){input.value=state[key];output.textContent=Number(state[key].toFixed(2))+unit;}
+ $('#hard-mix').checked=state.hardMix;document.body.classList.toggle('hard-mix',state.hardMix);paintGrainBackground();
  const style=document.documentElement.style;
  style.setProperty('--paper',state.paper);style.setProperty('--ink',state.ink);
  style.setProperty('--grain',state.grain);style.setProperty('--wear',Math.min(1,state.grain*2));style.setProperty('--streaks',state.streaks);style.setProperty('--texture-size',state.textureScale+'px');
@@ -31,6 +32,7 @@ function sync(){
  $('#paper-color').value=state.paper;$('#ink-color').value=state.ink;
  $('meta[name="theme-color"]').content=state.paper;
 }
+$('#hard-mix').addEventListener('change',e=>{state.hardMix=e.target.checked;sync();persist();requestDraw();});
 function tick(now){
  frameId=0;const dt=previous?Math.min((now-previous)/1000,.05):0;previous=now;
  if(animate.checked&&!compare)phase+=dt*Math.PI*2/state.speed;
@@ -40,7 +42,7 @@ function tick(now){
  if(animate.checked&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
 }
 function requestDraw(){if(!frameId&&!document.hidden)frameId=requestAnimationFrame(tick);}
-function queueResize(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
+function queueResize(){paintGrainBackground();clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
 function toggleMotion(){previous=0;requestDraw();}
 animate.addEventListener('change',toggleMotion);
 phaseInput.addEventListener('input',()=>{animate.checked=false;phase=Number(phaseInput.value)/100*Math.PI*2;$('#phase-value').textContent=Math.round(Number(phaseInput.value))+'%';requestDraw();});
@@ -68,8 +70,21 @@ $('#panel-handle').onpointerup=$('#panel-handle').onpointercancel=()=>drag=null;
 function fallback(){ $('#headline').classList.remove('rendered');$('#ink-canvas').hidden=true;cancelAnimationFrame(frameId);frameId=0; }
 if(matchMedia('(prefers-reduced-motion:reduce)').matches)animate.checked=false;
 if(innerWidth<700)collapse(true);
+const grainImage=new Image();
+grainImage.onload=()=>{renderer?.setGrain(grainImage);addressRenderer?.setGrain(grainImage);paintGrainBackground();requestDraw();};
+grainImage.src='textures/paper-original.jpg';
+function paintGrainBackground(){
+ const canvas=$('#grain-background');canvas.hidden=!state.hardMix;
+ if(!state.hardMix||!grainImage?.complete||!grainImage.naturalWidth)return;
+ const w=Math.round(innerWidth*devicePixelRatio),h=Math.round(innerHeight*devicePixelRatio),key=w+'/'+h+'/'+state.paper;
+ if(canvas.dataset.key===key)return;canvas.dataset.key=key;canvas.width=w;canvas.height=h;
+ const ctx=canvas.getContext('2d');ctx.drawImage(grainImage,0,0,w,h);const pixels=ctx.getImageData(0,0,w,h),d=pixels.data;
+ const rgb=state.paper.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16));
+ for(let i=0;i<d.length;i+=4){for(let c=0;c<3;c++)d[i+c]=d[i+c]+rgb[c]>=255?255:0;d[i+3]=255;}
+ ctx.putImageData(pixels,0,0);
+}
 sync();
 Promise.all([document.fonts.load('500 48px DaVinci'),document.fonts.load('italic 500 48px DaVinci'),document.fonts.load('600 14px DaVinci')]).then(()=>{
- try{renderer=new InkRenderer($('#ink-canvas'),$('#headline'),fallback);renderer.resize(state);addressRenderer=new InkRenderer($('#address-canvas'),$('#address'),()=>{$('#address').classList.remove('rendered');$('#address-canvas').hidden=true;},true);addressRenderer.resize(state);new ResizeObserver(queueResize).observe($('#address'));requestDraw();new ResizeObserver(queueResize).observe($('#headline'));new IntersectionObserver(entries=>{typeVisible=entries[0].isIntersecting;if(!typeVisible){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();}).observe($('#headline'));}
+ try{renderer=new InkRenderer($('#ink-canvas'),$('#headline'),fallback);renderer.resize(state);addressRenderer=new InkRenderer($('#address-canvas'),$('#address'),()=>{$('#address').classList.remove('rendered');$('#address-canvas').hidden=true;},true);addressRenderer.resize(state);if(grainImage.complete&&grainImage.naturalWidth){renderer.setGrain(grainImage);addressRenderer.setGrain(grainImage);}new ResizeObserver(queueResize).observe($('#address'));requestDraw();new ResizeObserver(queueResize).observe($('#headline'));new IntersectionObserver(entries=>{typeVisible=entries[0].isIntersecting;if(!typeVisible){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();}).observe($('#headline'));}
  catch(error){console.error('Ink renderer:',error);fallback();}
 });

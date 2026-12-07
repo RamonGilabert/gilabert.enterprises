@@ -41,9 +41,9 @@ class InkRenderer {
     const derivatives=gl.getExtension('OES_standard_derivatives');
     this.drawProgram=this.program(`${derivatives?'#extension GL_OES_standard_derivatives : enable\n':''}precision highp float;
       varying vec2 uv;
-      uniform sampler2D t0,t1,t2,t3,t4,t5,motionMap;
+      uniform sampler2D t0,t1,t2,t3,t4,t5,motionMap,grainMap;
       uniform float phase,blur,spread,softness,depth,delay,original;
-      uniform vec2 logicalSize;uniform vec3 ink;
+      uniform vec2 logicalSize;uniform vec3 ink,paper;uniform float hardMix;uniform vec4 posterRect;
       float sampleBlur(vec2 p,float r){
         if(r<.6)return mix(texture2D(t0,p).a,texture2D(t1,p).a,r/.6);
         if(r<1.2)return mix(texture2D(t1,p).a,texture2D(t2,p).a,(r-.6)/.6);
@@ -72,9 +72,14 @@ class InkRenderer {
         float shaped=smoothstep(threshold-feather,threshold+feather,field);
         float raw=texture2D(t0,uv).a;
         float alpha=mix(raw,shaped,smoothstep(0.,.25,r+spread*amount));
-        gl_FragColor=vec4(ink*alpha,alpha);
+        if(hardMix>.5){
+          vec2 p=vec2(posterRect.x+uv.x*posterRect.z,1.-posterRect.y-(1.-uv.y)*posterRect.w);
+          vec3 grain=texture2D(grainMap,p).rgb;
+          vec3 base=mix(paper,ink,alpha);
+          gl_FragColor=vec4(step(vec3(1.),base+grain),1.);
+        }else gl_FragColor=vec4(ink*alpha,alpha);
       }`);
-    this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','logicalSize','ink'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
+    this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
     this.framebuffer=gl.createFramebuffer();
     gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
   }
@@ -129,6 +134,8 @@ class InkRenderer {
     this.use(this.drawProgram);
     this.textures.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'t'+i),i);});
     gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.motionTexture);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'motionMap'),6);
+    this.posterRect=[(rect.left-outerPad)/innerWidth,(rect.top-outerPad)/innerHeight,surfaceWidth/innerWidth,surfaceHeight/innerHeight];
+    if(this.grainImage)this.setGrain(this.grainImage);
     this.title.classList.add('rendered');
   }
   makeMotionMap(ctx,fontSize,lineHeight,pad,outerPad,base,w,h,dpr){
@@ -158,14 +165,22 @@ class InkRenderer {
     });
     return this.texture(map.width,map.height,map);
   }
+  setGrain(image){
+    this.grainImage=image;const gl=this.gl;if(this.grainTexture)gl.deleteTexture(this.grainTexture);
+    gl.activeTexture(gl.TEXTURE7);this.grainTexture=this.texture(image.width,image.height,image);
+    this.use(this.drawProgram);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'grainMap'),7);
+  }
   draw(settings,phase,original){
     if(this.lost||!this.textures.length)return;
     const gl=this.gl,u=this.uniforms;this.use(this.drawProgram);gl.viewport(0,0,this.width,this.height);
-    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],settings[name]);
-    gl.uniform1f(u.spread,settings.merge);gl.uniform1f(u.delay,settings.stagger);
+    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?Math.min(6,settings[name]*2.4):settings[name]);
+    gl.uniform1f(u.spread,this.footer?Math.min(1,settings.merge*1.6):settings.merge);gl.uniform1f(u.delay,settings.stagger);
     gl.uniform1f(u.phase,phase);gl.uniform1f(u.original,original?1:0);
     gl.uniform2fv(u.logicalSize,this.logicalSize);
     const rgb=settings.ink.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16)/255);gl.uniform3fv(u.ink,rgb);
+    gl.uniform1f(u.hardMix,settings.hardMix&&this.grainTexture?1:0);
+    gl.uniform3fv(u.paper,settings.paper.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16)/255));
+    gl.uniform4fv(u.posterRect,this.posterRect);
     gl.drawArrays(gl.TRIANGLES,0,3);
   }
 }
