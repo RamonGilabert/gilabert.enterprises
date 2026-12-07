@@ -39,3 +39,6 @@ main{min-height:100svh}
 .ink-wear{background:url('textures/paper.webp') repeat;background-size:var(--texture-size);mix-blend-mode:screen;opacity:var(--grain);mask:none;-webkit-mask:none}
 
 :root{--type-size:min(9vw,calc((100svh - var(--pad-top) - var(--pad-bottom) - var(--footer-size) - 9svh)/7),176px)}
+
+/* Poster proportions: the five-line headline occupies at most half the viewport. */
+:root{--type-size:min(9vw,calc(50svh / 5.525),176px)}
