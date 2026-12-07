@@ -8,8 +8,6 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="surface" aria-hidden="true"><div class="paper-texture"></div><div class="streak-texture"></div></div>
-<div class="ink-wear" aria-hidden="true"></div>
 <main>
 <div class="type-wrap" id="type-wrap">
 <h1 id="headline"><span>On the twelfth of</span><span>December at half</span><span>past six in the</span><span>afternoon a new</span><span><em>tradition</em> begins.</span></h1>
@@ -23,7 +21,6 @@
 <div class="presets" aria-label="Motion presets"><button data-preset="subtle">Subtle</button><button data-preset="bleed" class="active">Bleed</button><button data-preset="melt">Melt</button></div>
 <section><h2>Ink</h2><div id="ink-controls"></div></section>
 <section><h2>Motion</h2><div id="motion-controls"></div><label class="switch">Animate<input id="animate" type="checkbox" checked></label><div class="row"><label for="phase">Cycle position<output id="phase-value">0%</output></label><input id="phase" type="range" min="0" max="100" step=".1" value="0"></div></section>
-<section><h2>Texture</h2><div id="texture-controls"></div></section>
 <section><h2>Type & colour</h2><div id="type-controls"></div><label class="color-row">Paper<input id="paper-color" type="color" value="#f0161d"></label><label class="color-row">Ink<input id="ink-color" type="color" value="#000000"></label></section>
 <footer><button id="compare">Hold for original</button><button id="reset">Reset</button></footer>
 <div class="utility"><button id="save">Save settings</button><button id="hide">Hide panel</button></div>

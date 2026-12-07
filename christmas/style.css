@@ -37,3 +37,5 @@ main{min-height:100svh}
 #address-canvas{position:absolute;top:-.5em;left:-.5em;width:calc(100% + 1em);height:calc(100% + 1em);pointer-events:none}
 /* Screen blends the original dark grain over both paper and ink. */
 .ink-wear{background:url('textures/paper.webp') repeat;background-size:var(--texture-size);mix-blend-mode:screen;opacity:var(--grain);mask:none;-webkit-mask:none}
+
+:root{--type-size:min(9vw,calc((100svh - var(--pad-top) - var(--pad-bottom) - var(--footer-size) - 9svh)/7),176px)}

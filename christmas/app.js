@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const defaults = Object.freeze({blur:1.8,merge:.38,softness:.22,speed:8,depth:1,stagger:.5,tracking:0,grain:.32,streaks:.25,textureScale:1100,paper:'#f0161d',ink:'#000000'});
+const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,paper:'#f0161d',ink:'#000000'});
 const specs = [
  ['blur','Blur radius',0,6,.05,'ink',' px'],
  ['merge','Ink spread',0,1,.01,'ink',''],
@@ -8,16 +8,13 @@ const specs = [
  ['speed','Motion pace',2,20,.5,'motion',' s'],
  ['depth','Animation depth',0,1,.01,'motion',''],
  ['stagger','Letter variation',0,1,.01,'motion',''],
- ['grain','Paper grain',0,1,.01,'texture',''],
- ['streaks','Streaks',0,1,.01,'texture',''],
- ['textureScale','Texture scale',400,2200,20,'texture',' px'],
  ['tracking','Letter spacing',-1,1,.05,'type',' px']
 ];
 let state={...defaults},phase=0,previous=0,frameId=0,renderer,addressRenderer,compare=false,resizeTimer,typeVisible=true;
 const controls=new Map(),animate=$('#animate'),phaseInput=$('#phase');
-const presets={subtle:{blur:.7,merge:.22,softness:.12,speed:10,depth:1,stagger:.3},bleed:{blur:1.8,merge:.38,softness:.22,speed:8,depth:1,stagger:.5},melt:{blur:3.8,merge:.7,softness:.45,speed:10,depth:1,stagger:.7}};
-try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v2'));if(saved){for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
-const persist=()=>{try{localStorage.setItem('christmas-ink-v2',JSON.stringify(state));}catch{}};
+const presets={subtle:{blur:.7,merge:.22,softness:.12,speed:10,depth:1,stagger:.3},bleed:{blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5},melt:{blur:3.8,merge:.7,softness:.45,speed:10,depth:1,stagger:.7}};
+try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
+const persist=()=>{try{localStorage.setItem('christmas-ink-v3',JSON.stringify(state));}catch{}};
 for(const [key,label,min,max,step,section,unit]of specs){
  const row=document.createElement('div');row.className='row';
  row.innerHTML=`<label for="${key}">${label}<output id="${key}-value"></output></label><input id="${key}" type="range" min="${min}" max="${max}" step="${step}">`;
