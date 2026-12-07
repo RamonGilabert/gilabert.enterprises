@@ -13,9 +13,9 @@ Static HTML, CSS, and JavaScript. Publish the `main` branch root with GitHub Pag
 - Reduced-motion preferences start with animation paused.
 - Native text remains accessible and is the fallback if WebGL fails.
 
-Hard Mix converts the original grayscale texture through the Photoshop document’s U.S. Web Coated (SWOP) v2 profile, blends in CMYK, then converts the binary CMYK result back to display RGB. The original 7952 × 5304 JPEG is preserved unchanged. The address animates at most three letters at once at a lower strength; headline letters have individual timing.
+Hard Mix converts the original grayscale texture through the Photoshop document’s U.S. Web Coated (SWOP) v2 profile, blends in CMYK, then converts the binary CMYK result back to display RGB. The original 7952 × 5304 JPEG is preserved unchanged. The address animates at most three letters at once at a lower strength; headline letters have individual timing. Mouse proximity or a primary touch increases local blur and spread using the cached blur textures, without moving glyphs. The hotspot eases out on release or leaving the page and follows directly with reduced motion. Static grain from the original image overlays the complete poster.
 
-Controls are hidden by default. Space pauses, H hides the panel. Drag the panel by its header. Double-click a slider to reset it. Settings persist locally and can be downloaded as JSON.
+Controls are hidden by default. Space pauses, C toggles the panel; there are no visible launch buttons. Drag the panel by its header. Double-click a slider to reset it. Settings persist locally and can be downloaded as JSON.
 
 ## Assets
 

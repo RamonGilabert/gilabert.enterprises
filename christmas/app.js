@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,hardMix:false,paper:'#f0161d',ink:'#000000'});
+const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,hardMix:false,backgroundGrain:.65,paper:'#f0161d',ink:'#000000'});
 const specs = [
  ['blur','Blur radius',0,6,.05,'ink',' px'],
  ['merge','Ink spread',0,1,.01,'ink',''],
@@ -8,10 +8,12 @@ const specs = [
  ['speed','Motion pace',2,20,.5,'motion',' s'],
  ['depth','Animation depth',0,1,.01,'motion',''],
  ['stagger','Letter variation',0,1,.01,'motion',''],
+ ['backgroundGrain','Background grain',0,1,.01,'texture',''],
  ['tracking','Letter spacing',-1,1,.05,'type',' px']
 ];
 let state={...defaults},phase=0,previous=0,frameId=0,renderer,addressRenderer,compare=false,resizeTimer,typeVisible=true;
 const controls=new Map(),animate=$('#animate'),phaseInput=$('#phase');
+const pointer=new InkPointer(matchMedia('(prefers-reduced-motion:reduce)').matches);
 const presets={subtle:{blur:.7,merge:.22,softness:.12,speed:10,depth:1,stagger:.3},bleed:{blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5},melt:{blur:3.8,merge:.7,softness:.45,speed:10,depth:1,stagger:.7}};
 try{const saved=JSON.parse(localStorage.getItem('christmas-ink-v3'));if(saved){state.hardMix=saved.hardMix===true;for(const [key,,min,max]of specs)if(Number.isFinite(saved[key]))state[key]=Math.max(min,Math.min(max,saved[key]));for(const key of ['paper','ink'])if(/^#[0-9a-f]{6}$/i.test(saved[key]))state[key]=saved[key];}}catch{}
 const persist=()=>{try{localStorage.setItem('christmas-ink-v3',JSON.stringify(state));}catch{}};
@@ -26,6 +28,7 @@ function sync(){
  for(const [key,{input,output,unit}]of controls){input.value=state[key];output.textContent=Number(state[key].toFixed(2))+unit;}
  $('#hard-mix').checked=state.hardMix;document.body.classList.toggle('hard-mix',state.hardMix);paintGrainBackground();
  const style=document.documentElement.style;
+ style.setProperty('--background-grain',state.backgroundGrain);
  style.setProperty('--paper',state.paper);style.setProperty('--ink',state.ink);
  style.setProperty('--grain',state.grain);style.setProperty('--wear',Math.min(1,state.grain*2));style.setProperty('--streaks',state.streaks);style.setProperty('--texture-size',state.textureScale+'px');
  style.setProperty('--tracking',`${state.tracking/48}em`);
@@ -36,10 +39,11 @@ $('#hard-mix').addEventListener('change',e=>{state.hardMix=e.target.checked;sync
 function tick(now){
  frameId=0;const dt=previous?Math.min((now-previous)/1000,.05):0;previous=now;
  if(animate.checked&&!compare)phase+=dt*Math.PI*2/state.speed;
- renderer?.draw(state,phase,compare);addressRenderer?.draw(state,phase+1.7,compare);
+ pointer.step(dt||1/60);
+ renderer?.draw(state,phase,compare,pointer);addressRenderer?.draw(state,phase+1.7,compare,pointer);
  // The panel is only updated at 5 Hz, never on every animation frame.
  if(now-(tick.uiTime||0)>200){const p=(phase%(Math.PI*2))/(Math.PI*2)*100;phaseInput.value=p;$('#phase-value').textContent=Math.round(p)+'%';tick.uiTime=now;}
- if(animate.checked&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
+ if((animate.checked||pointer.moving)&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
 }
 function requestDraw(){if(!frameId&&!document.hidden)frameId=requestAnimationFrame(tick);}
 function queueResize(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{paintGrainBackground();renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
@@ -56,11 +60,34 @@ $('#compare').onkeydown=e=>{if(e.code==='Space'){e.preventDefault();comparison(t
 $('#compare').onkeyup=$('#compare').onblur=()=>comparison(false);
 function collapse(value){$('#controls').hidden=value;$('#collapse').textContent=value?'+':'−';$('#collapse').setAttribute('aria-expanded',String(!value));$('#collapse').setAttribute('aria-label',value?'Expand controls':'Collapse controls');}
 $('#collapse').onclick=()=>collapse(!$('#controls').hidden);
-function hide(){document.body.classList.toggle('clean');$('#show').hidden=!document.body.classList.contains('clean');}
-$('#hide').onclick=$('#show').onclick=hide;
+function toggleControls(){document.body.classList.toggle('clean');pointer.clear();requestDraw();}
 $('#save').onclick=()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='christmas-ink-settings.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
-document.addEventListener('keydown',e=>{if(e.target.matches('input,button'))return;if(e.code==='Space'){e.preventDefault();animate.checked=!animate.checked;toggleMotion();}if(e.key.toLowerCase()==='h')hide();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();});
+document.addEventListener('keydown',e=>{
+ if(e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.isContentEditable||e.target.matches('textarea,input:not([type=range]):not([type=checkbox])'))return;
+ if(e.code==='KeyC'){e.preventDefault();toggleControls();return;}
+ if(e.code==='Space'&&!e.target.matches('button,input')){e.preventDefault();animate.checked=!animate.checked;toggleMotion();}
+});
+// Capture a primary finger only on the poster. Pinch zoom remains native.
+let touchId=null;
+function movePointer(e){
+ if(e.isPrimary===false)return;
+ if(e.target.closest('#panel')){pointer.clear();requestDraw();return;}
+ if(e.pointerType!=='mouse'&&e.pointerId!==touchId)return;
+ pointer.move(e.clientX,e.clientY,e.pointerType,innerWidth);requestDraw();
+}
+$('main').addEventListener('pointerdown',e=>{
+ if(e.isPrimary===false)return;
+ if(e.pointerType!=='mouse'){touchId=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);}
+ movePointer(e);
+});
+document.addEventListener('pointermove',movePointer,{passive:true});
+function clearPointer(){touchId=null;pointer.clear();requestDraw();}
+document.addEventListener('pointerup',e=>{if(e.pointerId===touchId)clearPointer();},{passive:true});
+document.addEventListener('pointercancel',e=>{if(e.pointerId===touchId||(touchId===null&&e.pointerType==='mouse'))clearPointer();},{passive:true});
+$('main').addEventListener('lostpointercapture',e=>{if(e.pointerId===touchId)clearPointer();});
+document.documentElement.addEventListener('pointerleave',clearPointer);
+window.addEventListener('blur',clearPointer);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pointer.clear();pointer.strength=0;cancelAnimationFrame(frameId);frameId=0;previous=0;}else requestDraw();});
 window.addEventListener('ink-ready',requestDraw);window.addEventListener('resize',queueResize);
 // Dragging the panel changes a transform only; it never changes the type layout.
 let drag;
@@ -72,7 +99,7 @@ if(matchMedia('(prefers-reduced-motion:reduce)').matches)animate.checked=false;
 if(innerWidth<700)collapse(true);
 const grainImage=new Image();
 grainImage.onload=()=>{renderer?.setGrain(grainImage);addressRenderer?.setGrain(grainImage);paintGrainBackground();requestDraw();};
-// Fetch the full original only when the optional texture is enabled.
+// Reuse the original JPEG already loaded by the static paper grain layer.
 function paintGrainBackground(){
  const canvas=$('#grain-background');canvas.hidden=!state.hardMix;
  if(state.hardMix&&!grainImage.src)grainImage.src='textures/paper-original.jpg';

@@ -43,6 +43,7 @@ class InkRenderer {
       varying vec2 uv;
       uniform sampler2D t0,t1,t2,t3,t4,t5,motionMap,grainMap;
       uniform float phase,blur,spread,softness,depth,delay,original;
+      uniform vec4 hotSpot;uniform vec2 viewportSize;
       uniform float motionRows,motionTop,motionHeight,motionWidth;uniform vec4 paperCMYK,inkCMYK;
       uniform vec2 logicalSize;uniform vec3 ink,paper;uniform float hardMix;uniform vec4 posterRect;
       float sampleBlur(vec2 p,float r){
@@ -60,15 +61,18 @@ class InkRenderer {
         float wave=${this.footer?'localWave':'mix(.5-.5*cos(phase),localWave,delay)'};
         float amount=${this.footer?'wave*depth':'mix(1.,wave,depth)'}*(1.-original);
         vec2 point=uv;
-        float r=blur*amount;
+        vec2 pagePoint=vec2(posterRect.x+uv.x*posterRect.z,posterRect.y+(1.-uv.y)*posterRect.w)*viewportSize;
+        float hot=(1.-smoothstep(0.,max(1.,hotSpot.z),distance(pagePoint,hotSpot.xy)))*hotSpot.w*(1.-original);
+        float r=min(6.,blur*amount+hot*${this.footer?'1.6':'2.6'});
+        float inkSpread=spread*amount+hot*.55;
         float field=sampleBlur(point,r);
         // Lowering the isocontour expands the ink and bridges adjacent glyphs.
-        float threshold=max(.045,.5/(1.+r*.38)-spread*.25*amount);
+        float threshold=max(.045,.5/(1.+r*.38)-inkSpread*.25);
         float feather=min(threshold*.95,.035+softness*.22*amount);
         ${derivatives?'feather=max(feather,min(threshold*.95,fwidth(field)*.7));':''}
         float shaped=smoothstep(threshold-feather,threshold+feather,field);
         float raw=texture2D(t0,uv).a;
-        float alpha=mix(raw,shaped,smoothstep(0.,.25,r+spread*amount));
+        float alpha=mix(raw,shaped,smoothstep(0.,.25,r+inkSpread));
         if(hardMix>.5){
           vec2 p=vec2(posterRect.x+uv.x*posterRect.z,1.-posterRect.y-(1.-uv.y)*posterRect.w);
           float gray=texture2D(grainMap,p).r;
@@ -82,7 +86,7 @@ class InkRenderer {
           gl_FragColor=vec4(result,1.);
         }else gl_FragColor=vec4(ink*alpha,alpha);
       }`);
-    this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
+    this.uniforms={}; for(const name of ['hotSpot','viewportSize','phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
     this.framebuffer=gl.createFramebuffer();
     gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
   }
@@ -227,7 +231,7 @@ class InkRenderer {
     gl.activeTexture(gl.TEXTURE7);this.grainTexture=this.texture(image.width,image.height,image);
     this.use(this.drawProgram);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'grainMap'),7);
   }
-  draw(settings,phase,original){
+  draw(settings,phase,original,pointer){
     if(this.lost||!this.textures.length)return;
     this.updateMotion(phase);
     const gl=this.gl,u=this.uniforms;this.use(this.drawProgram);gl.viewport(0,0,this.width,this.height);
@@ -235,6 +239,8 @@ class InkRenderer {
     gl.uniform1f(u.spread,this.footer?settings.merge*.8:settings.merge);gl.uniform1f(u.delay,settings.stagger);
     gl.uniform1f(u.phase,phase);gl.uniform1f(u.original,original?1:0);
     gl.uniform2fv(u.logicalSize,this.logicalSize);
+    gl.uniform2f(u.viewportSize,innerWidth,innerHeight);
+    gl.uniform4f(u.hotSpot,pointer?.x||0,pointer?.y||0,pointer?.radius||120,pointer?.strength||0);
     gl.uniform1f(u.motionWidth,this.motionWidth);
     gl.uniform4fv(u.paperCMYK,PrintColor.color(settings.paper).map(x=>x/255));
     gl.uniform4fv(u.inkCMYK,PrintColor.color(settings.ink).map(x=>x/255));
