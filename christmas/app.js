@@ -45,7 +45,7 @@ function requestDraw(){if(!frameId&&!document.hidden)frameId=requestAnimationFra
 function fitType(){
  const main=$('main'),style=getComputedStyle(main),width=main.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
  const height=main.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom);
- const root=document.documentElement.style;
+ const root=document.documentElement.style;state.bleedScale=innerWidth<=700?.72:1;
  if(innerWidth>700){
   const size=Math.min(innerWidth*.09,main.clientHeight*.5/5.525,176);
   root.setProperty('--type-size',size+'px');root.setProperty('--headline-width',8.1*size+'px');

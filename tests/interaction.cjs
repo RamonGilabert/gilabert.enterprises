@@ -44,7 +44,7 @@ const progress=vm.runInContext('renderer.seen',ctx);assert.equal(progress[0],0);
 const main=element('main');element('#address').textContent='One Five Five Laguna Street San Francisco';
 for(const width of [320,390,430,700,1200]){
  main.clientWidth=width;main.clientHeight=900;main.computed={paddingLeft:'12px',paddingRight:'12px',paddingTop:'12px',paddingBottom:'12px'};ctx.innerWidth=width;
- vm.runInContext('fitType()',ctx);
+ vm.runInContext('fitType()',ctx);assert.equal(vm.runInContext('state.bleedScale',ctx),width<=700?.72:1,'Only mobile reduces ink and pointer strength');
  const headlineWidth=parseFloat(rootStyles.get('--headline-width')),size=parseFloat(rootStyles.get('--type-size')),footer=parseFloat(rootStyles.get('--footer-size'));
  assert(headlineWidth<=width-24,'Headline never overflows the page');
  if(width<=700)assert(headlineWidth>=(width-24)*.98,'Portrait phone headline uses essentially the full inner width');

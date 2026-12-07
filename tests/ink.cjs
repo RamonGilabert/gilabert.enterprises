@@ -7,7 +7,7 @@ function mockGL(){
  const methods={
   createShader:()=>({id:serial++}),createProgram:()=>({id:serial++,shaders:[],uniforms:new Map()}),createBuffer:()=>({id:serial++}),createFramebuffer:()=>({id:serial++}),createTexture:()=>({id:serial++}),
   shaderSource:(s,text)=>s.source=text,attachShader:(p,s)=>p.shaders.push(s),getShaderParameter:()=>true,getProgramParameter:()=>true,
-  getUniformLocation:(p,name)=>({p,name}),getAttribLocation:(p,name)=>({position:0,atlasUV:1,inkParams:2,glyphUV:3})[name],
+  getUniformLocation:(p,name)=>({p,name}),getAttribLocation:(p,name)=>({position:0,atlasUV:1,inkParams:2})[name],
   getExtension:()=>({}),getParameter:()=>4096,useProgram:p=>state.program=p,
   bindBuffer:(target,b)=>state.buffer=b,bufferData:(target,data)=>state.buffer.bytes=typeof data==='number'?data:data.byteLength,
   bufferSubData:(target,offset,data)=>{assert(offset+data.byteLength<=state.buffer.bytes);state.buffer.data=data.slice();},
@@ -59,7 +59,7 @@ function checkGeometry(r){
   assert(tile.atlasX-pad>=slot.x&&tile.atlasY-pad>=slot.y&&tile.atlasX+tile.pixelWidth+pad<=slot.x+slot.width&&tile.atlasY+tile.pixelHeight+pad<=slot.y+slot.height,'Sampling stays inside the glyph slot including overhangs');
   const rows=[];
   for(let vertex=0;vertex<6;vertex++){
-   const offset=(i*6+vertex)*10,data=r.glyphData,u=data[offset+2],v=data[offset+3];assert(u>=0&&u<=1&&v>=0&&v<=1);close(data[offset+4],glyph.radius);rows.push([...data.slice(offset+4,offset+8)]);
+   const offset=(i*6+vertex)*8,data=r.glyphData,u=data[offset+2],v=data[offset+3];assert(u>=0&&u<=1&&v>=0&&v<=1);close(data[offset+4],glyph.radius);rows.push([...data.slice(offset+4,offset+8)]);
   }
   assert(rows.every(row=>row.every((value,j)=>value===rows[0][j])),'One bleed pressure across all vertices of a glyph');
   const next=r.glyphs[i+1];
@@ -72,8 +72,7 @@ for(const r of [headline,footer,large]){
  const draws=r.gl.calls.filter(c=>c.type==='draw');assert.equal(draws.length,2,'Each frame batches all letters then thresholds once');
  assert.equal(draws[0].program,r.glyphProgram);assert.equal(draws[0].attachment,r.fieldTexture);assert(draws[0].blend);assert.deepEqual(draws[0].blendFunc,[r.gl.ONE,r.gl.ONE]);assert.equal(draws[0].count,r.glyphs.length*6);
  assert.equal(draws[1].program,r.finalProgram);assert.equal(draws[1].fb,null);assert(!draws[1].blend);assert.equal(draws[1].count,3);
- assert.equal(r.gl.state.attributes.get(2).size,4);assert.equal(r.gl.state.attributes.get(2).stride,40,'The ink attribute shares the expanded vertex buffer without overrunning it');
- assert.equal(r.gl.state.attributes.get(3).size,2);assert.equal(r.gl.state.attributes.get(3).offset,32,'Each vertex supplies local glyph coordinates for spatial appearance');
+ assert.equal(r.gl.state.attributes.get(2).size,4);assert.equal(r.gl.state.attributes.get(2).stride,32,'Ink parameters share the compact vertex buffer without overrunning it');
  r.gl.calls.length=0;r.draw(settings,1,true);assert.equal(r.gl.calls.filter(c=>c.type==='draw').length,1,'Original uses the whole-line raster');assert.equal(r.finalProgram.uniforms.get('original'),1);
 }
 assert(footer.glyphs.some(g=>g.tile.left<0)&&footer.glyphs.some(g=>g.tile.left>0),'Coverage includes negative and positive side bearings');
@@ -110,7 +109,7 @@ for(const stagger of [0,.5,1]){
    peaks[i]=Math.max(peaks[i],g.amount);
    if(g.amount===0){
     rests[i]++;resting++;assert.equal(g.radius,0,'A resting letter has exactly zero blur');
-    for(let vertex=0;vertex<6;vertex++){const offset=(i*6+vertex)*10;assert.equal(r.glyphData[offset+4],0);assert.equal(r.glyphData[offset+5],.5,'A resting letter has no ink spread');assert.equal(r.glyphData[offset+7],1);}
+    for(let vertex=0;vertex<6;vertex++){const offset=(i*6+vertex)*8;assert.equal(r.glyphData[offset+4],0);assert.equal(r.glyphData[offset+5],.5,'A resting letter has no ink spread');assert.equal(r.glyphData[offset+7],1);}
    }else active++;
   }
   if(active&&resting)mixed=true;
@@ -130,7 +129,7 @@ for(const r of [make(),make(true)]){
   for(let i=0;i<gains.length;i++){
    const gain=gains[i];assert(Number.isFinite(gain)&&gain>=0&&gain<=1);assert(gain>=previous[i],'Letters gain ink monotonically during reveal');
    if(progress===0)assert.equal(gain,0,'Ink is absent before reveal');if(progress===1)assert.equal(gain,1,'Reveal finishes at full coverage');
-   for(let vertex=0;vertex<6;vertex++)close(r.glyphData[(i*6+vertex)*10+7],gain,'One reveal progress across every vertex of a glyph');
+   for(let vertex=0;vertex<6;vertex++)close(r.glyphData[(i*6+vertex)*8+7],gain,'One reveal progress across every vertex of a glyph');
    if(gain>0&&gain<1)sawPartial=true;
   }
   if(Math.max(...gains)-Math.min(...gains)>.01)sawStagger=true;previous=gains;
@@ -146,43 +145,44 @@ for(const r of [make(),make(true)]){
  pointer.strength=0;r.updateMotion(1,pointer);assert(last.pressure>.95);assert(r.hotspotMoving);for(let frame=0;frame<420;frame++)r.updateMotion(1,pointer);assert(r.glyphs.every(g=>g.pressure===0));assert(!r.hotspotMoving);
  pointer.reduced=true;pointer.strength=1;r.updateMotion(1,pointer);assert.equal(last.pressure,1);assert(!r.hotspotMoving);pointer.x=r.originX+first.centerX;pointer.y=r.originY+first.centerY;r.updateMotion(1,pointer);assert.equal(last.pressure,0);assert.equal(first.pressure,1);assert(!r.hotspotMoving);
 }
-// Execute the actual shader's mask helper with equivalent scalar GLSL math.
-// This validates a spatial front, rather than assuming uniform opacity changes.
+// Appearance advances the contour through the actual glyph mask, without a
+// geometric reveal window or multiplication by a uniform opacity gain.
 const glyphSource=headline.glyphProgram.shaders.map(s=>s.source).join('\n');
-const maskBody=glyphSource.match(/float revealCoverage\(vec2 point,float gain\)\{([\s\S]*?)\n\s*\}/)?.[1];
-assert(maskBody,'The shader exposes its spatial coverage calculation');
-const scalarBody=maskBody.replace(/\bfloat\s+(\w+)/g,'let $1').replace(/length\(\(point-vec2\(([^,]+),([^)]+)\)\)\*vec2\(([^,]+),([^)]+)\)\)/g,'Math.hypot((point.x-($1))*($3),(point.y-($2))*($4))');
-const evaluateMask=new Function('point','gain','smoothstep','mix',scalarBody),mix=(a,b,t)=>a+(b-a)*t;
-const coverage=(point,gain)=>evaluateMask(point,gain,smoothstep,mix);
-const samples=Array.from({length:41*41},(_,i)=>({x:(i%41)/40,y:Math.floor(i/41)/40}));
-let previousCoverage=samples.map(()=>0),spatialPartial=0;
-for(const gain of [0,.1,.25,.5,.75,.85,1]){
- const values=samples.map(point=>coverage(point,gain));
- values.forEach((value,i)=>{assert(Number.isFinite(value)&&value>=0&&value<=1);assert(value>=previousCoverage[i],'A filled location never becomes empty during appearance');});
- if(gain===0)assert(values.every(value=>value===0));if(gain===1)assert(values.every(value=>value===1));
- if(gain===.5){
-  assert(values.some(value=>value===0)&&values.some(value=>value===1),'Part of each glyph is opaque while another part remains empty');
-  spatialPartial=values.filter(value=>value>0&&value<1).length/values.length;
-  assert(spatialPartial<.25,'Only a narrow moving edge is antialiased; the whole glyph does not fade or blur');
- }
- previousCoverage=values;
-}
-for(const r of [make(),make(true,16)])for(const active of [false,true]){
- for(const g of r.glyphs){g.amount=active?1:0;g.pressure=active?1:0;}
+assert(!/glyphUV|localGlyph|revealCoverage/.test(source),'No spatial wipe coordinates or geometric reveal mask remain');
+assert(!/\*\s*params\.w|params\.w\s*\*/.test(glyphSource),'Appearance never multiplies glyph opacity by its progress');
+assert(/if\(params\.w<=0\.\)\{gl_FragColor=vec4\(0\.\);return;\}/.test(glyphSource.replace(/\s+/g,'')),'Zero appearance emits no ink');
+let sawGrowingStroke=false;
+for(const r of [make(),make(true,16)]){
+ for(const g of r.glyphs){g.amount=0;g.pressure=0;g.seed=[0,0,0];}
  r.fillGlyphData(settings,0,1);const complete=r.glyphData.slice();
- for(const progress of [0,.1,.25,.5,.75,.9,1]){
-  r.fillGlyphData(settings,0,progress);const d=r.glyphData;
-  for(const [i,g] of r.glyphs.entries()){
-   const offset=i*6*10;
-   if(!active||g.gain<=.85){assert.equal(g.radius,0,'Appearance never adds Gaussian blur before the letter is filled');assert.equal(d[offset+5],.5,'Appearance never spreads the letter outline');close(d[offset+6],.035,'Appearance adds no edge softening');}
-   const left=(d[offset]+1)*r.surfaceWidth/2,right=(d[offset+20]+1)*r.surfaceWidth/2;
-   const top=(1-d[offset+1])*r.surfaceHeight/2,bottom=(1-d[offset+11])*r.surfaceHeight/2;
-   const localLeft=d[offset+8],localRight=d[offset+28],localTop=d[offset+9],localBottom=d[offset+19];
-   const inkLeft=left-localLeft*(right-left)/(localRight-localLeft),inkTop=top-localTop*(bottom-top)/(localBottom-localTop);
-   assert(Math.abs(inkLeft-g.x)<.001&&Math.abs(inkTop-g.y)<.001,'Spatial coverage preserves the glyph position even as its padded bleed quad expands');
-   if(!active)for(let vertex=0;vertex<6;vertex++)for(let component=0;component<4;component++)assert.equal(d[(i*6+vertex)*10+component],complete[(i*6+vertex)*10+component],'Inactive glyph geometry and atlas coordinates remain fixed throughout appearance');
+ let previousThreshold=Infinity,previousWidth=0,fixedRadius;
+ for(let frame=0;frame<=100;frame++){
+  r.fillGlyphData(settings,0,frame/100);const d=r.glyphData,g=r.glyphs[0],threshold=d[5],feather=d[6];
+  assert(threshold<=previousThreshold+1e-6,'The ink contour advances continuously toward the completed stroke');previousThreshold=threshold;
+  if(frame===0){assert.equal(g.gain,0);assert(threshold>1,'Initial threshold excludes even fully opaque mask samples');fixedRadius=g.radius;}
+  if(g.gain<=.72){
+   close(g.radius,fixedRadius,'The growing contour uses a fixed blur mask before its final handoff');assert(feather<=.01,'The visible contour has a narrow antialiased edge');
+   // A synthetic stroke profile tests thickness, using the renderer’s actual
+   // threshold/feather rather than a second implementation of reveal timing.
+   const coverage=Array.from({length:201},(_,i)=>{const x=(i-100)/35,mask=Math.exp(-x*x/2);return smoothstep(.5-feather,.5+feather,mask*.5/threshold);});
+   const width=coverage.filter(value=>value>=.5).length;assert(width>=previousWidth,'The stroke thickens instead of appearing through a moving window');
+   if(width>previousWidth&&previousWidth>0)sawGrowingStroke=true;previousWidth=width;
+   if(threshold<.95)assert(coverage[100]>.99,'The filled stroke core is opaque');assert(coverage[0]<.01,'The exterior remains clear');
   }
  }
- assert.deepEqual(r.glyphData,complete,'Finished ink matches the ordinary rendering without leftover appearance effects');
+ assert.deepEqual(r.glyphData,complete,'The completed appearance exactly matches the ordinary sharp state');
 }
-console.log(JSON.stringify({paddedGlyphs:headline.glyphs.length+footer.glyphs.length+large.glyphs.length,largeAtlas:[large.atlasWidth,large.atlasHeight],drawsPerFrame:2,additiveOverlap:true,framebufferFeedback:false,maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,hotspotRelease:true,spatialReveal:true,partialEdgeFraction:spatialPartial}));
+assert(sawGrowingStroke,'Multiple intermediate stroke widths exist during appearance');
+// Mobile attenuation applies to both natural bleed and pointer ink, with no
+// dependency on whether a letter is currently in an automatic pulse.
+for(const r of [make(),make(true,16)])for(const [automatic,pointer] of [[.6,0],[0,.4],[.6,.4]]){
+ for(const g of r.glyphs){g.amount=automatic;g.pressure=pointer;}
+ const tuned={...settings,blur:.7,merge:.12};
+ r.fillGlyphData(tuned,0,1);const desktop=r.glyphData.slice();
+ r.fillGlyphData({...tuned,bleedScale:1},0,1);assert.deepEqual(r.glyphData,desktop,'Omitting the scale preserves full desktop bleed');
+ r.fillGlyphData({...tuned,bleedScale:.72},0,1);const mobile=r.glyphData;
+ const spread=data=>(.5/(1+data[4]*.38)-data[5])*4;
+ close(mobile[4],desktop[4]*.72,'Mobile reduces blur for autonomous and pointer ink');close(spread(mobile),spread(desktop)*.72,'Mobile also reduces ink spread');
+ assert(mobile[5]>desktop[5],'Reduced bleed leaves more open letter detail');
+}
+console.log(JSON.stringify({paddedGlyphs:headline.glyphs.length+footer.glyphs.length+large.glyphs.length,largeAtlas:[large.atlasWidth,large.atlasHeight],drawsPerFrame:2,additiveOverlap:true,framebufferFeedback:false,maxSimultaneousFooterLetters:max,distinctFooterLetters:chosen.size,hotspotRelease:true,contourGrowth:true,mobileBleedScale:.72}));
