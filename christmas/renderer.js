@@ -38,12 +38,18 @@ class InkRenderer {
         for(int i=-12;i<=12;i++){float x=float(i);float weight=exp(-x*x/32.);
           value+=texture2D(source,uv+stepSize*x).a*weight;total+=weight;}
         gl_FragColor=vec4(1.,1.,1.,value/total);}`);
+    this.downsampleProgram=this.program(`precision highp float;
+      varying vec2 uv; uniform sampler2D source; uniform vec2 halfTexel;
+      void main(){float value=texture2D(source,uv+vec2(-halfTexel.x,-halfTexel.y)).a;
+        value+=texture2D(source,uv+vec2(halfTexel.x,-halfTexel.y)).a;
+        value+=texture2D(source,uv+vec2(-halfTexel.x,halfTexel.y)).a;
+        value+=texture2D(source,uv+vec2(halfTexel.x,halfTexel.y)).a;
+        gl_FragColor=vec4(1.,1.,1.,value*.25);}`);
     const derivatives=gl.getExtension('OES_standard_derivatives');
     this.drawProgram=this.program(`${derivatives?'#extension GL_OES_standard_derivatives : enable\n':''}precision highp float;
       varying vec2 uv;
       uniform sampler2D t0,t1,t2,t3,t4,t5,motionMap,grainMap;
       uniform float phase,blur,spread,softness,depth,delay,original;
-      uniform vec4 hotSpot;uniform vec2 viewportSize;
       uniform float motionRows,motionTop,motionHeight,motionWidth;uniform vec4 paperCMYK,inkCMYK;
       uniform vec2 logicalSize;uniform vec3 ink,paper;uniform float hardMix;uniform vec4 posterRect;
       float sampleBlur(vec2 p,float r){
@@ -56,13 +62,19 @@ class InkRenderer {
       void main(){
         // The map stores current amplitudes, not frequencies or phase offsets.
         // Mixing neighboring amplitudes can never accumulate spatial phase waves.
-        float row=clamp(floor((1.-uv.y-motionTop)/motionHeight),0.,motionRows-1.);
-        float localWave=texture2D(motionMap,vec2(uv.x,(row+.5)/(motionRows+1.))).r;
+        float line=(1.-uv.y-motionTop)/motionHeight;
+        float fraction=fract(line);
+        // Keep the body of a line constant, but blend overlapping halos at the
+        // line boundary. A hard row switch would cut a descending blur in half.
+        float row=floor(line)+.5+.5*smoothstep(.84,1.,fraction)-.5*(1.-smoothstep(0.,.16,fraction));
+        row=clamp(row,.5,motionRows-.5);
+        vec2 motion=texture2D(motionMap,vec2(uv.x,row/(motionRows+1.))).rg;
+        float localWave=motion.r;
         float wave=${this.footer?'localWave':'mix(.5-.5*cos(phase),localWave,delay)'};
         float amount=${this.footer?'wave*depth':'mix(1.,wave,depth)'}*(1.-original);
         vec2 point=uv;
-        vec2 pagePoint=vec2(posterRect.x+uv.x*posterRect.z,posterRect.y+(1.-uv.y)*posterRect.w)*viewportSize;
-        float hot=(1.-smoothstep(0.,max(1.,hotSpot.z),distance(pagePoint,hotSpot.xy)))*hotSpot.w*(1.-original);
+        // A single pressure per glyph: the cursor never slices through a letter.
+        float hot=motion.g*(1.-original);
         float r=min(6.,blur*amount+hot*${this.footer?'1.6':'2.6'});
         float inkSpread=spread*amount+hot*.55;
         float field=sampleBlur(point,r);
@@ -86,7 +98,7 @@ class InkRenderer {
           gl_FragColor=vec4(result,1.);
         }else gl_FragColor=vec4(ink*alpha,alpha);
       }`);
-    this.uniforms={}; for(const name of ['hotSpot','viewportSize','phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
+    this.uniforms={}; for(const name of ['phase','blur','spread','softness','depth','delay','original','motionRows','motionTop','motionHeight','motionWidth','paperCMYK','inkCMYK','logicalSize','ink','paper','hardMix','posterRect'])this.uniforms[name]=gl.getUniformLocation(this.drawProgram,name);
     this.framebuffer=gl.createFramebuffer();
     gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
   }
@@ -106,6 +118,7 @@ class InkRenderer {
     const outerPad=fontSize*.5, surfaceWidth=rect.width+outerPad*2, surfaceHeight=rect.height+outerPad*2;
     const dpr=Math.min(devicePixelRatio||1,2,Math.sqrt(2200000/(surfaceWidth*surfaceHeight)));
     const w=Math.max(1,Math.round(surfaceWidth*dpr)),h=Math.max(1,Math.round(surfaceHeight*dpr));
+    this.originX=rect.left-outerPad;this.originY=rect.top-outerPad;
     this.posterRect=[(rect.left-outerPad)/innerWidth,(rect.top-outerPad)/innerHeight,surfaceWidth/innerWidth,surfaceHeight/innerHeight];
     if(this.key===`${w}/${h}/${fontSize}/${settings.tracking}`)return;
     this.key=`${w}/${h}/${fontSize}/${settings.tracking}`;
@@ -126,22 +139,45 @@ class InkRenderer {
     this.textures.forEach(t=>gl.deleteTexture(t));if(this.motionTexture)gl.deleteTexture(this.motionTexture);
     this.motionTexture=this.makeMotionMap(ctx,fontSize,lineHeight,pad,outerPad,base,w,h,dpr);
     this.textures=[this.texture(w,h,mask)];
-    const temp=this.texture(w,h);this.use(this.blurProgram);
-    gl.uniform1i(gl.getUniformLocation(this.blurProgram,'source'),0);
-    gl.viewport(0,0,w,h);gl.bindFramebuffer(gl.FRAMEBUFFER,this.framebuffer);
+    // Large glyphs need an antialiased mask pyramid before convolution. Spacing
+    // Gaussian taps several pixels apart skips thin strokes and produces combs.
+    const sources=[{texture:this.textures[0],width:w,height:h}];
+    const maxSigma=this.levels.at(-1)*fontSize/48*dpr;
+    gl.activeTexture(gl.TEXTURE0);gl.bindFramebuffer(gl.FRAMEBUFFER,this.framebuffer);
+    this.use(this.downsampleProgram);
+    gl.uniform1i(gl.getUniformLocation(this.downsampleProgram,'source'),0);
+    const halfTexel=gl.getUniformLocation(this.downsampleProgram,'halfTexel');
+    while(maxSigma*Math.max(sources.at(-1).width/w,sources.at(-1).height/h)>4){
+      const source=sources.at(-1),width=Math.max(1,Math.ceil(source.width/2)),height=Math.max(1,Math.ceil(source.height/2));
+      if(width===source.width&&height===source.height)break;
+      const texture=this.texture(width,height);
+      gl.bindTexture(gl.TEXTURE_2D,source.texture);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+      gl.viewport(0,0,width,height);
+      gl.uniform2f(halfTexel,.5/source.width,.5/source.height);gl.drawArrays(gl.TRIANGLES,0,3);
+      sources.push({texture,width,height});
+    }
+    this.use(this.blurProgram);gl.uniform1i(gl.getUniformLocation(this.blurProgram,'source'),0);
     const step=gl.getUniformLocation(this.blurProgram,'stepSize');
     for(const radius of this.levels.slice(1)){
-      const target=this.texture(w,h);const sigma=radius*fontSize/48*dpr;
-      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,this.textures[0]);
+      const sigma=radius*fontSize/48*dpr;
+      const source=sources.find(s=>sigma*Math.max(s.width/w,s.height/h)<=4)||sources.at(-1);
+      const {width,height}=source,scaleX=width/w,scaleY=height/h;
+      const temp=this.texture(width,height),target=this.texture(width,height);
+      gl.viewport(0,0,width,height);gl.bindTexture(gl.TEXTURE_2D,source.texture);
       gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,temp,0);
-      gl.uniform2f(step,sigma/(4*w),0);gl.drawArrays(gl.TRIANGLES,0,3);
+      // At most one texel between taps, including odd-sized pyramid levels.
+      gl.uniform2f(step,sigma*scaleX/(4*width),0);gl.drawArrays(gl.TRIANGLES,0,3);
       gl.bindTexture(gl.TEXTURE_2D,temp);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,target,0);
-      gl.uniform2f(step,0,sigma/(4*h));gl.drawArrays(gl.TRIANGLES,0,3);this.textures.push(target);
+      gl.uniform2f(step,0,sigma*scaleY/(4*height));gl.drawArrays(gl.TRIANGLES,0,3);
+      this.textures.push(target);gl.deleteTexture(temp);
     }
-    gl.deleteTexture(temp);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    sources.slice(1).forEach(source=>gl.deleteTexture(source.texture));
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     this.use(this.drawProgram);
     this.textures.forEach((t,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'t'+i),i);});
     gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.motionTexture);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'motionMap'),6);
+    this.originX=rect.left-outerPad;this.originY=rect.top-outerPad;
     this.posterRect=[(rect.left-outerPad)/innerWidth,(rect.top-outerPad)/innerHeight,surfaceWidth/innerWidth,surfaceHeight/innerHeight];
     if(this.grainTexture){gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,this.grainTexture);gl.uniform1i(gl.getUniformLocation(this.drawProgram,'grainMap'),7);}
     this.title.classList.add('rendered');
@@ -184,7 +220,7 @@ class InkRenderer {
         if(j>0&&x+.5<edges[j]+fades[j]){first[x]=j-1;blend[x]=(x+.5-edges[j]+fades[j])/(2*fades[j]);}
         else if(j<glyphs.length-1&&x+.5>edges[j+1]-fades[j+1]){second[x]=j+1;blend[x]=(x+.5-edges[j+1]+fades[j+1])/(2*fades[j+1]);}
       }
-      return {first,second,blend,values:new Float32Array(line.length),letters:Array.from(line).flatMap((c,i)=>/\S/.test(c)?[i]:[])};
+      return {centers:glyphs.map(g=>(g.left+g.right)*.5/width*surfaceWidth),centerY:pad+base+row*lineHeight-fontSize*.3,pressure:new Float32Array(line.length),first,second,blend,values:new Float32Array(line.length),letters:Array.from(line).flatMap((c,i)=>/\S/.test(c)?[i]:[])};
     });
     if(this.footer&&!this.footerGroups){
       const shuffled=this.motionLayout[0].letters.slice();
@@ -196,8 +232,9 @@ class InkRenderer {
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height+1,0,gl.RGBA,gl.UNSIGNED_BYTE,this.motionData);
     return texture;
   }
-  updateMotion(phase){
-    const width=this.motionWidth;
+  updateMotion(phase,pointer){
+    const width=this.motionWidth,dt=pointer?.dt??1/60;
+    this.hotspotMoving=false;
     this.motionLayout.forEach((line,row)=>{
       const values=line.values;
       if(this.footer){
@@ -218,9 +255,23 @@ class InkRenderer {
           values[i]=.5-.5*Math.cos(angle);
         }
       }
+      const pressure=line.pressure;
+      for(let i=0;i<pressure.length;i++){
+        const distance=pointer?Math.hypot((this.originX||0)+line.centers[i]-pointer.x,(this.originY||0)+line.centerY-pointer.y):Infinity;
+        const t=pointer?Math.min(1,distance/Math.max(1,pointer.radius)):1;
+        const target=(1-t*t*(3-2*t))*(pointer?.strength||0);
+        // Each glyph retains its own ink after the pointer moves away. Keeping
+        // pressure uniform inside the glyph prevents a travelling distortion.
+        const ease=pointer?.reduced?1:1-Math.exp(-dt*(target>pressure[i]?14:2));
+        pressure[i]+=(target-pressure[i])*ease;
+        if(Math.abs(target-pressure[i])<.001)pressure[i]=target;
+        else this.hotspotMoving=true;
+      }
       for(let x=0;x<width;x++){
         const a=values[line.first[x]],b=values[line.second[x]];
         this.motionData[(row*width+x)*4]=Math.round((a+(b-a)*line.blend[x])*255);
+        const pa=pressure[line.first[x]],pb=pressure[line.second[x]];
+        this.motionData[(row*width+x)*4+1]=Math.round((pa+(pb-pa)*line.blend[x])*255);
       }
     });
     const gl=this.gl;gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,this.motionTexture);
@@ -233,14 +284,12 @@ class InkRenderer {
   }
   draw(settings,phase,original,pointer){
     if(this.lost||!this.textures.length)return;
-    this.updateMotion(phase);
+    this.updateMotion(phase,pointer);
     const gl=this.gl,u=this.uniforms;this.use(this.drawProgram);gl.viewport(0,0,this.width,this.height);
-    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?settings[name]*.8:settings[name]);
-    gl.uniform1f(u.spread,this.footer?settings.merge*.8:settings.merge);gl.uniform1f(u.delay,settings.stagger);
+    for(const name of ['blur','softness','depth'])gl.uniform1f(u[name],this.footer&&name==='blur'?settings[name]*1.1:settings[name]);
+    gl.uniform1f(u.spread,settings.merge);gl.uniform1f(u.delay,settings.stagger);
     gl.uniform1f(u.phase,phase);gl.uniform1f(u.original,original?1:0);
     gl.uniform2fv(u.logicalSize,this.logicalSize);
-    gl.uniform2f(u.viewportSize,innerWidth,innerHeight);
-    gl.uniform4f(u.hotSpot,pointer?.x||0,pointer?.y||0,pointer?.radius||120,pointer?.strength||0);
     gl.uniform1f(u.motionWidth,this.motionWidth);
     gl.uniform4fv(u.paperCMYK,PrintColor.color(settings.paper).map(x=>x/255));
     gl.uniform4fv(u.inkCMYK,PrintColor.color(settings.ink).map(x=>x/255));

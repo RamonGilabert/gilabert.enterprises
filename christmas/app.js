@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,grain:0,streaks:0,textureScale:1100,hardMix:false,backgroundGrain:.65,paper:'#f0161d',ink:'#000000'});
+const defaults = Object.freeze({blur:1.45,merge:.28,softness:.18,speed:8,depth:1,stagger:.5,tracking:0,hardMix:false,overlayStrength:1,paper:'#f0161d',ink:'#000000'});
 const specs = [
  ['blur','Blur radius',0,6,.05,'ink',' px'],
  ['merge','Ink spread',0,1,.01,'ink',''],
@@ -8,7 +8,7 @@ const specs = [
  ['speed','Motion pace',2,20,.5,'motion',' s'],
  ['depth','Animation depth',0,1,.01,'motion',''],
  ['stagger','Letter variation',0,1,.01,'motion',''],
- ['backgroundGrain','Background grain',0,1,.01,'texture',''],
+ ['overlayStrength','Overlay strength',0,1,.01,'texture',''],
  ['tracking','Letter spacing',-1,1,.05,'type',' px']
 ];
 let state={...defaults},phase=0,previous=0,frameId=0,renderer,addressRenderer,compare=false,resizeTimer,typeVisible=true;
@@ -28,9 +28,8 @@ function sync(){
  for(const [key,{input,output,unit}]of controls){input.value=state[key];output.textContent=Number(state[key].toFixed(2))+unit;}
  $('#hard-mix').checked=state.hardMix;document.body.classList.toggle('hard-mix',state.hardMix);paintGrainBackground();
  const style=document.documentElement.style;
- style.setProperty('--background-grain',state.backgroundGrain);
+ style.setProperty('--overlay-strength',state.overlayStrength);paintOverlay();
  style.setProperty('--paper',state.paper);style.setProperty('--ink',state.ink);
- style.setProperty('--grain',state.grain);style.setProperty('--wear',Math.min(1,state.grain*2));style.setProperty('--streaks',state.streaks);style.setProperty('--texture-size',state.textureScale+'px');
  style.setProperty('--tracking',`${state.tracking/48}em`);
  $('#paper-color').value=state.paper;$('#ink-color').value=state.ink;
  $('meta[name="theme-color"]').content=state.paper;
@@ -43,10 +42,10 @@ function tick(now){
  renderer?.draw(state,phase,compare,pointer);addressRenderer?.draw(state,phase+1.7,compare,pointer);
  // The panel is only updated at 5 Hz, never on every animation frame.
  if(now-(tick.uiTime||0)>200){const p=(phase%(Math.PI*2))/(Math.PI*2)*100;phaseInput.value=p;$('#phase-value').textContent=Math.round(p)+'%';tick.uiTime=now;}
- if((animate.checked||pointer.moving)&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
+ if((animate.checked||pointer.moving||renderer?.hotspotMoving||addressRenderer?.hotspotMoving)&&!document.hidden&&typeVisible&&!compare&&renderer&&!renderer.lost)frameId=requestAnimationFrame(tick);
 }
 function requestDraw(){if(!frameId&&!document.hidden)frameId=requestAnimationFrame(tick);}
-function queueResize(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{paintGrainBackground();renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
+function queueResize(){clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{paintGrainBackground();paintOverlay();renderer?.resize(state);addressRenderer?.resize(state);requestDraw();},100);}
 function toggleMotion(){previous=0;requestDraw();}
 animate.addEventListener('change',toggleMotion);
 phaseInput.addEventListener('input',()=>{animate.checked=false;phase=Number(phaseInput.value)/100*Math.PI*2;$('#phase-value').textContent=Math.round(Number(phaseInput.value))+'%';requestDraw();});
@@ -99,7 +98,7 @@ if(matchMedia('(prefers-reduced-motion:reduce)').matches)animate.checked=false;
 if(innerWidth<700)collapse(true);
 const grainImage=new Image();
 grainImage.onload=()=>{renderer?.setGrain(grainImage);addressRenderer?.setGrain(grainImage);paintGrainBackground();requestDraw();};
-// Reuse the original JPEG already loaded by the static paper grain layer.
+// The separate Hard Mix image is fetched only when enabled.
 function paintGrainBackground(){
  const canvas=$('#grain-background');canvas.hidden=!state.hardMix;
  if(state.hardMix&&!grainImage.src)grainImage.src='textures/paper-original.jpg';
@@ -115,6 +114,32 @@ function paintGrainBackground(){
   d[i]=palette[index*3];d[i+1]=palette[index*3+1];d[i+2]=palette[index*3+2];d[i+3]=255;
  }
  ctx.putImageData(pixels,0,0);
+}
+const overlayImage=new Image();
+overlayImage.onload=paintOverlay;
+overlayImage.src='textures/streaky-original.jpg';
+function paintOverlay(){
+ if(!overlayImage.complete||!overlayImage.naturalWidth)return;
+ const canvas=$('#paper-grain'),w=Math.round(innerWidth*devicePixelRatio),h=Math.round(innerHeight*devicePixelRatio);
+ const key=w+'/'+h+'/'+state.paper;if(canvas.dataset.key===key)return;
+ canvas.width=w;canvas.height=h;
+ const ctx=canvas.getContext('2d');ctx.drawImage(overlayImage,0,0,w,h);
+ const pixels=ctx.getImageData(0,0,w,h),data=pixels.data;
+ const base=state.paper.match(/[a-f\d]{2}/gi).map(v=>parseInt(v,16)/255),total=base[0]+base[1]+base[2];
+ const lookup=new Uint8Array(256*3);
+ for(let gray=0;gray<256;gray++){
+  const source=gray/255;
+  for(let c=0;c<3;c++){
+   // Darker Color selects the entire darker colour, then Color Burn blends
+   // the same original image again. Store a multiply ratio so black ink stays
+   // black and the grain is continuous across the text rendering surfaces.
+   const dark=source*3<total?source:base[c];
+   const burn=dark>=1?1:source<=0?0:Math.max(0,1-(1-dark)/source);
+   lookup[gray*3+c]=Math.round((base[c]>0?Math.min(1,burn/base[c]):1)*255);
+  }
+ }
+ for(let i=0;i<data.length;i+=4){const g=data[i]*3;data[i]=lookup[g];data[i+1]=lookup[g+1];data[i+2]=lookup[g+2];data[i+3]=255;}
+ ctx.putImageData(pixels,0,0);canvas.dataset.key=key;
 }
 sync();
 Promise.all([document.fonts.load('500 48px DaVinci'),document.fonts.load('italic 500 48px DaVinci'),document.fonts.load('600 14px DaVinci')]).then(()=>{
