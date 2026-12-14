@@ -2,7 +2,7 @@
 
 [gilabert.enterprises/nadal/](https://gilabert.enterprises/nadal/)
 
-The opening starts black. Over 7.2 seconds, points appear near their branches as the tree turns 60 degrees and the surrounding sky fills in. A touch or click takes over the turn immediately while the points keep forming. The page opens with small lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. There are no visible controls.
+The opening starts black. Over 7.2 seconds, points appear near their branches as the tree turns 12 degrees and the surrounding sky fills in. A touch or click takes over the turn immediately while the points keep forming. The page opens with small CS Abuela Regular lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. There are no visible controls.
 
 ## Play
 
@@ -23,7 +23,7 @@ The opening starts black. Over 7.2 seconds, points appear near their branches as
 | Space | Pause or resume |
 | F | Toggle full screen where supported |
 
-Layouts 2–4 use the locally installed CS Abuela Regular with a serif fallback. Switching layouts keeps the tree and the sky in motion.
+Layouts 2–4 share CS Abuela Regular artwork for the four lines, including the capitalization used in the corners. Both the solid and particle treatments use these outlines. Switching layouts keeps the tree and the sky in motion.
 
 If your system prefers reduced motion, the page skips the entrance and starts paused. The framing and lettering toggles still work. Press **Space** to play.
 
@@ -41,11 +41,12 @@ The build uses only the Python 3 standard library and replaces **index.html**. U
 
 | File | What to change |
 | --- | --- |
-| [src/frame.html](src/frame.html) | Page layouts, local CS Abuela font selection, licensed Graphik webfont, CSS and shared math helpers |
+| [src/frame.html](src/frame.html) | Page layouts, licensed Graphik webfont, CSS and shared math helpers |
 | [src/cloud.js](src/cloud.js) | Trunk, branch tiers, particle density, ground and background |
 | [src/wind.js](src/wind.js) | Spring forces, angular momentum, air currents and pointer wind |
-| [src/paint.js](src/paint.js) | WebGL 2 point renderer and particle gathering |
+| [src/paint.js](src/paint.js) | WebGL 2 circular particles with antialiased edges and particle gathering |
 | [src/software.js](src/software.js) | Canvas 2D rendering when WebGL 2 is unavailable |
+| [src/labels.js](src/labels.js) | Outlined invitation labels and positioning for the letter reveal |
 | [src/intro.js](src/intro.js) | Particle origins, Canvas 2D gathering and independent letter animations |
 | [src/lettering.js](src/lettering.js) | Particle typography and local breeze |
 | [src/stage.js](src/stage.js) | Drag and flick handling, sizing, keyboard controls and animation timing |

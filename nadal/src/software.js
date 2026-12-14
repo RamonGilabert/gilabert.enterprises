@@ -2,10 +2,8 @@
 // The same point cloud, lighting and spring simulation feed both renderers.
 function softwareRenderer(ctx) {
   let frame,pixels,gray,origins,arriving;
-  // Motion stretches the bounding box. Pad the outer, dark part of the
-  // profile with zeroes so even diagonal streaks need a single lookup.
-  const falloff=new Float32Array(131072);
-  for(let j=0; j<1024; ++j) falloff[j]=exp(-j/142);
+  // Use the same disc and one-pixel edge as the shader. Normalize the
+  // energy so the smallest points keep their relative brightness.
   return function draw(view) {
     const {width,height,midX,midY,unit,radius,power}=view;
     if(!frame || width!==frame.width || height!==frame.height) {
@@ -30,18 +28,21 @@ function softwareRenderer(ctx) {
       const j=2*i;
       const x=cx+pose[3*i]*unit, y=cy-pose[3*i+1]*unit;
       const r=style[j+1]*(i<tree.N ? radius : view.skyRadius);
-      const variance=r*r+.072;
-      const light=pose[3*i+2]*style[j]*(i<tree.N ? power : view.skyPower)*255*r*r/variance;
+      const area=2*r*r, disc=sqrt(area+.20);
+      const light=pose[3*i+2]*style[j]*(i<tree.N ? power : view.skyPower)*255*area/(area+.277);
       if(light<.7) continue;
-      const range=2.65*sqrt(variance);
+      const range=disc+.62;
       const x0=max(0,Math.ceil(x-range)), x1=min(width-1,floor(x+range));
       const y0=max(0,Math.ceil(y-range)), y1=min(height-1,floor(y+range));
-      const a=71/variance;
+      const outer=range*range,inner=(disc-.62)*(disc-.62);
       for(let row=y0;row<=y1;++row) {
-        const v=(row-y)*(row-y)*a;
+        const v=(row-y)*(row-y);
         let offset=row*width+x0;
         for(let col=x0;col<=x1;++col,++offset) {
-          const weight=light*falloff[(v+(col-x)*(col-x)*a)|0];
+          const d2=v+(col-x)*(col-x);
+          if(d2>=outer) continue;
+          const u=d2<=inner && disc>=.62 ? 1 : (range-sqrt(d2))/1.24;
+          const weight=light*u*u*(3-2*u);
           gray[offset]+=(weight+.5)|0;
         }
       }

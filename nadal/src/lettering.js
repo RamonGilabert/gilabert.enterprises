@@ -39,23 +39,31 @@ function particleLine(line) {
   const ink=mask.getContext('2d',{willReadFrequently:true});
   ink.scale(resolution,resolution);
   const abuela=invitation.classList.contains('abuela');
-  ink.font='400 '+size+'px '+getComputedStyle(line).fontFamily;
-  ink.fontKerning='none';
-  const marker=document.createElement('b');
-  marker.style.display='inline-block';
-  line.append(marker);
-  const baseline=marker.getBoundingClientRect().top-y0;
-  marker.remove();
-  ink.fillText(line.textContent,pad,baseline);
   if(abuela) {
-    ink.lineWidth=size*.009;
-    ink.strokeText(line.textContent,pad,baseline);
+    // Rasterize the very same label at high resolution for particle text.
+    const art=labelArt[line.getAttribute('aria-label')];
+    ink.translate(pad,pad);
+    ink.scale(size/1000,size/1000);
+    const path=new Path2D(art.paths.join(''));
+    ink.lineWidth=9;
+    ink.lineJoin='round';
+    ink.fill(path);
+    ink.stroke(path);
+  } else {
+    ink.font='400 '+size+'px '+getComputedStyle(line).fontFamily;
+    ink.fontKerning='none';
+    const marker=document.createElement('b');
+    marker.style.display='inline-block';
+    line.append(marker);
+    const baseline=marker.getBoundingClientRect().top-y0;
+    marker.remove();
+    ink.fillText(line.textContent,pad,baseline);
   }
   const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
   let seed=20261220;
   const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
   const step=abuela ? clamp(size*.031,.43,.70) : clamp(size*.039,.51,.82);
-  for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
+  for(let y=pad-2;y<h-pad+3+(abuela ? .2*size : 0);y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
     const px=x+step*rand(),py=y+step*rand();
     const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
     if(coverage<40 || coverage<rand()*255) continue;
@@ -76,15 +84,17 @@ function particleLine(line) {
       const flutter=(.085+p.free*.72)*(1+gust*4)*breeze;
       const x=(p.x+flutter*(wave+.86*pulse)+p.spread*(1-amount))*scale;
       const y=(p.y+flutter*cosine(p.phase+time*1.53)+p.spread*.68*(1-amount))*scale;
-      const radius=p.size*scale,range=2.45*radius,inv=1/(2*radius*radius);
-      const light=255*p.weight*(.94+.22*pulse);
+      const area=1.32*(p.size*scale)**2,range=sqrt(area+.20)+.62;
+      const light=255*p.weight*(.94+.22*pulse)*area/(area+.277);
       for(let row=floor(y-range);row<=y+range;++row) {
         const yd=(row+.5-y)**2;
         for(let col=floor(x-range);col<=x+range;++col) {
           const i=4*(row*width+col);
-          const falloff=max(0,1-(yd+(col+.5-x)**2)*inv*.38);
+          const d2=yd+(col+.5-x)**2;
+          if(d2>=range*range) continue;
+          const u=min(1,(range-sqrt(d2))/1.24);
           pixels[i]=pixels[i+1]=pixels[i+2]=255;
-          pixels[i+3]+=light*falloff*falloff*falloff;
+          pixels[i+3]+=light*u*u*(3-2*u);
         }
       }
     }

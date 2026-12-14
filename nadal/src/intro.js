@@ -2,7 +2,7 @@
 // pose on the same axis as a drag, without setting the wind solver spinning.
 const duration = 7.2;
 function openingAngle(seconds) {
-  return PI/3*(1-smooth(.35,duration,seconds));
+  return PI/15*(1-smooth(.35,duration,seconds));
 }
 
 // Each seed stores a short local offset, inverse settling time and birth.
@@ -63,6 +63,7 @@ function showLayout(next) {
     const template=document.getElementById(next===2 ? 'corners' : 'stack');
     invitation.replaceChildren(template.content.cloneNode(true));
   }
+  setLabels();
   if(motionAllowed() && !dotted) letters=revealLetters(true);
   if(dust) {
     dust.sample();
@@ -77,17 +78,21 @@ function showLayout(next) {
 
 function revealLetters(switching=false) {
   if(!Element.prototype.animate || !invitation) return null;
-  const original=invitation.innerHTML;
+  const original=layout===1 ? invitation.innerHTML : null;
   const players=[];
   let row=0;
   for(const line of invitation.children) {
-    const glyphs=[], text=line.textContent;
-    line.textContent='';
-    for(const char of text) {
-      const letter=document.createElement('i');
-      letter.textContent=char;
-      line.append(letter);
-      if(char!==' ') glyphs.push(letter);
+    let glyphs=line.children;
+    if(layout===1) {
+      const text=line.textContent;
+      line.textContent='';
+      glyphs=[];
+      for(const char of text) {
+        const letter=document.createElement('i');
+        letter.textContent=char;
+        line.append(letter);
+        if(char!==' ') glyphs.push(letter);
+      }
     }
     for(const glyph of glyphs) {
       const blur=.55+Math.random()*2.05;
@@ -105,7 +110,7 @@ function revealLetters(switching=false) {
     if(!players.length) return;
     for(const player of players) player.cancel();
     players.length=0;
-    invitation.innerHTML=original;
+    if(original!==null) invitation.innerHTML=original;
   };
   Promise.all(players.map(player=>player.finished)).then(finish,()=>{});
   return { pause(){for(const p of players) p.pause()}, play(){for(const p of players) p.play()}, finish };

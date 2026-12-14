@@ -301,6 +301,7 @@ canvas.addEventListener('webglcontextrestored',()=>{
   redraw();
   sync();
 });
+setLabels();
 resize();
 if(!media.matches) letters=revealLetters();
 invitation?.classList.remove('entering');

@@ -1,5 +1,5 @@
-// Render one additive layer of well-defined points. The core has a
-// subpixel antialiasing floor, without a second, defocused halo pass.
+// Each sprite encloses a circular disc. Measure the edge in device pixels
+// from the actual center, independent of hardware point-size rounding.
 function gpuRenderer(gl) {
   function shader(type,src) {
     const sh=gl.createShader(type);
@@ -15,6 +15,8 @@ function gpuRenderer(gl) {
     uniform vec4 camera;
     uniform vec4 pixels;
     uniform float elapsed;
+    uniform vec2 viewport;
+    out vec3 disc;
     out float intensity;
     void main() {
       vec3 point=position;
@@ -23,6 +25,7 @@ function gpuRenderer(gl) {
         if(elapsed<=start) {
           gl_Position=vec4(2.,2.,0.,1.);
           gl_PointSize=1.;
+          disc=vec3(0.);
           intensity=0.;
           return;
         }
@@ -32,19 +35,24 @@ function gpuRenderer(gl) {
       }
       vec2 sizeLight=gl_VertexID < ${tree.N} ? pixels.xy : pixels.zw;
       float r=paint.y*sizeLight.x;
-      float variance=r*r+.072;
-      intensity=paint.x*point.z*sizeLight.y*r*r/variance;
-      gl_Position=vec4((point.xy-camera.xy)*camera.zw,0.,1.);
-      gl_PointSize=5.6*sqrt(variance);
+      float area=2.*r*r;
+      float radius=sqrt(area+.20);
+      intensity=paint.x*point.z*sizeLight.y*area/(area+.277);
+      vec2 ndc=(point.xy-camera.xy)*camera.zw;
+      gl_Position=vec4(ndc,0.,1.);
+      disc=vec3((ndc*.5+.5)*viewport,radius);
+      gl_PointSize=ceil(2.*(radius+.62));
     }`);
   const fs=shader(gl.FRAGMENT_SHADER,`#version 300 es
     precision highp float;
     in float intensity;
+    in vec3 disc;
     out vec4 frag;
     void main() {
-      vec2 p=gl_PointCoord-0.5;
-      float d=dot(p,p);
-      frag=vec4(vec3(intensity*exp(-15.68*d)),1.);
+      float distanceToEdge=length(gl_FragCoord.xy-disc.xy)-disc.z;
+      if(distanceToEdge>=.62) discard;
+      float coverage=1.-smoothstep(-.62,.62,distanceToEdge);
+      frag=vec4(vec3(intensity*coverage),1.);
     }`);
   gl.attachShader(program,vs); gl.attachShader(program,fs);
   gl.linkProgram(program);
@@ -55,6 +63,7 @@ function gpuRenderer(gl) {
   gl.useProgram(program);
   const camera=gl.getUniformLocation(program,'camera');
   const pixels=gl.getUniformLocation(program,'pixels');
+  const viewport=gl.getUniformLocation(program,'viewport');
   const elapsed=gl.getUniformLocation(program,'elapsed');
   function bind(index,n,array,usage) {
     const buffer=gl.createBuffer();
@@ -74,6 +83,7 @@ function gpuRenderer(gl) {
     const {width,height,unit,radius,power,midX,midY,intro}=view;
     gl.viewport(0,0,width,height);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform2f(viewport,width,height);
     gl.uniform4f(camera,midX,midY,2*unit/width,2*unit/height);
     gl.uniform4f(pixels,radius,power,view.skyRadius,view.skyPower);
     gl.uniform1f(elapsed,intro);

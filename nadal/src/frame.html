@@ -53,19 +53,27 @@
   }
   .invitation span { display: block }
   .invitation i { display: inline-block; font-style: normal }
-  @font-face {
-    font-family: 'Abuela Local';
-    src: local('CSAbuela-Regular'), local('CS Abuela Regular');
-    font-weight: 400;
-    font-style: normal;
-    font-display: swap;
-  }
   .invitation.abuela {
     inset: 0;
-    font-family: 'Abuela Local', 'CS Abuela Regular', 'CS Abuela', 'Bodoni 72', 'Didot', 'Times New Roman', serif;
+    font-family: 'CS Abuela', serif;
     font-synthesis: none;
     font-size: clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem);
     line-height: 1.2222;
+  }
+  .abuela span {
+    position: relative;
+    height: 1.2222em;
+  }
+  .abuela i, .abuela svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 1em;
+    overflow: visible;
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 4;
+    stroke-linejoin: round;
   }
   .invitation.centered {
     font-size: clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem);
@@ -79,7 +87,7 @@
     line-height: 1;
     white-space: pre;
   }
-  .corners span { position: absolute }
+  .corners span { position: absolute; height: 1em }
   .corners span:nth-child(odd) { left: var(--start) }
   .corners span:nth-child(even) { right: var(--end) }
   .corners span:nth-child(-n+2) { top: calc(var(--top) + .13em) }
@@ -102,9 +110,8 @@
     grid-template-rows: auto auto 1fr auto auto;
     padding-top: max(3.32vh, env(safe-area-inset-top));
     padding-bottom: max(3.51vh, env(safe-area-inset-bottom));
-    text-shadow: 0 1px 2px #000, 0 0 4px #000;
   }
-  .centered span { grid-column: 1 }
+  .centered span { grid-column: 1; filter: drop-shadow(0 1px 2px #000) }
   .centered span:nth-child(3) { grid-row: 4 }
   .centered span:nth-child(4) { grid-row: 5 }
   @media (max-aspect-ratio: 4/5) {
@@ -146,6 +153,8 @@ function smooth(a,b,x) {
 /* PAINT */
 
 /* SOFTWARE */
+
+/* LABELS */
 
 /* INTRO */
 
