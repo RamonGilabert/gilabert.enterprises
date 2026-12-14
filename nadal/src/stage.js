@@ -19,6 +19,8 @@ function chooseSurface() {
   }
   return {canvas,gl};
 }
+const invitation=document.querySelector('.invitation');
+const stack=invitation?.innerHTML;
 const {canvas,gl,render}=chooseSurface();
 let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
@@ -257,6 +259,8 @@ window.addEventListener('keydown',e=>{
     case 'f': fullscreen(); break;
     case 't': togglePlanted(); break;
     case 'p': toggleLetters(); break;
+    case '1': showLayout(false); break;
+    case '2': showLayout(true); break;
   }
 });
 media.addEventListener('change',e=>{
@@ -281,5 +285,5 @@ canvas.addEventListener('webglcontextrestored',()=>{
 });
 resize();
 if(!media.matches) letters=revealLetters();
-document.querySelector('.invitation')?.classList.remove('entering');
+invitation?.classList.remove('entering');
 sync();

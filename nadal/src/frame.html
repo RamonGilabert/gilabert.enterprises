@@ -53,6 +53,29 @@
   }
   .invitation span { display: block }
   .invitation i { display: inline-block; font-style: normal }
+  @font-face {
+    font-family: 'Abuela Local';
+    src: local('CS Abuela Regular'), local('CSAbuela-Regular');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  .invitation.corners {
+    --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
+    --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
+    --top: max(clamp(18px, 2.44vmin, 42px), env(safe-area-inset-top));
+    --base: max(clamp(18px, 2.245vmin, 40px), env(safe-area-inset-bottom));
+    inset: 0;
+    font-family: 'CS Abuela', 'Abuela Local', 'Bodoni 72', 'Didot', 'Times New Roman', serif;
+    font-size: clamp(.875rem, 1.5625vmin, 1.5rem);
+    line-height: 1;
+    white-space: pre;
+  }
+  .corners span { position: absolute }
+  .corners span:nth-child(odd) { left: var(--start) }
+  .corners span:nth-child(even) { right: var(--end) }
+  .corners span:nth-child(-n+2) { top: calc(var(--top) + .13em) }
+  .corners span:nth-child(n+3) { bottom: calc(var(--base) - .13em) }
   @media (max-aspect-ratio: 3/4) {
     .invitation { text-shadow: 0 1px 2px #000, 0 0 5px #000 }
   }
@@ -60,9 +83,10 @@
 </head>
 <body>
 <main>
-  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules."></canvas>
+  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem 1 o 2 per canviar la composició."></canvas>
   <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
 </main>
+<template id="corners"><span>Desembre 20</span><span>El Soparet</span><span>De Nadal</span><span>A les 18:00</span></template>
 <script>
 (() => {
 'use strict';

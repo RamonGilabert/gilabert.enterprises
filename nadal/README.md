@@ -14,8 +14,10 @@ The opening starts black. Over 5.6 seconds, individual points appear and gather 
 | Flick again in the same direction | Add momentum until the branches spread into a swirl |
 | Drag against the spin | Slow or reverse the rotation |
 | Click and release without dragging | Brake the trunk while the particles coast |
+| 1 | Original three-line Graphik Condensed layout (default) |
+| 2 | Four corner labels in locally installed CS Abuela Regular, with a serif fallback |
 | T | Toggle the larger tree with its roots at the bottom of the viewport |
-| P | Toggle moving particle lettering sampled from the webfont |
+| P | Toggle moving particle lettering in the current layout |
 | Space | Pause or resume |
 | F | Toggle full screen where supported |
 
@@ -35,7 +37,7 @@ The build uses only the Python 3 standard library and replaces **index.html**. U
 
 | File | What to change |
 | --- | --- |
-| [src/frame.html](src/frame.html) | Page layout, licensed Graphik webfont, CSS and shared math helpers |
+| [src/frame.html](src/frame.html) | Page layouts, local CS Abuela font selection, licensed Graphik webfont, CSS and shared math helpers |
 | [src/cloud.js](src/cloud.js) | Trunk, branch tiers, particle density, ground and background |
 | [src/wind.js](src/wind.js) | Spring forces, angular momentum, air currents and pointer wind |
 | [src/paint.js](src/paint.js) | WebGL 2 point renderer and particle gathering |

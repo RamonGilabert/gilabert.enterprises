@@ -53,6 +53,29 @@
   }
   .invitation span { display: block }
   .invitation i { display: inline-block; font-style: normal }
+  @font-face {
+    font-family: 'Abuela Local';
+    src: local('CS Abuela Regular'), local('CSAbuela-Regular');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  .invitation.corners {
+    --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
+    --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
+    --top: max(clamp(18px, 2.44vmin, 42px), env(safe-area-inset-top));
+    --base: max(clamp(18px, 2.245vmin, 40px), env(safe-area-inset-bottom));
+    inset: 0;
+    font-family: 'CS Abuela', 'Abuela Local', 'Bodoni 72', 'Didot', 'Times New Roman', serif;
+    font-size: clamp(.875rem, 1.5625vmin, 1.5rem);
+    line-height: 1;
+    white-space: pre;
+  }
+  .corners span { position: absolute }
+  .corners span:nth-child(odd) { left: var(--start) }
+  .corners span:nth-child(even) { right: var(--end) }
+  .corners span:nth-child(-n+2) { top: calc(var(--top) + .13em) }
+  .corners span:nth-child(n+3) { bottom: calc(var(--base) - .13em) }
   @media (max-aspect-ratio: 3/4) {
     .invitation { text-shadow: 0 1px 2px #000, 0 0 5px #000 }
   }
@@ -60,9 +83,10 @@
 </head>
 <body>
 <main>
-  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules."></canvas>
+  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem 1 o 2 per canviar la composició."></canvas>
   <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
 </main>
+<template id="corners"><span>Desembre 20</span><span>El Soparet</span><span>De Nadal</span><span>A les 18:00</span></template>
 <script>
 (() => {
 'use strict';
@@ -1163,34 +1187,52 @@ function gather(view,origins,output) {
   return output;
 }
 
-// Keep the original text for accessibility and restore native shaping
-// after the last letter comes into focus.
-function revealLetters() {
-  const invitation=document.querySelector('.invitation');
+// Keep both arrangements independent of the fir's animation clock.
+function showLayout(corners) {
+  if(invitation.classList.contains('corners')===corners) return;
+  letters?.finish();
+  letters=null;
+  invitation.classList.toggle('corners',corners);
+  invitation.setAttribute('aria-label',corners
+    ? 'Desembre 20. El Soparet de Nadal. A les 18:00.'
+    : 'Desembre 20, a les 18:00. Soparet de Nadal.');
+  if(corners) invitation.replaceChildren(document.getElementById('corners').content.cloneNode(true));
+  else invitation.innerHTML=stack;
+  if(motionAllowed() && !dotted) letters=revealLetters(true);
+  if(dust) {
+    dust.sample();
+    if(ink>0) dust.draw(t,smooth(0,1,ink));
+  }
+}
+
+function revealLetters(switching=false) {
   if(!Element.prototype.animate || !invitation) return null;
-  const original=invitation.innerHTML, players=[];
+  const original=invitation.innerHTML;
+  const players=[];
   let row=0;
   for(const line of invitation.children) {
-    const text=line.textContent;
+    const glyphs=[], text=line.textContent;
     line.textContent='';
     for(const char of text) {
       const letter=document.createElement('i');
       letter.textContent=char;
       line.append(letter);
-      if(char===' ') continue;
-      const blur=.65+Math.random()*2.85;
-      const start=620+row*195+Math.random()*1320;
-      const length=1550+Math.random()*1760;
-      const player=letter.animate([
+      if(char!==' ') glyphs.push(letter);
+    }
+    for(const glyph of glyphs) {
+      const blur=.18+Math.random()*1.02;
+      const delay=switching ? Math.random()*110 : 620+row*195+Math.random()*1320;
+      const length=switching ? 240+Math.random()*155 : 1550+Math.random()*1760;
+      players.push(glyph.animate([
         { opacity:0,filter:'blur('+blur+'px)' },
-        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.22)+'px)',offset:.42 },
+        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.18)+'px)',offset:.42 },
         { opacity:1,filter:'blur(0px)' }
-      ],{ delay:start,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' });
-      players.push(player);
+      ],{ delay,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' }));
     }
     ++row;
   }
   const finish=()=>{
+    if(!players.length) return;
     for(const player of players) player.cancel();
     players.length=0;
     invitation.innerHTML=original;
@@ -1199,53 +1241,70 @@ function revealLetters() {
   return { pause(){for(const p of players) p.pause()}, play(){for(const p of players) p.play()}, finish };
 }
 
-// Sample the webfont at the actual line baselines. These motes have their
-// own anchors, phase, light and wind response. No image of the text is drawn.
+// Rasterize only the area of each label, even at opposite corners of the screen.
 function particleLetters() {
-  const text=document.querySelector('.invitation');
+  let layers=[], amount=0;
+  function sample() {
+    for(const item of layers) item.layer.remove();
+    layers=Array.from(invitation.children,particleLine);
+    blend(amount);
+  }
+  function blend(value) {
+    amount=value;
+    invitation.style.opacity=.90*(1-value);
+    for(const item of layers) item.layer.style.opacity=value;
+  }
+  function draw(time,value) {
+    for(const item of layers) item.draw(time,value);
+  }
+  return {sample,draw,blend};
+}
+
+function particleLine(line) {
   const layer=document.createElement('canvas');
   layer.className='lettering';
   layer.setAttribute('aria-hidden','true');
   const ctx=layer.getContext('2d');
-  text.after(layer);
-  let dots=[], raster, scale, x0, y0, width, height;
+  invitation.after(layer);
+  const dots=[];
   const pad=22;
-  function sample() {
-    const bounds=text.getBoundingClientRect();
-    const size=parseFloat(getComputedStyle(text).fontSize);
-    const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
-    x0=bounds.x-pad; y0=bounds.y-pad;
-    scale=clamp(devicePixelRatio,2,3);
-    width=layer.width=Math.round(w*scale);
-    height=layer.height=Math.round(h*scale);
-    Object.assign(layer.style,{left:x0+'px',top:y0+'px',width:w+'px',height:h+'px'});
-    raster=ctx.createImageData(width,height);
-    const mask=document.createElement('canvas'), resolution=6;
-    mask.width=w*resolution; mask.height=h*resolution;
-    const ink=mask.getContext('2d',{willReadFrequently:true});
-    ink.scale(resolution,resolution);
-    ink.font='400 '+size+'px "Graphik Condensed Web"';
-    ink.fontKerning='none';
-    const marker=document.createElement('b');
-    marker.style.display='inline-block';
-    for(const line of text.children) {
-      line.append(marker);
-      ink.fillText(line.textContent,pad,marker.getBoundingClientRect().top-y0);
-      marker.remove();
-    }
-    const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
-    dots=[];
-    let seed=20261220;
-    const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-    const step=clamp(size*.039,.51,.82);
-    for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
-      const px=x+step*rand(),py=y+step*rand();
-      const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
-      if(coverage<40 || coverage<rand()*255) continue;
-      const free=rand()**9;
-      dots.push({x:px,y:py,phase:TAU*rand(),weight:.66+rand()*.66,
-        size:step*(.31+.28*rand()),free,spread:(rand()-.5)*13});
-    }
+  const bounds=line.getBoundingClientRect();
+  const size=parseFloat(getComputedStyle(line).fontSize);
+  const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
+  const x0=bounds.x-pad, y0=bounds.y-pad;
+  const scale=clamp(devicePixelRatio,2,3);
+  const width=layer.width=Math.round(w*scale);
+  const height=layer.height=Math.round(h*scale);
+  Object.assign(layer.style,{left:x0+'px',top:y0+'px',width:w+'px',height:h+'px'});
+  const raster=ctx.createImageData(width,height);
+  const mask=document.createElement('canvas'), resolution=6;
+  mask.width=w*resolution; mask.height=h*resolution;
+  const ink=mask.getContext('2d',{willReadFrequently:true});
+  ink.scale(resolution,resolution);
+  const corners=invitation.classList.contains('corners');
+  ink.font='400 '+size+'px '+getComputedStyle(line).fontFamily;
+  ink.fontKerning='none';
+  const marker=document.createElement('b');
+  marker.style.display='inline-block';
+  line.append(marker);
+  const baseline=marker.getBoundingClientRect().top-y0;
+  marker.remove();
+  ink.fillText(line.textContent,pad,baseline);
+  if(corners) {
+    ink.lineWidth=size*.009;
+    ink.strokeText(line.textContent,pad,baseline);
+  }
+  const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
+  let seed=20261220;
+  const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  const step=corners ? clamp(size*.031,.43,.70) : clamp(size*.039,.51,.82);
+  for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
+    const px=x+step*rand(),py=y+step*rand();
+    const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
+    if(coverage<40 || coverage<rand()*255) continue;
+    const free=rand()**9;
+    dots.push({x:px,y:py,phase:TAU*rand(),weight:.66+rand()*.66,
+      size:step*(.31+.28*rand()),free,spread:(rand()-.5)*13});
   }
   function draw(time,amount) {
     const pixels=raster.data;
@@ -1274,11 +1333,7 @@ function particleLetters() {
     }
     ctx.putImageData(raster,0,0);
   }
-  function blend(amount) {
-    text.style.opacity=.90*(1-amount);
-    layer.style.opacity=amount;
-  }
-  return {sample,draw,blend};
+  return {layer,draw};
 }
 
 // An emulated GPU can spend several frames rasterizing the cloud. Use
@@ -1302,6 +1357,8 @@ function chooseSurface() {
   }
   return {canvas,gl};
 }
+const invitation=document.querySelector('.invitation');
+const stack=invitation?.innerHTML;
 const {canvas,gl,render}=chooseSurface();
 let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
@@ -1540,6 +1597,8 @@ window.addEventListener('keydown',e=>{
     case 'f': fullscreen(); break;
     case 't': togglePlanted(); break;
     case 'p': toggleLetters(); break;
+    case '1': showLayout(false); break;
+    case '2': showLayout(true); break;
   }
 });
 media.addEventListener('change',e=>{
@@ -1564,7 +1623,7 @@ canvas.addEventListener('webglcontextrestored',()=>{
 });
 resize();
 if(!media.matches) letters=revealLetters();
-document.querySelector('.invitation')?.classList.remove('entering');
+invitation?.classList.remove('entering');
 sync();
 })();
 </script>

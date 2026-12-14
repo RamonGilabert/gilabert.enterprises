@@ -1,50 +1,67 @@
-// Sample the webfont at the actual line baselines. These motes have their
-// own anchors, phase, light and wind response. No image of the text is drawn.
+// Rasterize only the area of each label, even at opposite corners of the screen.
 function particleLetters() {
-  const text=document.querySelector('.invitation');
+  let layers=[], amount=0;
+  function sample() {
+    for(const item of layers) item.layer.remove();
+    layers=Array.from(invitation.children,particleLine);
+    blend(amount);
+  }
+  function blend(value) {
+    amount=value;
+    invitation.style.opacity=.90*(1-value);
+    for(const item of layers) item.layer.style.opacity=value;
+  }
+  function draw(time,value) {
+    for(const item of layers) item.draw(time,value);
+  }
+  return {sample,draw,blend};
+}
+
+function particleLine(line) {
   const layer=document.createElement('canvas');
   layer.className='lettering';
   layer.setAttribute('aria-hidden','true');
   const ctx=layer.getContext('2d');
-  text.after(layer);
-  let dots=[], raster, scale, x0, y0, width, height;
+  invitation.after(layer);
+  const dots=[];
   const pad=22;
-  function sample() {
-    const bounds=text.getBoundingClientRect();
-    const size=parseFloat(getComputedStyle(text).fontSize);
-    const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
-    x0=bounds.x-pad; y0=bounds.y-pad;
-    scale=clamp(devicePixelRatio,2,3);
-    width=layer.width=Math.round(w*scale);
-    height=layer.height=Math.round(h*scale);
-    Object.assign(layer.style,{left:x0+'px',top:y0+'px',width:w+'px',height:h+'px'});
-    raster=ctx.createImageData(width,height);
-    const mask=document.createElement('canvas'), resolution=6;
-    mask.width=w*resolution; mask.height=h*resolution;
-    const ink=mask.getContext('2d',{willReadFrequently:true});
-    ink.scale(resolution,resolution);
-    ink.font='400 '+size+'px "Graphik Condensed Web"';
-    ink.fontKerning='none';
-    const marker=document.createElement('b');
-    marker.style.display='inline-block';
-    for(const line of text.children) {
-      line.append(marker);
-      ink.fillText(line.textContent,pad,marker.getBoundingClientRect().top-y0);
-      marker.remove();
-    }
-    const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
-    dots=[];
-    let seed=20261220;
-    const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-    const step=clamp(size*.039,.51,.82);
-    for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
-      const px=x+step*rand(),py=y+step*rand();
-      const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
-      if(coverage<40 || coverage<rand()*255) continue;
-      const free=rand()**9;
-      dots.push({x:px,y:py,phase:TAU*rand(),weight:.66+rand()*.66,
-        size:step*(.31+.28*rand()),free,spread:(rand()-.5)*13});
-    }
+  const bounds=line.getBoundingClientRect();
+  const size=parseFloat(getComputedStyle(line).fontSize);
+  const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
+  const x0=bounds.x-pad, y0=bounds.y-pad;
+  const scale=clamp(devicePixelRatio,2,3);
+  const width=layer.width=Math.round(w*scale);
+  const height=layer.height=Math.round(h*scale);
+  Object.assign(layer.style,{left:x0+'px',top:y0+'px',width:w+'px',height:h+'px'});
+  const raster=ctx.createImageData(width,height);
+  const mask=document.createElement('canvas'), resolution=6;
+  mask.width=w*resolution; mask.height=h*resolution;
+  const ink=mask.getContext('2d',{willReadFrequently:true});
+  ink.scale(resolution,resolution);
+  const corners=invitation.classList.contains('corners');
+  ink.font='400 '+size+'px '+getComputedStyle(line).fontFamily;
+  ink.fontKerning='none';
+  const marker=document.createElement('b');
+  marker.style.display='inline-block';
+  line.append(marker);
+  const baseline=marker.getBoundingClientRect().top-y0;
+  marker.remove();
+  ink.fillText(line.textContent,pad,baseline);
+  if(corners) {
+    ink.lineWidth=size*.009;
+    ink.strokeText(line.textContent,pad,baseline);
+  }
+  const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
+  let seed=20261220;
+  const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  const step=corners ? clamp(size*.031,.43,.70) : clamp(size*.039,.51,.82);
+  for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
+    const px=x+step*rand(),py=y+step*rand();
+    const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
+    if(coverage<40 || coverage<rand()*255) continue;
+    const free=rand()**9;
+    dots.push({x:px,y:py,phase:TAU*rand(),weight:.66+rand()*.66,
+      size:step*(.31+.28*rand()),free,spread:(rand()-.5)*13});
   }
   function draw(time,amount) {
     const pixels=raster.data;
@@ -73,9 +90,5 @@ function particleLetters() {
     }
     ctx.putImageData(raster,0,0);
   }
-  function blend(amount) {
-    text.style.opacity=.90*(1-amount);
-    layer.style.opacity=amount;
-  }
-  return {sample,draw,blend};
+  return {layer,draw};
 }

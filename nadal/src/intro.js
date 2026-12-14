@@ -47,34 +47,52 @@ function gather(view,origins,output) {
   return output;
 }
 
-// Keep the original text for accessibility and restore native shaping
-// after the last letter comes into focus.
-function revealLetters() {
-  const invitation=document.querySelector('.invitation');
+// Keep both arrangements independent of the fir's animation clock.
+function showLayout(corners) {
+  if(invitation.classList.contains('corners')===corners) return;
+  letters?.finish();
+  letters=null;
+  invitation.classList.toggle('corners',corners);
+  invitation.setAttribute('aria-label',corners
+    ? 'Desembre 20. El Soparet de Nadal. A les 18:00.'
+    : 'Desembre 20, a les 18:00. Soparet de Nadal.');
+  if(corners) invitation.replaceChildren(document.getElementById('corners').content.cloneNode(true));
+  else invitation.innerHTML=stack;
+  if(motionAllowed() && !dotted) letters=revealLetters(true);
+  if(dust) {
+    dust.sample();
+    if(ink>0) dust.draw(t,smooth(0,1,ink));
+  }
+}
+
+function revealLetters(switching=false) {
   if(!Element.prototype.animate || !invitation) return null;
-  const original=invitation.innerHTML, players=[];
+  const original=invitation.innerHTML;
+  const players=[];
   let row=0;
   for(const line of invitation.children) {
-    const text=line.textContent;
+    const glyphs=[], text=line.textContent;
     line.textContent='';
     for(const char of text) {
       const letter=document.createElement('i');
       letter.textContent=char;
       line.append(letter);
-      if(char===' ') continue;
-      const blur=.65+Math.random()*2.85;
-      const start=620+row*195+Math.random()*1320;
-      const length=1550+Math.random()*1760;
-      const player=letter.animate([
+      if(char!==' ') glyphs.push(letter);
+    }
+    for(const glyph of glyphs) {
+      const blur=.18+Math.random()*1.02;
+      const delay=switching ? Math.random()*110 : 620+row*195+Math.random()*1320;
+      const length=switching ? 240+Math.random()*155 : 1550+Math.random()*1760;
+      players.push(glyph.animate([
         { opacity:0,filter:'blur('+blur+'px)' },
-        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.22)+'px)',offset:.42 },
+        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.18)+'px)',offset:.42 },
         { opacity:1,filter:'blur(0px)' }
-      ],{ delay:start,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' });
-      players.push(player);
+      ],{ delay,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' }));
     }
     ++row;
   }
   const finish=()=>{
+    if(!players.length) return;
     for(const player of players) player.cancel();
     players.length=0;
     invitation.innerHTML=original;
