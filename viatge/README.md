@@ -2,15 +2,16 @@
 
 Public page: https://gilabert.enterprises/viatge/
 
-The sky, stars and soft folds of the aurora fade in over 3.35 seconds. The first shooting star crosses about six seconds after opening. Subsequent crossings are spaced 14–29 seconds apart, with varying direction and angle.
+The sky, stars and soft folds of the aurora fade in over 3.35 seconds. A fainter ribbon periodically separates from the main light and dissolves. The first two shooting stars cross about six seconds after opening, 320 ms apart. After each crossing, the sky rests for 10–23 seconds. Most crossings are solitary, with occasional pairs and rarer groups of three.
 
 The centered countdown targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). Each Futura Medium numeral has a fixed position. The opening fades in individual slots independently of the clock. Afterward, only digits that change roll, with a 60 ms offset from right to left. Reduced motion shows each value immediately.
 
 ## Rendering
 
-- One full-screen triangle renders the sky. A single point draw renders the stars, including the occasional meteor, from a static buffer.
+- One full-screen triangle renders both aurora layers. A single point draw renders the starfield. Each active meteor reuses the same 192 points in the static star buffer.
 - Mouse and finger movement gently displace the existing light by at most 1.7% of the shorter screen dimension. The displacement settles on its own. There is no stroke history or feedback texture.
 - The visible canvas is capped at 950,000 pixels on desktop and 520,000 on touch devices, with a further adaptive reduction under sustained load.
+- A centered viewport keeps the composition and touch coordinates aligned. The canvas extends into the side insets and the document margins above and below the viewport so Safari can show the sky behind its translucent bars.
 - Rendering is capped near 60 fps, suspends when hidden/offscreen, and restores WebGL resources after context loss.
 - Reduced motion skips the opening and shooting stars, slows the sky, and reduces the displacement. Space toggles ambient motion and arrow keys nudge the glow when the canvas has focus.
 - If WebGL is unavailable, a still of the shader fills the viewport.

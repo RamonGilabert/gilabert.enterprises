@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#060a12">
   <meta name="color-scheme" content="dark">
   <title>Viatge</title>
@@ -15,8 +16,8 @@
   <meta property="og:title" content="Viatge">
   <meta property="og:description" content="La llum del nord sota un cel estrellat.">
   <meta property="og:url" content="https://gilabert.enterprises/viatge/">
-  <meta property="og:image" content="https://gilabert.enterprises/viatge/og-viatge-818e0fc16eb2.jpg">
-  <meta property="og:image:secure_url" content="https://gilabert.enterprises/viatge/og-viatge-818e0fc16eb2.jpg">
+  <meta property="og:image" content="https://gilabert.enterprises/viatge/og-viatge-56157ee1b30c.jpg">
+  <meta property="og:image:secure_url" content="https://gilabert.enterprises/viatge/og-viatge-56157ee1b30c.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -24,16 +25,51 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Viatge">
   <meta name="twitter:description" content="La llum del nord sota un cel estrellat.">
-  <meta name="twitter:image" content="https://gilabert.enterprises/viatge/og-viatge-818e0fc16eb2.jpg">
+  <meta name="twitter:image" content="https://gilabert.enterprises/viatge/og-viatge-56157ee1b30c.jpg">
   <style>
     :root { color-scheme: dark; background: #060a12; }
     * { box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
-    body { position: fixed; inset: 0; background: #060a12; }
-    canvas { display: block; width: 100%; height: 100%; touch-action: none; outline-offset: -6px; }
+    html, body { width: 100%; height: 100%; margin: 0; overscroll-behavior: none; }
+    html { overflow: hidden; }
+    #view {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      --extra-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+      --extra-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+    }
+    /* Extend only the artwork. The middle of #view stays at the visible center. */
+    #sky, canvas[hidden] + .still, noscript {
+      position: absolute;
+      left: calc(0px - var(--extra-x));
+      top: calc(0px - var(--extra-y));
+      width: calc(100% + 2 * var(--extra-x));
+      height: calc(100% + 2 * var(--extra-y));
+    }
+    canvas { display: block; touch-action: none; outline-offset: -6px; }
     canvas:focus:not(:focus-visible) { outline: none; }
     canvas[hidden] { display: none; }
-    canvas[hidden] + .still, noscript { position: fixed; inset: 0; background: #060a12 url(./og-viatge-818e0fc16eb2.jpg) center / cover no-repeat; }
+    canvas[hidden] + .still, noscript { background: #060a12 url(./og-viatge-56157ee1b30c.jpg) center / cover no-repeat; }
+    @media (pointer: coarse), (max-width: 500px) {
+      @supports (height: 100dvh) {
+        /* Real document content above and below the frame lets Safari reveal
+           the same continuous sky beneath its translucent controls. */
+        html {
+          --sky-margin: max(112px, env(safe-area-inset-top, 0px),
+            100lvh - 100svh + env(safe-area-inset-bottom, 0px));
+          overflow-y: auto;
+          scroll-snap-type: y mandatory;
+          scrollbar-width: none;
+        }
+        html::-webkit-scrollbar { display: none; }
+        body { height: auto; padding-block: var(--sky-margin); }
+        #view {
+          height: 100dvh;
+          --extra-y: var(--sky-margin);
+          scroll-snap-align: start;
+        }
+      }
+    }
     #countdown {
       position: absolute;
       inset: 0;
@@ -61,11 +97,13 @@
   </style>
 </head>
 <body>
-  <canvas id="sky" tabindex="0" aria-label="Aurora sota un cel estrellat. Mou el ratolí, arrossega un dit o prem les fletxes per desplaçar suaument la llum. La barra espaiadora pausa el moviment."></canvas>
-  <div class="still" aria-hidden="true"></div>
-  <noscript></noscript>
-  <div id="countdown" role="timer" aria-live="off"></div>
+  <main id="view">
+    <canvas id="sky" tabindex="0" aria-label="Aurora sota un cel estrellat. Mou el ratolí, arrossega un dit o prem les fletxes per desplaçar suaument la llum. La barra espaiadora pausa el moviment."></canvas>
+    <div class="still" aria-hidden="true"></div>
+    <noscript></noscript>
+    <div id="countdown" role="timer" aria-live="off"></div>
+  </main>
   <script defer src="./countdown.js?v=ad898d383b73"></script>
-  <script src="./sky.js?v=818e0fc16eb2"></script>
+  <script src="./sky.js?v=56157ee1b30c"></script>
 </body>
 </html>
