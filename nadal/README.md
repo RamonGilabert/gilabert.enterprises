@@ -2,7 +2,7 @@
 
 [gilabert.enterprises/nadal/](https://gilabert.enterprises/nadal/)
 
-The opening starts black. Over 5.6 seconds, individual points appear and gather into the tree as the surrounding sky fills in. The three lines of the invitation resolve independently in Graphik Condensed Regular. The page opens in the centered composition, with solid lettering at 90% opacity. There are no visible controls.
+The opening starts black. Over 7.2 seconds, points appear near their branches as the tree turns 60 degrees and the surrounding sky fills in. A touch or click takes over the turn immediately while the points keep forming. The three lines of the invitation resolve independently in Graphik Condensed Regular. The page opens in the centered composition, with solid lettering at 90% opacity. There are no visible controls.
 
 ## Play
 

@@ -27,6 +27,13 @@ const media=matchMedia('(prefers-reduced-motion: reduce)');
 let layout=1, compact=0;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
+let guiding=!media.matches;
+function guideTurn() {
+  if(!guiding) return;
+  // Advance by the opening clock, independently of the display refresh rate.
+  turn.angle=turn.previous=turn.target=openingAngle(intro);
+  if(intro>=duration) guiding=false;
+}
 let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
 const motionAllowed=()=>!media.matches && !paused;
 const root=document.documentElement;
@@ -164,6 +171,7 @@ function resize(){
 function redraw(){
   if(lost || !view) return;
   view.intro=intro;
+  guideTurn();
   animate(t,0);
   draw(view);
   if(ink>0) dust.draw(t,smooth(0,1,ink));
@@ -179,6 +187,7 @@ function frame(now) {
     t+=dt;
     intro=min(duration,intro+elapsed);
     view.intro=intro;
+    guideTurn();
     if(zoom!==Number(planted) || compact!==Number(layout===4)) {
       compact=approach(compact,layout===4,elapsed/.72);
       zoom=approach(zoom,planted,elapsed/.86);
@@ -231,6 +240,8 @@ function toggleLetters() {
 }
 canvas.addEventListener('pointermove',move);
 function grabTurn(e) {
+  // Hand off the current pose permanently, even on a tap mid-entrance.
+  guiding=false;
   move(e);
   pointer.held=true;
   turn.id=e.pointerId;

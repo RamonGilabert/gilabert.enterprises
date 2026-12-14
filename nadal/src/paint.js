@@ -14,7 +14,6 @@ function gpuRenderer(gl) {
     layout(location=2) in vec4 origin;
     uniform vec4 camera;
     uniform vec4 pixels;
-    uniform vec4 drift;
     uniform float elapsed;
     out float intensity;
     void main() {
@@ -27,15 +26,9 @@ function gpuRenderer(gl) {
           intensity=0.;
           return;
         }
-        if(gl_VertexID < ${tree.N}) {
-          float arc=origin.z;
-          float u=smoothstep(start,2.09+start*1.14+arc*.35,elapsed);
-          vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
-          point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
-          float glow=.038+.64*smoothstep(.84,1.,abs(arc));
-          point.z=mix(glow,point.z,smoothstep(.08,.96,u));
-        }
-        point.z*=smoothstep(start,start+1.08,elapsed);
+        float u=smoothstep(0.,1.,(elapsed-start)*origin.z);
+        point.xy+=(1.-u)*origin.xy;
+        point.z*=u;
       }
       vec2 sizeLight=gl_VertexID < ${tree.N} ? pixels.xy : pixels.zw;
       float r=paint.y*sizeLight.x;
@@ -62,7 +55,6 @@ function gpuRenderer(gl) {
   gl.useProgram(program);
   const camera=gl.getUniformLocation(program,'camera');
   const pixels=gl.getUniformLocation(program,'pixels');
-  const drift=gl.getUniformLocation(program,'drift');
   const elapsed=gl.getUniformLocation(program,'elapsed');
   function bind(index,n,array,usage) {
     const buffer=gl.createBuffer();
@@ -87,7 +79,6 @@ function gpuRenderer(gl) {
     gl.uniform1f(elapsed,intro);
     if(intro<duration) {
       if(!seeds) seeds=bind(2,4,makeOrigins(),gl.STATIC_DRAW);
-      gl.uniform4f(drift,width/unit+340,height/unit+340,sin(intro*.83)*62,sin(intro*.66)*38);
     } else if(seeds) {
       gl.disableVertexAttribArray(2);
       gl.deleteBuffer(seeds);

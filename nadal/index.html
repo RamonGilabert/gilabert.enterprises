@@ -1043,7 +1043,6 @@ function gpuRenderer(gl) {
     layout(location=2) in vec4 origin;
     uniform vec4 camera;
     uniform vec4 pixels;
-    uniform vec4 drift;
     uniform float elapsed;
     out float intensity;
     void main() {
@@ -1056,15 +1055,9 @@ function gpuRenderer(gl) {
           intensity=0.;
           return;
         }
-        if(gl_VertexID < ${tree.N}) {
-          float arc=origin.z;
-          float u=smoothstep(start,2.09+start*1.14+arc*.35,elapsed);
-          vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
-          point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
-          float glow=.038+.64*smoothstep(.84,1.,abs(arc));
-          point.z=mix(glow,point.z,smoothstep(.08,.96,u));
-        }
-        point.z*=smoothstep(start,start+1.08,elapsed);
+        float u=smoothstep(0.,1.,(elapsed-start)*origin.z);
+        point.xy+=(1.-u)*origin.xy;
+        point.z*=u;
       }
       vec2 sizeLight=gl_VertexID < ${tree.N} ? pixels.xy : pixels.zw;
       float r=paint.y*sizeLight.x;
@@ -1091,7 +1084,6 @@ function gpuRenderer(gl) {
   gl.useProgram(program);
   const camera=gl.getUniformLocation(program,'camera');
   const pixels=gl.getUniformLocation(program,'pixels');
-  const drift=gl.getUniformLocation(program,'drift');
   const elapsed=gl.getUniformLocation(program,'elapsed');
   function bind(index,n,array,usage) {
     const buffer=gl.createBuffer();
@@ -1116,7 +1108,6 @@ function gpuRenderer(gl) {
     gl.uniform1f(elapsed,intro);
     if(intro<duration) {
       if(!seeds) seeds=bind(2,4,makeOrigins(),gl.STATIC_DRAW);
-      gl.uniform4f(drift,width/unit+340,height/unit+340,sin(intro*.83)*62,sin(intro*.66)*38);
     } else if(seeds) {
       gl.disableVertexAttribArray(2);
       gl.deleteBuffer(seeds);
@@ -1181,56 +1172,56 @@ function softwareRenderer(ctx) {
   };
 }
 
-// The fourth component is a birth time in seconds. Both the fir and
-// the distant sky start dark, with a stable sequence across resizes.
-const duration = 5.6;
+// A single slow turn reveals the depth of the fir. Keep the automatic
+// pose on the same axis as a drag, without setting the wind solver spinning.
+const duration = 7.2;
+function openingAngle(seconds) {
+  return PI/3*(1-smooth(.35,duration,seconds));
+}
+
+// Each seed stores a short local offset, inverse settling time and birth.
+// Adjacent sprays come to light together, with independent timing for the
+// individual needles. Positions and timings are independent of the viewport.
 function makeOrigins() {
   const seeds=new Float32Array(tree.capacity*4);
   let seed=1138;
   const random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  const patches=tree.joints.map(b=>{
+    const a=sin(.017*b.x+.013*b.y-.021*b.z+b.phase);
+    const d=cos(.029*b.y+.019*b.z+.8*a);
+    return {order:.5+.31*a+.19*d,x:12*a,y:8*d};
+  });
   for(let i=0;i<tree.N;++i) {
-    const j=i*4;
-    seeds[j]=random()-.5;
-    seeds[j+1]=random()-.5;
-    seeds[j+2]=random()*2-1;
-    // A slight upward progression, broken up by eddies of early and late points.
-    const order=random()*.74+.18*clamp(tree.y[i]*.001)+.08*tree.flex[i];
-    seeds[j+3]=.09+2.62*clamp(order);
+    const j=i*4, patch=patches[tree.group[i]];
+    const height=clamp(tree.y[i]*.001), flex=tree.flex[i];
+    const spread=16+21*flex+28*random()**3;
+    seeds[j]=(random()*2-1)*spread+patch.x;
+    seeds[j+1]=(random()*2-1)*spread*.8+patch.y-5;
+    seeds[j+2]=1/(1.85+1.15*random());
+    const order=.61*random()+.27*patch.order+.12*height+.1*flex-.11;
+    seeds[j+3]=.08+4*clamp(order);
   }
-  for(let i=tree.N;i<tree.capacity;++i) seeds[i*4+3]=.22+3.87*random();
+  // The sky fades in where it is, retaining its own natural drift.
+  for(let i=tree.N;i<tree.capacity;++i) {
+    seeds[i*4+2]=1/1.08;
+    seeds[i*4+3]=.22+3.87*random();
+  }
   return seeds;
 }
 
-// The native fallback and the vertex shader follow the same curved paths.
-// Keep wind and the flight integrator in the tree's own coordinate system.
+// Mirror the vertex shader for the Canvas 2D fallback.
 function gather(view,origins,output) {
-  const {midX,midY,width,height,unit,intro}=view;
-  const w=width/unit+340,h=height/unit+340;
-  const wind=sin(intro*.83)*62, lift=sin(intro*.66)*38;
-  for(let i=0;i<tree.N;++i) {
+  for(let i=0;i<view.count;++i) {
     const j=i*3,k=i*4;
-    const arc=origins[k+2], start=origins[k+3];
-    if(intro<=start) { output[j+2]=0; continue }
-    const u=smooth(start,2.09+start*1.14+arc*.35,intro);
-    const x=positions[j],y=positions[j+1];
-    const ox=origins[k]*w+midX-x+wind*(1+arc);
-    const oy=origins[k+1]*h+midY-y+lift*arc;
-    const sweep=u*(.36+.89*arc);
-    output[j]=x+(1-u)*(ox-sweep*oy);
-    output[j+1]=y+(1-u)*(oy+sweep*ox);
-    const glow=.038+.64*smooth(.84,1,abs(arc));
-    output[j+2]=smooth(start,start+1.08,intro)*mix(glow,positions[j+2],smooth(.08,.96,u));
-  }
-  for(let i=tree.N;i<view.count;++i) {
-    const j=i*3, start=origins[i*4+3];
-    output[j]=positions[j];
-    output[j+1]=positions[j+1];
-    output[j+2]=positions[j+2]*smooth(start,start+1.08,intro);
+    const u=smooth(0,1,(view.intro-origins[k+3])*origins[k+2]);
+    output[j]=positions[j]+(1-u)*origins[k];
+    output[j+1]=positions[j+1]+(1-u)*origins[k+1];
+    output[j+2]=positions[j+2]*u;
   }
   return output;
 }
 
-// Keep both arrangements independent of the fir's animation clock.
+// Keep layout changes independent of the fir's animation clock.
 function showLayout(next) {
   if(layout===next) return;
   letters?.finish();
@@ -1418,6 +1409,13 @@ const media=matchMedia('(prefers-reduced-motion: reduce)');
 let layout=1, compact=0;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
+let guiding=!media.matches;
+function guideTurn() {
+  if(!guiding) return;
+  // Advance by the opening clock, independently of the display refresh rate.
+  turn.angle=turn.previous=turn.target=openingAngle(intro);
+  if(intro>=duration) guiding=false;
+}
 let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
 const motionAllowed=()=>!media.matches && !paused;
 const root=document.documentElement;
@@ -1555,6 +1553,7 @@ function resize(){
 function redraw(){
   if(lost || !view) return;
   view.intro=intro;
+  guideTurn();
   animate(t,0);
   draw(view);
   if(ink>0) dust.draw(t,smooth(0,1,ink));
@@ -1570,6 +1569,7 @@ function frame(now) {
     t+=dt;
     intro=min(duration,intro+elapsed);
     view.intro=intro;
+    guideTurn();
     if(zoom!==Number(planted) || compact!==Number(layout===4)) {
       compact=approach(compact,layout===4,elapsed/.72);
       zoom=approach(zoom,planted,elapsed/.86);
@@ -1622,6 +1622,8 @@ function toggleLetters() {
 }
 canvas.addEventListener('pointermove',move);
 function grabTurn(e) {
+  // Hand off the current pose permanently, even on a tap mid-entrance.
+  guiding=false;
   move(e);
   pointer.held=true;
   turn.id=e.pointerId;
