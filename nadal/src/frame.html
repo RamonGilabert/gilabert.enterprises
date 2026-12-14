@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="A white fir in a field of drifting particles. Stir the wind, drag to rotate or flick to spin.">
+<title>Wind in the Fir</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  html,body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden }
+  main,canvas { display: block; width: 100%; height: 100% }
+  canvas { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none }
+  .idle canvas { cursor: none }
+  canvas:active { cursor: grabbing }
+  nav {
+    position: absolute; bottom: 20px; right: 24px;
+    display: flex; align-items: center; gap: 2px;
+    opacity: 0; transition: opacity 700ms ease;
+  }
+  .show nav,nav:hover,nav:has(:focus-visible),.still nav {
+    opacity: 1; transition: opacity 180ms ease-out;
+  }
+  button {
+    margin: 0; padding: 0; display: grid; place-items: center;
+    width: 40px; height: 40px; cursor: pointer;
+    background: none; border: 0; border-radius: 50%; color: #a1a1a1;
+    transition: color 150ms ease, background 150ms ease;
+  }
+  button:hover,button:focus-visible {color: #fff; background:#ffffff12}
+  button:focus-visible {outline: 1px solid #e3e3e3; outline-offset: 2px}
+  [hidden] { display:none }
+  svg { display: block; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65 }
+  @media (prefers-reduced-motion: reduce) { nav,button { transition: none !important } }
+</style>
+</head>
+<body>
+<main aria-label="Wind in the Fir">
+  <canvas aria-label="A fir tree and a field of white particles. Move the pointer to stir the wind. Drag to turn. Flick in the same direction to build momentum. The branches spread as the spin builds, then gather as it slows. Click to stop the spin. Space pauses or plays. F toggles full screen." role="img"></canvas>
+  <nav aria-label="Playback" aria-live="off">
+    <button type="button" id="playback" title="Pause (Space)" aria-label="Pause" aria-keyshortcuts="Space">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14" stroke-width="2.35"/></svg>
+    </button>
+    <button type="button" id="screen" title="Full screen (F)" aria-label="Full screen" aria-keyshortcuts="F">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+  </nav>
+</main>
+<script>
+(() => {
+'use strict';
+
+const { sin, cos, sqrt, max, min, abs, exp, floor, PI } = Math;
+const TAU = 2 * PI;
+const clamp = (x, a=0, b=1) => min(b, max(a, x));
+const mix = (a,b,t) => a + (b-a)*t;
+function smooth(a,b,x) {
+  const t = clamp((x-a)/(b-a));
+  return t*t*(3-2*t);
+}
+
+/* CLOUD */
+
+/* WIND */
+
+/* PAINT */
+
+/* SOFTWARE */
+
+/* STAGE */
+})();
+</script>
+</body>
+</html>

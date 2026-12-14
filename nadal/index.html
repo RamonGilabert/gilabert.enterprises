@@ -1,0 +1,1298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="A white fir in a field of drifting particles. Stir the wind, drag to rotate or flick to spin.">
+<title>Wind in the Fir</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  html,body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden }
+  main,canvas { display: block; width: 100%; height: 100% }
+  canvas { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none }
+  .idle canvas { cursor: none }
+  canvas:active { cursor: grabbing }
+  nav {
+    position: absolute; bottom: 20px; right: 24px;
+    display: flex; align-items: center; gap: 2px;
+    opacity: 0; transition: opacity 700ms ease;
+  }
+  .show nav,nav:hover,nav:has(:focus-visible),.still nav {
+    opacity: 1; transition: opacity 180ms ease-out;
+  }
+  button {
+    margin: 0; padding: 0; display: grid; place-items: center;
+    width: 40px; height: 40px; cursor: pointer;
+    background: none; border: 0; border-radius: 50%; color: #a1a1a1;
+    transition: color 150ms ease, background 150ms ease;
+  }
+  button:hover,button:focus-visible {color: #fff; background:#ffffff12}
+  button:focus-visible {outline: 1px solid #e3e3e3; outline-offset: 2px}
+  [hidden] { display:none }
+  svg { display: block; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65 }
+  @media (prefers-reduced-motion: reduce) { nav,button { transition: none !important } }
+</style>
+</head>
+<body>
+<main aria-label="Wind in the Fir">
+  <canvas aria-label="A fir tree and a field of white particles. Move the pointer to stir the wind. Drag to turn. Flick in the same direction to build momentum. The branches spread as the spin builds, then gather as it slows. Click to stop the spin. Space pauses or plays. F toggles full screen." role="img"></canvas>
+  <nav aria-label="Playback" aria-live="off">
+    <button type="button" id="playback" title="Pause (Space)" aria-label="Pause" aria-keyshortcuts="Space">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14" stroke-width="2.35"/></svg>
+    </button>
+    <button type="button" id="screen" title="Full screen (F)" aria-label="Full screen" aria-keyshortcuts="F">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+    </button>
+  </nav>
+</main>
+<script>
+(() => {
+'use strict';
+
+const { sin, cos, sqrt, max, min, abs, exp, floor, PI } = Math;
+const TAU = 2 * PI;
+const clamp = (x, a=0, b=1) => min(b, max(a, x));
+const mix = (a,b,t) => a + (b-a)*t;
+function smooth(a,b,x) {
+  const t = clamp((x-a)/(b-a));
+  return t*t*(3-2*t);
+}
+
+// Build one tree in three dimensions, in units of 1/1000 of its height.
+// A fixed seed keeps the same branch structure at every window size.
+const airLimit=28672;
+const lightSteps=12;
+const responseSteps=64;
+
+function growFir() {
+  let seed = 265;
+  function rnd() {
+    seed = Math.imul(seed, 1664525) + 1013904223 | 0;
+    return (seed >>> 0) / 4294967296;
+  }
+  const between = (a,b) => mix(a,b,rnd());
+  const bell = () => rnd()+rnd()+rnd()-1.5;
+  const points = [];
+  const joints = [];
+  function joint(x,y,z,flex,phase) {
+    joints.push({x,y,z,flex,phase,yaw:-0,prior:-0,extra:-0,wx:0,wy:0,cosYaw:1,sinYaw:0});
+  }
+  // Sample points as they grow. This independent stream keeps the shape of
+  // each bough unchanged if the density of the cloud is adjusted.
+  let sample=323;
+  function dot(x,y,z,light,flex,kind=0) {
+    sample=(Math.imul(sample,1664525)+1013904223)>>>0;
+    if(sample/4294967296>=(kind===4 ? .98 : kind===2 ? .80 : kind===1 ? .71 : .40)) return;
+    points.push({x,y,z,light,flex,kind,j:joints.length-1});
+  }
+  const axis = y => 3.5*sin(y*.013) + 2.4*sin(y*.028)*y*.001;
+
+  // The leader, a lightly fluted stem, and the flare at the base.
+  for (let i=0; i<200; ++i) {
+    const h=i*5, t=h*.001, r=31.8*(1-t)**1.65+1.32+19.2*exp(-h/33.5);
+    joint(axis(h),h,0,t*.22,0);
+    for (let k=0;k<9+19*(1-t);++k) {
+      const a = TAU*rnd(), y=h+rnd()*5;
+      const R = r*(.93+.08*sin(10*a+y*.008)+.16*bell());
+      dot(axis(y)+R*cos(a),y,R*sin(a),between(.14,.50)*(.81-.30*cos(a)),.07,4);
+    }
+  }
+
+  const stemEnd=points.length;
+  // Irregular whorls. Each entry is [height, spread, number of primary limbs].
+  const tiers = [
+    [186,308,8], [248,329,10], [304,289,8], [360,278,9], [420,257,9],
+    [481,239,8], [534,203,8], [582,191,9], [631,167,7], [676,151,7],
+    [719,125,7], [758,111,7], [791,98,7], [825,75,6], [860,66,6],
+    [890,52,5], [915,37,5], [944,25,5], [966,13,4]
+  ];
+  for (let layer=0; layer<tiers.length; layer++) {
+    const [h, radius, count]=tiers[layer];
+    const rotation=(.19+layer*2.39996)+rnd()*.34;
+    for (let b=0; b<count; b++) {
+      const angle=rotation+(b+bell()*.34)*TAU/count;
+      const c=cos(angle), s=sin(angle);
+      const start=h+between(-1,1)*(5+.036*radius);
+      const length=radius*between(.89,1.095);
+      const age=clamp((1000-h)/800);
+      const sag=between(.21,.36)*age + .158;
+      const lift=between(.11,.19)+.65*(1-age)**4;
+      const bend=bell()*.22;
+      const phase=between(-1.2,1.2);
+      const strength=between(.70,1.16)*(.82+.26*s+.018*c);
+      const offset=axis(start);
+      const steps=Math.round(4+length/11.7);
+      function site(u) {
+        const a=length*u, side=a*(bend*u+.013*sin(u*8+angle));
+        return {
+          x:offset+a*c-side*s, z:a*s+side*c,
+          y:start+length*(-sag*(u*.82+.18*u*u)+lift*u**3.7 + .017*sin(u*9+angle)*u)
+        };
+      }
+      // A lateral twig fans out from the spine. Its smaller sprays hold the points.
+      function twig(p,u,side,size,forward,up) {
+        const lateral=side*sqrt(1-forward*forward);
+        const dx=(c*forward-s*lateral)*size, dz=(s*forward+c*lateral)*size;
+        const dy=size*up, hook=between(.13,.37)*size;
+        const width=between(.65,1.3);
+        const shoots=Math.ceil(2+size/7.9);
+        const light=strength*(.24+.87*u**1.14)*between(.62,1.23);
+        for (let n=0;n<shoots;++n) {
+          const v=(n+rnd()*.78)/shoots, tip = n===shoots-1;
+          const qx=p.x+dx*v, qz=p.z+dz*v;
+          const qy=p.y+dy*v+hook*v*v;
+          const sign=(n%2?1:-1)*side;
+          const spread=(tip? .12:between(.35,1.16))*sign;
+          const l=(.38+.65*rnd())*(5+sqrt(size)*2.38)*(1.1-v*.44);
+          const lx=(dx-spread*dz)/size*l;
+          const lz=(dz+spread*dx)/size*l;
+          const ly=l*between(-1.43,.68)+hook*v*.18;
+          const shade=light*(.52+.68*v+max(0,up)*.16);
+          const dots=(3+l*.66)*width;
+          for(let k=0;k<dots;++k) {
+            const w=rnd();
+            const fluff=(1.7+2.7*rnd())*(1.15-w*.39)*(1+4*(rnd()**9));
+            dot(qx+lx*w+fluff*bell(), qy+ly*w+fluff*bell()+1.7*w*w,
+                qz+lz*w+fluff*bell(), shade*(.63+.66*w),.23+.48*u+.28*v);
+          }
+        }
+      }
+      for(let i=0;i<=steps;++i) {
+        const u=i/steps, p=site(u);
+        joint(p.x,p.y,p.z,.18+.82*u,phase);
+        // Speckled branch wood between the young shoots.
+        for(let k=0;k<4;++k) {
+          const w=site((i+rnd()*.87)/(steps+1));
+          dot(w.x+bell()*2,w.y+bell()*2,w.z+bell()*2,.08+.18*u,.12+.23*u,1);
+        }
+        if (i===steps) {
+          twig(p,1,1,between(.75,1.1)*(10+.046*length),.995,between(.16,.63));
+          continue;
+        }
+        if(u<.13 && rnd()>.24) continue;
+        const fan = (9+length*.183)*(1.15-.67*u)*(1-.25*u**4);
+        const pitch = (-.12*age-.19)+.34*u*u+.61*(1-age)**3;
+        for(let side=-1;side<=1;side+=2) {
+          if (rnd() < .085) continue;
+          const t=(i+.7*rnd())/steps;
+          twig(site(t),t,side,fan*between(.59,1.34),between(.23,.77)+.13*u,
+              pitch+between(-.42,.13));
+        }
+        if (rnd() < .55) {
+          twig(p,u,1,fan*between(.39,.83),between(.83,.995),pitch+between(.08,.67));
+        }
+      }
+    }
+  }
+  for (let i=0;i<75;++i) {
+    const h=924+i;
+    joint(axis(h),h,0,.8,0);
+    for(let k=0;k<7;++k) {
+      const a=rnd()*TAU, u=rnd(), r=(9-(i/75)*6)*u;
+      dot(axis(h)+cos(a)*r,h+u*9,sin(a)*r,between(.34,1.1),.67);
+    }
+  }
+
+  // Leave a little more space for the taper of the exposed trunk.
+  const lift=26;
+  for(let i=stemEnd;i<points.length;i++)
+    points[i].y+=lift*(1-points[i].y*.001);
+  for(let i=200;i<joints.length;i++)
+    joints[i].y+=lift*(1-joints[i].y*.001);
+
+  // Narrow, broken ridges of bark follow the stem into the root flare.
+  // Use a second seed to leave the layout of the branches unchanged.
+  const savedSeed=seed;
+  seed=811;
+  const ridges=55;
+  for(let j=0;j<ridges;j++) {
+    const a=TAU*(j+rnd()*.8)/ridges;
+    const side=between(.74,1.11), height=between(93,325);
+    const glint=between(.13,.46)*(.85-.26*cos(a));
+    for(let n=0;n<78;n++) {
+      const y=height*rnd()**1.21;
+      const angle=a+.09*sin(y*.033+a)+.045*bell();
+      const r=(33.1-.036*y+36.5*exp(-y/20))*side;
+      points.push({x:axis(y)+r*cos(angle)+bell(),y,z:r*sin(angle),light:glint*(.64+.53*rnd()),
+                   flex:.055,kind:4,j:floor(y/5)});
+    }
+  }
+  seed=savedSeed;
+
+  // The root flare opens into a deep, loose bed. Heights and focus grow
+  // more varied as the points spread away from the foot of the tree.
+  const bedStart=points.length;
+  joint(0,0,0,0,0);
+  for (let i=0;i<5100;++i) {
+    const t=rnd(), r=11+630*t**1.48, a=rnd()*TAU;
+    const x=r*cos(a), z=r*sin(a)*.72;
+    const y=bell()*(2.7+.024*r)+rnd()**5*(8+.085*r);
+    dot(x,y,z,(1-t*.67)*between(.14,.54),.12+.56*rnd(),2);
+  }
+
+  // Keep the tree's distribution independent of the surrounding haze.
+  const core=points.length, shed=[];
+  for(let i=0;i<core*.14;++i) {
+    const origin=floor(rnd()*core), p=points[origin];
+    if(p.kind===1 || p.kind===4) continue;
+    shed.push({...p,origin,light:.54+p.light*.56,flex:between(.68,1),kind:3});
+  }
+  const barkSeed=seed;
+  seed=11207;
+  for(let i=0;i<4440;i++) {
+    const spread=rnd(), a=TAU*rnd(), r=65+1110*spread**1.23;
+    const x=cos(a)*r, z=sin(a)*r*.73;
+    const h=bell()*(6+.024*r)+rnd()**3*(90+.12*r);
+    const weight=(.8+.2*bell())*(1-.72*spread**2);
+    points.push({x,y:h,z,light:weight*between(.05,.34),flex:.45+.55*rnd(),
+                 kind:2,j:joints.length-1});
+  }
+  seed=barkSeed;
+  const attached=points.length;
+  const source=Uint32Array.from(shed,p=>p.origin);
+  for(const p of shed) points.push(p);
+
+  const N=points.length, capacity=N+airLimit;
+  const array=()=>new Float32Array(capacity);
+  const x=array(),y=array(),z=array(),flex=array(),group=new Uint16Array(N);
+  const phase=array(),mobility=array(),spring=array(),drift=array(),life=array();
+  const style=new Float32Array(2*capacity);
+  const lag=new Uint8Array(N);
+  const sink=array();
+  for(let i=0;i<N;++i) {
+    const p=points[i], loose=p.kind===3, wood=p.kind===1, stem=p.kind===4;
+    x[i]=p.x; y[i]=p.y; z[i]=p.z;
+    group[i]=p.j; flex[i]=p.flex;
+    phase[i]=rnd()*TAU;
+    const free=rnd();
+    mobility[i]=p.flex*(.24+.85*free+.8*free**6);
+    spring[i]=between(4.5,6.1)+2*(1-free)-1.1*p.flex;
+    if(!stem && !wood && i<bedStart) {
+      // Most needles follow closely. A lighter fraction can trail well
+      // behind their twig, especially at the flexible end of a branch.
+      const looseEnd=(.2+.8*flex[i])*(.04+.21*free+.75*free**3);
+      lag[i]=min(responseSteps-1,floor((responseSteps-1)*looseEnd));
+    }
+    if (loose) {
+      life[i]=between(.17,.39);
+      drift[i]=between(29,119)+rnd()**2*252;
+      // Some motes roll off the underside of lower limbs and reach
+      // the ground. Lighter ones stay aloft with the larger air current.
+      sink[i]=(1-smooth(185,410,y[i]))*smooth(.6,.91,free);
+    }
+    const spark=rnd()**4;
+    const size=between(.30,.59)+spark*.61+rnd()**14*.48;
+    // Keep the extra needles resolvable even where the tips overlap.
+    const exposure=stem ? 1.32 : wood ? 1.73 : loose ? .74 : p.kind===2 ? .78 : .735;
+    style[2*i]=p.light*exposure*between(.48,1.24)*(.87+spark*.46);
+    style[2*i+1]=size*(p.kind===0 ? .93 : 1);
+    if(i>=bedStart && i<attached) {
+      const depth=clamp(.5+p.z/1520);
+      const blur=free>.972;
+      const range=sqrt(p.x*p.x+p.z*p.z);
+      const exterior=smooth(12,360,range);
+      const focus=blur ? 1.7+depth*1.64 : .42+.55*depth**2+.51*spark;
+      style[2*i+1]=mix(size,focus,.34+.66*exterior);
+      const exposed=smooth(21,158,range);
+      style[2*i]*=(blur ? .35 : .78+.29*exterior)*(.92+.27*depth);
+      drift[i]=(.045+.955*exposed)*(.28+.72*free);
+      mobility[i]=.025+exposed*(.19+.74*p.flex+.2*free);
+      spring[i]=4.3+1.55*(1-free);
+    }
+  }
+
+  // White motes at different focus distances surround the entire tree.
+  // Their own seed keeps density and placement independent of the tree.
+  seed=1799;
+  for(let i=N;i<capacity;++i) {
+    x[i]=rnd(); y[i]=rnd();
+    const depth=z[i]=rnd();
+    phase[i]=TAU*rnd();
+    drift[i]=between(.5,1.42)*(.0035+.016*depth);
+    life[i]=between(-.009,.004)*(.38+depth);
+    mobility[i]=.26+depth*.82;
+    spring[i]=between(3.7,5.2);
+    const hot=rnd()**3;
+    const blur=depth>.978;
+    style[2*i]=blur ? between(.047,.164) : (.093+.43*hot)*(.55+.69*depth);
+    style[2*i+1]=blur ? between(1.9,3.65) : .39+.63*depth**2+.45*hot;
+  }
+
+  // Cache the depth and sky-light exposure from around the tree. Blending
+  // neighboring views keeps the lighting coherent through a full rotation.
+  const side=192;
+  const view=new Float32Array(side*side), sky=new Float32Array(side*side);
+  const depth=new Float32Array(attached), altitude=new Float32Array(attached);
+  const cameraCell=new Uint16Array(attached), sunCell=new Uint16Array(attached);
+  function visible(map,cell,front,scale) {
+    let sum=0;
+    for(let j=-1;j<=1;j++) {
+      const base=cell+j*side;
+      for(let k=-1;k<=1;k++) sum+=1/(1+max(0,map[base+k]-front)*scale);
+    }
+    return sum/9;
+  }
+  function lighting(angle) {
+    const values=new Float32Array(attached);
+    view.fill(-1000); sky.fill(-1000);
+    const c=cos(angle),s=sin(angle);
+    for(let i=0;i<bedStart;++i) {
+      const X=x[i]*c+z[i]*s, Z=z[i]*c-x[i]*s;
+      const a=floor(96+X*.177)+side*floor(8+y[i]*.174);
+      const b=floor(96+Z*.177)+side*floor(70+(.80*X+.60*y[i])*.171);
+      cameraCell[i]=a; sunCell[i]=b;
+      depth[i]=Z;
+      altitude[i]=-.60*X+.80*y[i];
+      view[a]=max(view[a],Z); sky[b]=max(sky[b],altitude[i]);
+    }
+    for(let i=0;i<bedStart;++i) {
+      const kind=points[i].kind;
+      const near=visible(view,cameraCell[i],depth[i],.018);
+      const above=visible(sky,sunCell[i],altitude[i],.026);
+      let shade=(.14+1.06*near*sqrt(near))*(.68+.51*above);
+      if(kind===4) {
+        const exposed=1-smooth(99,230,y[i]);
+        const ridge=.74+.28*depth[i]/max(10,35.6-.027*y[i]+18.7*exp(-y[i]/20));
+        shade=mix(.71*shade,ridge,exposed);
+      }
+      values[i]=shade;
+    }
+    return values;
+  }
+  const shades=Array.from({length:lightSteps},(_,i)=>lighting(i*TAU/lightSteps));
+  return {N,capacity,bedStart,attached,source,lag,sink,x,y,z,flex,group,phase,mobility,spring,drift,life,joints,style,shades};
+}
+
+const tree = growFir();
+
+// The first drag takes many stationary coefficients from whole numbers
+// to fractions at once. Initialize them as floating point so that switch
+// doesn't cause the browser to recompile the entire particle loop.
+function motionState(initial) {
+  const state={};
+  for(const key of Object.keys(initial)) {
+    const value=initial[key];
+    if(typeof value==='number') state[key]=-0; // Always a double, even at rest.
+    state[key]=value;
+  }
+  return state;
+}
+
+// The wind follows the mouse in tree coordinates. A very short low-pass
+// filter evens out the different event rates of trackpads and mice.
+const pointer=motionState({x:0,y:0,tx:0,ty:0,inside:false,held:false,pressure:0});
+const positions=new Float32Array(tree.capacity*3);
+const exposure=new Float32Array(tree.capacity*2);
+const coverage=new Float32Array(tree.capacity);
+const buoyancy=new Float32Array(tree.capacity-tree.bedStart);
+const dx=new Float32Array(tree.capacity), dy=new Float32Array(tree.capacity);
+const vx=new Float32Array(tree.capacity), vy=new Float32Array(tree.capacity);
+let activeUntil=0;
+
+// The hand moves a free-spinning shaft. The trunk follows on a damped
+// spring, and the outer branches have their own softer torsion spring.
+const turn=motionState({
+  angle:0, target:0, previous:0, velocity:0, spin:0,
+  tilt:0, tiltTarget:0, tiltSpeed:0, flex:0, flexSpeed:0,
+  id:null, lastX:0, lastY:0, origin:0, travel:0, hand:0, quiet:0, samples:[]
+});
+
+// Exact solution of x'' + 2*damping*frequency*x' + frequency²*x = 0.
+// Angular frequencies are measured in radians per second.
+function springStep(x,v,frequency,damping,dt) {
+  const decay=frequency*damping, k=frequency*frequency;
+  const w=sqrt(k-decay*decay), e=exp(-decay*dt);
+  const c=e*cos(w*dt), s=e*sin(w*dt)/w;
+  return [x*c+(v+decay*x)*s, v*c-(k*x+decay*v)*s];
+}
+function turnStep(dt) {
+  if(dt<=0) return;
+  const held=turn.id!==null;
+  if(held) {
+    // Let a moving hand push a turn already in progress. A stationary
+    // grip brakes it, including when the user holds after a drag.
+    turn.quiet+=dt;
+    if(turn.spin && turn.quiet>.18) {
+      if(turn.travel<=5) turn.previous=turn.target=turn.angle;
+      turn.spin=0;
+    }
+  }
+  let coast=0;
+  if(turn.spin!==0) {
+    // Air drag plus a little dry friction. Integrate to the actual stop
+    // time within this frame, so a slow wheel never reverses or creeps.
+    const air=.312, friction=.46, bias=friction/air;
+    const direction=Math.sign(turn.spin), speed=abs(turn.spin);
+    const stop=Math.log1p(speed/bias)/air;
+    const step=min(dt,stop);
+    const next=step===stop ? 0 : (speed+bias)*exp(-air*step)-bias;
+    coast=direction*((speed-next)/air-bias*step);
+    turn.target+=coast;
+    turn.spin=direction*next;
+  }
+  // Solve in the moving shaft's frame of reference. This keeps the
+  // rotation continuous across a flick, a re-grab or a change of direction.
+  const prior=turn.velocity, rate=31, damping=.76;
+  // Spread large, batched mouse deltas across frames. The spring still
+  // follows ordinary drags one-to-one, even on a high refresh display.
+  const drive=coast/dt+clamp((turn.target-turn.previous-coast)/dt,-29,29);
+  const lag=2*damping*drive/rate;
+  const [offset,speed]=springStep(turn.angle-turn.previous+lag,prior-drive,rate,damping,dt);
+  turn.previous+=drive*dt;
+  turn.angle=turn.previous+offset-lag;
+  turn.velocity=speed+drive;
+
+  // Angular acceleration loads the branches in the opposite direction.
+  // Split the impulse around the step so they can flex back after braking.
+  const kick=.245*(prior-turn.velocity);
+  const [twist,twistRate]=springStep(turn.flex,turn.flexSpeed+kick,12.8,.48,dt);
+  turn.flex=twist;
+  turn.flexSpeed=twistRate+kick;
+
+  const [tilt,tiltSpeed]=springStep(turn.tilt-turn.tiltTarget,turn.tiltSpeed,
+                                   held ? 30 : 8.2,held ? .82 : .51,dt);
+  turn.tilt=turn.tiltTarget+tilt;
+  turn.tiltSpeed=tiltSpeed;
+}
+
+// Points close to the wood and points at the tips have different inertia.
+// Integrate their angular springs in the moving frame of the trunk. Group
+// equal response times so a dense cloud doesn't need one solver per point.
+const response=Array.from({length:responseSteps},(_,i)=>{
+  const q=i/(responseSteps-1);
+  return motionState({delay:.014*q+.147*q*q,offset:0,speed:0,stretch:1,rate:0,prior:0,
+          pitch:0,pitchSpeed:0,ct:1,st:0,A:null,B:null,C:null,wa:0,wb:1,wc:0});
+});
+// The spatial part of each flutter wave is fixed. Cache its two
+// components so each frame only needs one sine and cosine per frequency.
+const flutter=new Float32Array(10*tree.bedStart);
+for(let i=0;i<tree.bedStart;i++) {
+  const b=i*10;
+  const q=tree.phase[i]-response[tree.lag[i]].delay*1.88+.004*tree.x[i];
+  const r=.08*tree.x[i]-.05*tree.y[i];
+  const f=tree.flex[i];
+  flutter[b]=1.65*f*sin(q);           flutter[b+1]=1.65*f*cos(q);
+  flutter[b+2]=.77*f*sin(2.31*q);   flutter[b+3]=.77*f*cos(2.31*q);
+  flutter[b+4]=1.44*f*cos(1.41*q);  flutter[b+5]=-1.44*f*sin(1.41*q);
+  flutter[b+6]=.11*sin(1.25*q);     flutter[b+7]=.11*cos(1.25*q);
+  flutter[b+8]=.08*sin(r);          flutter[b+9]=.08*cos(r);
+}
+const air=motionState({vortex:0,angle:0,lift:0});
+function followMotion(rate,pitchRate,dt) {
+  if(dt<=0) return;
+  response[0].prior=response[0].rate;
+  response[0].speed=response[0].rate=rate;
+  response[0].pitchSpeed=pitchRate;
+  for(let i=1;i<responseSteps;i++) {
+    const p=response[i], delay=p.delay;
+    const [offset,velocity]=springStep(p.offset+delay*rate,p.speed-rate,1.58/delay,.79,dt);
+    const [lean,speed]=springStep(p.pitch+delay*pitchRate,p.pitchSpeed-pitchRate,1.58/delay,.79,dt);
+    const next=velocity+rate;
+    p.prior=p.rate;
+    p.rate=rate+(offset-delay*rate-p.offset)/dt;
+    p.offset=offset-delay*rate;
+    p.speed=next;
+    p.pitch=lean-delay*pitchRate;
+    p.pitchSpeed=speed+pitchRate;
+    p.stretch=1+.076*smooth(0,1.65,abs(p.offset));
+  }
+  // Angular momentum dissipates into nearby air, then into the particles
+  // at the base. The surrounding current keeps moving after a catch.
+  air.vortex+=(rate/sqrt(1+(rate/18)**2)-air.vortex)*(1-exp(-dt*3.15));
+  air.angle+=dt*.16*air.vortex;
+  air.lift+=(smooth(.24,8,abs(rate))-air.lift)*(1-exp(-dt*2.3));
+}
+
+// The same long waves drive many thousands of particles. Tabulate one
+// period, preserving the analytic spring phases and branch rotations.
+const cycle=Float32Array.from({length:4096},(_,i)=>sin(TAU*i/4096));
+const waveScale=4096/TAU;
+function sine(phase) {
+  const a=phase*waveScale, j=floor(a);
+  const left=cycle[j&4095];
+  return left+(cycle[(j+1)&4095]-left)*(a-j);
+}
+function cosine(phase) {
+  return sine(phase+PI*.5);
+}
+
+// Every point keeps an angular velocity and a spring in each of the radial
+// and vertical directions. The reference point stays on its original twig.
+// All velocities are in world units/s, except spin, which is in radians/s.
+const flow=(()=>{
+  const field=()=>new Float32Array(tree.bedStart);
+  const radius=field(),azimuth=field(),area=field(),compliance=field();
+  const spring=field(),damping=field(),turbulence=field(),buoyancy=field(),flexion=field();
+  let seed=39353;
+  const random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296);
+  for(let i=0;i<tree.bedStart;i++) {
+    const X=tree.x[i],Y=tree.y[i],Z=tree.z[i],f=tree.flex[i];
+    const r=radius[i]=sqrt(X*X+Z*Z);
+    azimuth[i]=Math.atan2(X,Z);
+    const b=tree.joints[tree.group[i]];
+    const eddy=sin(.013*X+.015*Y-.012*Z+b.phase);
+    const curl=sin(.015*Z+.028*Y-.019*X);
+    const drift=random(),fluff=drift**3.6*(.22+.78*f);
+    // Small variations in the exposed area and the stiffness of each
+    // attachment give a continuum from soft dust to the sheltered wood.
+    const shelter=.68*(1-f)*(1-f);
+    const hold=max(.8,7.34+shelter-1.70*clamp(r/315)-1.03*f+.65*eddy+2.41*(random()-.5)-6.2*fluff);
+    compliance[i]=1/(hold*hold);
+    area[i]=(268+.36*r+54*f)*(.87+.24*random()+.15*curl+.23*fluff);
+    const k=spring[i]=(35+11*random()+6*(1-f))*(1-.81*fluff);
+    damping[i]=(1.32+.49*random())*sqrt(k);
+    turbulence[i]=.21*curl+.19*eddy+.42*(random()-.5);
+    buoyancy[i]=156/(1+(Y/242)**2)-126/(1+((1000-Y)/245)**2)+125*(random()-.5)+27*curl+31*eddy;
+    flexion[i]=r*(.009+.024*f+.17*fluff);
+  }
+  return {radius,azimuth,area,compliance,spring,damping,turbulence,buoyancy,flexion,
+     grip:field().fill(1),distance:field(),outward:field(),height:field(),rise:field(),slip:field(),omega:field(),depth:field(),
+     spin:-0,angle:-0,pressure:-0,wind:-0};
+})();
+
+function stir(dt,rate) {
+  // A change of hand direction must first brake the moving air. Pressure
+  // grows with its speed squared. There is no switching speed or end pose.
+  const target=.306*rate/Math.cbrt(1+(rate/24)**2);
+  const prev=flow.spin;
+  const gain=3.24+1.67*Math.tanh((abs(target)-abs(prev))*.98);
+  flow.spin+=(target-prev)*(1-exp(-dt*gain));
+  flow.angle+=.5*dt*(prev+flow.spin);
+  flow.pressure=flow.spin*flow.spin;
+  flow.wind=flow.pressure/(flow.pressure+29);
+}
+
+// Blend light at the angle each point has actually reached. This keeps a
+// trailing needle lit until it too rounds the far side of the trunk.
+function orientPoints(yaw) {
+  for(const p of response) {
+    p.ct=cos(turn.tilt+p.pitch);
+    p.st=sin(turn.tilt+p.pitch);
+    const turns=(yaw+p.offset)/TAU;
+    const a=(turns-floor(turns))*lightSteps, slot=floor(a+.5), u=a-slot;
+    p.A=tree.shades[(slot+lightSteps-1)%lightSteps];
+    p.B=tree.shades[slot%lightSteps];
+    p.C=tree.shades[(slot+1)%lightSteps];
+    p.wa=.5*(.5-u)**2;
+    p.wc=.5*(.5+u)**2;
+    p.wb=1-p.wa-p.wc;
+  }
+}
+
+// A mote starts at the precise, wind-displaced location of its source.
+// In flight it keeps some of that momentum, then leaves the orbit entirely.
+const flights=Array.from({length:tree.N-tree.attached},()=>
+  ({cycle:-1,x:0,y:0,z:0,vx:0,vy:0,vz:0,carry:0,drag:0}));
+function emit(i,p,cycle) {
+  const j=tree.source[i-tree.attached], ground=j>=tree.bedStart;
+  const trail=response[tree.lag[j]];
+  p.cycle=cycle;
+  if(ground) {
+    const r2=tree.x[j]**2+tree.z[j]**2;
+    const theta=air.angle*(.3+.7*tree.drift[j])/(1+r2/145000);
+    p.z=tree.z[j]*cos(theta)-tree.x[j]*sin(theta);
+  } else p.z=flow.depth[j];
+  const unproject=1-p.z/4000;
+  p.x=positions[3*j]*unproject;
+  p.y=650+(positions[3*j+1]-650)*unproject;
+  const v=ground ? .12*air.vortex : flow.omega[j];
+  const r2=p.x*p.x+p.z*p.z, phase=tree.phase[i];
+  const spin=ground ? 0 : smooth(.52,3.5,abs(v));
+  const gain=mix(1/sqrt(1+v*v*r2/(1350*1350)),1,spin);
+  const tangent=v*gain*mix(.46+.24*sin(phase*13),.93,spin);
+  const out=abs(v)*gain*.18*(1-spin);
+  p.vx=p.z*tangent+p.x*out+.38*vx[j];
+  p.vz=-p.x*tangent+p.z*out;
+  p.vy=.38*vy[j]+(ground ? 105+78*sin(phase) : -.46*p.z*trail.pitchSpeed);
+  if(!ground) {
+    const radial=flow.outward[j]/sqrt(36+r2);
+    p.vx+=p.x*radial; p.vz+=p.z*radial; p.vy+=flow.rise[j];
+  }
+  p.carry=.3+.115*cos(phase*7)+.96*spin;
+  p.drag=.0033*spin*sqrt(p.vx*p.vx+p.vy*p.vy+p.vz*p.vz);
+  dx[i]=dy[i]=vx[i]=vy[i]=0;
+}
+
+// Advance the material independently of the camera. Resizing or
+// redrawing a paused frame must never impart an extra impulse.
+function advanceFlow(t,dt) {
+  const {bedStart,y,lag,joints,group}=tree;
+  const a=flow, pressure=a.pressure;
+  const middle=a.angle-.5*dt*a.spin;
+  const phaseA=1.26*middle-.25*t, phaseB=1.56*middle+.31*t;
+  const handed=a.spin/sqrt(4+pressure);
+  const tilt=.13*a.angle-.22*t;
+  const tiltDrag=4.2*a.wind;
+  for(let i=0;i<bedStart;++i) {
+    const trail=response[lag[i]],b=joints[group[i]];
+    const r0=a.radius[i], phi=a.azimuth[i]+b.yaw+trail.offset;
+    const base=r0*trail.stretch;
+    const prev=a.distance[i], r=base+prev;
+    const h=a.height[i],delta=a.slip[i];
+    const k=a.spring[i],damp=a.damping[i],drift=a.turbulence[i];
+    // Neighboring points feel the same eddies as they pass through the
+    // rotating air. The eddies travel around the axis at different rates.
+    // Evaluate the wind halfway through this step at the particle's
+    // own angle. The twig can be well ahead of it by the end of a turn.
+    const rate=trail.rate+b.extra;
+    const q=phi+delta+dt*(.5*a.omega[i]-rate);
+    const altitude=y[i]+h;
+    const helix=.008*r*handed;
+    const bank=cosine(q-tilt-.4*helix+.004*altitude);
+    const curl=sine(3*q-phaseB-.012*altitude+helix);
+    const roll=sine(2*q-phaseA+.0164*altitude+helix+1.19*bank+.81*curl);
+    const load=pressure*a.compliance[i];
+    const give=load*load/(1+load*load);
+    const drive=pressure*give;
+    const omega2=a.omega[i]*a.omega[i];
+    // Tension from each point's own turn is felt straight away, even
+    // while the air around the tree is still gathering momentum.
+    const tension=a.flexion[i]*omega2/(1+.0028*omega2);
+    const push=drive*a.area[i]+tension;
+    // Resolve spring tension and drag together. More exposed points move
+    // farther, slowing their rotation as their moment of inertia grows.
+    const kr=k+.235*pressure+.000074*prev*prev;
+    const drag=1+dt*(damp+dt*kr);
+    const radial=(a.outward[i]+dt*(push*(1+.27*roll+.24*curl)-kr*prev))/drag;
+    const distance=prev+dt*radial;
+    const radius=base+distance;
+    // A rising column bends into the crosswind. Neighboring points share
+    // updrafts and downdrafts, regardless of which branch they came from.
+    const lift=drive*(a.buoyancy[i]+213*roll-130*curl+r*(.27*bank+.37*cosine(q)))
+                +tension*(.23*roll-.13*curl+.18*drift);
+    const ky=.90*k+.75*drive;
+    let rise=(a.rise[i]+dt*(lift-ky*h))/(1+dt*(.88*damp+tiltDrag+dt*ky));
+    let height=h+dt*rise;
+    // Restitution against the ground is small for a fleck of dust.
+    if(y[i]+height<0 && rise<0) {
+      height=-y[i]-.16*(y[i]+height);
+      rise*=-.16;
+    }
+    // Transfer torque continuously between twig and passing air. Work in
+    // the twig's frame, so even a catch in mid-flight preserves momentum.
+    const arm=distance/(48+.12*r0);
+    const grip=1/(1+arm*arm);
+    const lock=grip*grip;
+    const moment=radius*radius+4900;
+    const change=(r-radius)*(r+radius);
+    const speed=a.omega[i]+lock*(rate-trail.prior-b.prior);
+    const carried=speed*(1+change/(moment+abs(change)*.92));
+    const current=a.spin*(1.038+.15*drift+.071*roll-.107*curl)/(1+.00000242*radius*radius);
+    const dragAir=5.85*(1-grip),coupling=15.5*lock;
+    const torque=dragAir*current+coupling*rate-96*lock*sine(delta);
+    const omega=(carried+dt*torque)/(1+dt*(dragAir+coupling));
+    const advance=delta+dt*(omega-rate);
+    const slip=advance-TAU*floor(advance/TAU+.5);
+    a.distance[i]=distance; a.outward[i]=radial;
+    a.height[i]=height; a.rise[i]=rise;
+    a.omega[i]=omega; a.slip[i]=slip; a.grip[i]=grip;
+  }
+}
+
+function animate(t,dt) {
+  const previousAngle=turn.angle,previousTilt=turn.tilt;
+  turnStep(dt);
+  if(dt>0) {
+    const rate=(turn.angle-previousAngle)/dt;
+    stir(dt,rate);
+    followMotion(rate,(turn.tilt-previousTilt)/dt,dt);
+  }
+  const {bedStart,lag,y,group,joints}=tree;
+  const t1=t*1.88;
+  const c1=cos(t1),s1=sin(t1),c2=cos(2.31*t1),s2=sin(2.31*t1);
+  const c3=cos(1.41*t1),s3=sin(1.41*t1),c4=cos(1.25*t1),s4=sin(1.25*t1);
+  const c5=cos(.7*t),s5=sin(.7*t);
+  const breeze=sin(.79*t+.45)+.34*sin(1.61*t-1.2);
+  const yaw=turn.angle+.069*sin(.33*t)+.026*sin(.62*t);
+  const deflection=.34*Math.tanh(turn.flex/.34);
+  orientPoints(yaw+.52*deflection);
+  const rising=.5+.5*sin(.73*t-1);
+  const crown=15*breeze+3*sin(1.2*t-4);
+  // The breeze travels across the tree. Limbs flex together, from base to
+  // tip, before individual needles flutter on a smaller scale.
+  for (let j=0;j<joints.length;++j) {
+    const b=joints[j], h=b.y*.001;
+    const localYaw=yaw+deflection*b.flex*b.flex;
+    if(dt>0) {
+      b.prior=b.extra;
+      b.extra=(localYaw-b.yaw-(turn.angle-previousAngle))/dt;
+    }
+    b.yaw=localYaw;
+    b.cosYaw=cos(localYaw); b.sinYaw=sin(localYaw);
+    const cross=b.x*b.cosYaw+b.z*b.sinYaw;
+    const wave=sin(2.02*t-.011*cross+.004*b.y+b.phase);
+    const ripple=sin(3.7*t-.023*cross-.016*b.z+.012*b.y+b.phase);
+    const gust=sin(t*1.18+.016*b.y-.008*cross);
+    b.wx=h*h*crown+b.flex*((3.8+rising*3.5)*wave+1.62*ripple+4.2*gust);
+    b.wy=b.flex*((3.85+rising*1.65)*wave+1.6*ripple-.015*cross*breeze);
+  }
+
+  const m=pointer, px=m.x, py=m.y;
+  const follow=1-exp(-dt*32);
+  m.x+=(m.tx-m.x)*follow; m.y+=(m.ty-m.y)*follow;
+  m.pressure+=((m.held?1:0)-m.pressure)*(1-exp(-9*dt));
+  if(m.inside && dt>0) activeUntil=t+4.5;
+  const dynamic=t<activeUntil;
+  if(dt>0) advanceFlow(t,dt);
+  const a=flow,invTime=dt>0 ? 1/dt : 0;
+  for(let i=0;i<bedStart;++i) {
+    const trail=response[lag[i]],b=joints[group[i]],j=3*i;
+    const radius=a.radius[i]*trail.stretch+a.distance[i], height=a.height[i];
+    const phi=a.azimuth[i]+b.yaw+trail.offset, slip=a.slip[i];
+    const grip=a.grip[i],drift=a.turbulence[i];
+    const tick=(phi+slip)*waveScale, n=floor(tick), t0=tick-n;
+    const c=mix(cycle[(n+1024)&4095],cycle[(n+1025)&4095],t0);
+    const s=mix(cycle[n&4095],cycle[(n+1)&4095],t0);
+    const z1=radius*c;
+    const Z=z1*trail.ct+(y[i]+height)*trail.st;
+    const u=i*10;
+    const fx=flutter[u]*c1+flutter[u+1]*s1+flutter[u+2]*c2+flutter[u+3]*s2;
+    const fy=flutter[u+4]*c3+flutter[u+5]*s3;
+    const X=radius*s+b.wx+fx;
+    const Y=(y[i]+height)*trail.ct-z1*trail.st+b.wy+fy;
+    const proj=4000/(4000-Z);
+    const sx=X*proj,sy=650+(Y-650)*proj;
+    const lit=trail.A[i]*trail.wa+trail.B[i]*trail.wb+trail.C[i]*trail.wc;
+    const flicker=.96+flutter[u+6]*c4+flutter[u+7]*s4+flutter[u+8]*c5+flutter[u+9]*s5;
+    const glint=(.69+.14*drift+.00036*Z)*flicker;
+    if(dt>0) {
+      const ux=(sx+dx[i]-positions[j])*invTime,uy=(sy+dy[i]-positions[j+1])*invTime;
+      const shutter=(.00025+.00141*(1-grip))/sqrt(1+(ux*ux+uy*uy)/(1640*1640));
+      exposure[i*2]=ux*shutter;
+      exposure[i*2+1]=uy*shutter;
+    }
+    a.depth[i]=Z;
+    positions[j]=sx; positions[j+1]=sy;
+    positions[j+2]=mix(glint,lit*flicker,grip);
+    coverage[i]=1;
+  }
+  // Gusts at a launch point also act on the motes leaving it.
+  if(dynamic) applyWind(t,dt,px,py,0,bedStart);
+  atmosphere(t);
+  if(dynamic) applyWind(t,dt,px,py,bedStart,view.count);
+}
+
+function atmosphere(t) {
+  const {N,bedStart,attached,x,y,z,phase,life,drift}=tree;
+  const current=.5+.5*sin(.63*t);
+  const spanX=view.width/view.unit,spanY=view.height/view.unit;
+  for(let i=bedStart;i<view.count;i++) {
+    let X,Y,light,opacity=1,airWeight=1;
+    if(i<attached) {
+      const p=phase[i], f=drift[i];
+      airWeight=f*(.85+.15*cosine(p));
+      const r2=x[i]*x[i]+z[i]*z[i];
+      const shelter=1/(1+r2/145000);
+      const theta=air.angle*shelter*(.3+.7*f);
+      const c=cos(theta), s=sin(theta);
+      const blow=flow.wind*flow.wind*1.69*shelter;
+      const dustAngle=phase[i]+flow.angle*.8;
+      const xx=x[i]*c+z[i]*s+blow*137*sine(dustAngle);
+      const zz=z[i]*c-x[i]*s+blow*137*cosine(dustAngle);
+      const wave=.83*t-.008*xx-.004*zz;
+      const dust=sine(.48*t+p);
+      const eddy=(16+29*f)*sine(wave)+23*dust;
+      const high=1+air.lift*shelter*(2.2+1.6*dust);
+      const up=f*(8+7*cosine(wave+.009*zz)+9*cosine(p+t*.7))*high;
+      const proj=4000/(4000-zz);
+      X=(xx+f*eddy)*proj;
+      Y=650+(y[i]+up+blow*(67+65*sine(6*p+t*1.8))-650)*proj;
+      light=(.83+.11*dust+.1*cosine(wave+p))*(1+.38*air.lift*shelter);
+    } else if(i<N) {
+      const p=phase[i], v=t*life[i]+p/TAU, cycle=floor(v), u=v-cycle;
+      const a=flights[i-attached];
+      if(a.cycle!==cycle) emit(i,a,cycle);
+      const age=u/life[i];
+      airWeight=smooth(0,.65,age);
+      const free=a.carry*(1-exp(-age/a.carry));
+      const carry=a.drag>0 ? Math.log1p(a.drag*free)/a.drag : free;
+      const cross=sine(.019*a.y+.006*a.x-t*1.18+u*3.6);
+      const length=drift[i]*u;
+      const land=tree.sink[i]*smooth(.035,.74,u);
+      const xx=a.x+a.vx*carry+length*(.38+.63*current+.53*sine(p*11)+.21*cross);
+      const zz=a.z+a.vz*carry+length*.23*sine(p+u*3.7);
+      const h=a.y+a.vy*carry+length*(.045+.21*cosine(p*31)+.33*cross);
+      const yy=mix(h,4+6*sine(t*.76+p),land);
+      const proj=4000/(4000-zz);
+      X=xx*proj;
+      Y=650+(yy-650)*proj;
+      light=.92+.14*sine(p*1.25+t*2.35);
+      opacity=smooth(.016,.11,u)*(1-smooth(.51,.984,u));
+    } else {
+      // The distant field keeps its original distribution and drift.
+      const p=phase[i], d=z[i];
+      const h=x[i]+t*drift[i], v=y[i]+t*life[i];
+      const ripple=.51*t+p;
+      const q=h-floor(h),r=v-floor(v);
+      X=(q-.5)*(spanX+370)+view.midX+(12+30*d)*sine(ripple)+18*sine(v*13+t*.41);
+      Y=(r-.5)*(spanY+370)+view.midY+(10+24*d)*cosine(ripple*.78)+19*sine(q*12-t*.53);
+      light=.82+.15*sine(.77*t+p)+.09*cosine(1.31*t+2*p);
+      opacity=smooth(0,108,min(min(q,1-q)*(spanX+370),min(r,1-r)*(spanY+370)));
+    }
+    // One traveling current goes through airborne flecks, the root
+    // cloud and nearby background points. It fades into the distance.
+    const envelope=1/(1+(X*X+.33*Y*Y)/188000);
+    const depth=i>=N ? z[i] : .5;
+    const wake=envelope*(.4+depth)*airWeight;
+    const wave=.68*t-.008*X+.011*Y;
+    X+=wake*(16*sine(wave)+9*cosine(wave*.61+phase[i])+13*air.vortex*(depth-.28));
+    Y+=wake*((7+air.lift*15)*cosine(wave*.73)+air.lift*22);
+    buoyancy[i-bedStart]=airWeight;
+    positions[3*i]=X;
+    positions[3*i+1]=Y;
+    positions[3*i+2]=light*opacity;
+    coverage[i]=opacity;
+  }
+}
+
+function applyWind(t,dt,px,py,from,to) {
+  const {bedStart,phase,spring,mobility}=tree;
+  const m=pointer;
+  const mx=m.x-px, my=m.y-py;
+  const distSq=mx*mx+my*my;
+  const inverse=1/max(.000001,distSq);
+  // The gust tightens during the turn, keeping the boughs visible.
+  const turning=smooth(.18,1.86,abs(turn.velocity)+4*abs(turn.tiltSpeed));
+  const radius=153+52*m.pressure*(1-turning);
+  const invRad=1/(radius*radius);
+  const velocity=1/sqrt(dt*dt+distSq/(1950*1950)+1e-9);
+  const vX=mx*velocity, vY=my*velocity;
+  const xMin=min(px,m.x)-radius, xMax=max(px,m.x)+radius;
+  const yMin=min(py,m.y)-radius, yMax=max(py,m.y)+radius;
+  const blowing=m.inside && dt>0;
+  for(let i=from;i<to;i++) {
+    const X=positions[3*i],Y=positions[3*i+1];
+    let ax=0,ay=0,tug=0;
+    // Use the nearest point of the entire swept segment, so a quick
+    // stroke still catches everything between two animation frames.
+    const sx=X+dx[i],sy=Y+dy[i];
+    if(blowing && sx>xMin && sx<xMax && sy>yMin && sy<yMax) {
+      const rx=sx-px, ry=sy-py;
+      const k=clamp((rx*mx+ry*my)*inverse);
+      const ex=rx-mx*k, ey=ry-my*k;
+      const w=1-(ex*ex+ey*ey)*invRad;
+      if(w>0) {
+        const gust=sine(phase[i]+1.6*t);
+        // As points move away from their bough, less wind catches them.
+        // This soft limit prevents particles sticking to a fast pointer.
+        const reach=150+56*gust;
+        const pull=1+(dx[i]*dx[i]+dy[i]*dy[i])/(reach*reach);
+        const wind=w*w*mobility[i]*(1+1.18*m.pressure)*(1-.54*turning)/pull;
+        const curl=.82*sine(.026*X+.028*Y+2.7*t)+.55*sine(.039*Y-.017*X-1.8*t)+.3*gust;
+        tug=wind*(9+4*gust);
+        ax=wind*(670+16*ex-11*ey+595*curl)+tug*(1.48*vX-.40*vY*curl);
+        ay=wind*(230+16*ey+11*ex+630*curl)+tug*(1.48*vY+.40*vX*curl);
+        // A skim across the roots lofts the lightest particles. The
+        // rising air fades gradually through the low background haze.
+        if(i>=bedStart) {
+          const loft=(1-smooth(4,165,abs(Y)))*buoyancy[i-bedStart];
+          ay+=loft*tug*abs(vX)*(.31+.23*gust);
+        }
+      }
+    }
+    // Each particle has its own damped spring, anchored to the moving
+    // bough. Integrating the drag implicitly also keeps long frames stable.
+    if(tug || dx[i] || dy[i] || vx[i] || vy[i]) {
+      const omega=spring[i], drag=1/(1+dt*(1.56*omega+.71*tug));
+      vx[i]=(vx[i]+(ax-omega*omega*dx[i])*dt)*drag;
+      vy[i]=(vy[i]+(ay-omega*omega*dy[i])*dt)*drag;
+      dx[i]+=vx[i]*dt; dy[i]+=vy[i]*dt;
+      if(dt>0 && !tug && abs(dx[i])+abs(dy[i])+.2*(abs(vx[i])+abs(vy[i]))<.002)
+        dx[i]=dy[i]=vx[i]=vy[i]=0;
+      positions[i*3]+=dx[i];
+      positions[i*3+1]+=dy[i];
+      positions[i*3+2]+=coverage[i]*min(.65,(abs(dx[i])+abs(dy[i]))*.006)*(1-.39*turning);
+    }
+  }
+}
+
+// Analytic, soft-edged points. Keep the sharp core and the dimmer shoulder
+// separate so the smallest flecks stay visible on a high density display.
+function gpuRenderer(gl) {
+  function shader(type,src) {
+    const sh=gl.createShader(type);
+    gl.shaderSource(sh,src); gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh));
+    return sh;
+  }
+  const program=gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec2 paint;
+    layout(location=2) in vec2 motion;
+    uniform vec4 camera;
+    uniform vec2 pixels;
+    uniform float haze;
+    out float intensity;
+    out vec2 across;
+    void main() {
+      gl_Position=vec4((position.xy-camera.xy)*camera.zw,0.,1.);
+      float r = paint.y*pixels.x;
+      float sigma = sqrt(r*r+0.085);
+      across=motion.yx*(pixels.x/sigma);
+      float stretch=sqrt(1.+dot(across,across));
+      gl_PointSize = 6.*sigma*stretch;
+      intensity = paint.x*position.z*pixels.y*(r*r/(sigma*sigma))*min(1.,1.19/stretch);
+      if(haze > 0.0) {
+        across=vec2(0.);
+        gl_PointSize = pixels.x*29.0;
+        intensity = min(.74,position.z*paint.x*paint.y*paint.y)*haze;
+      }
+    }`));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    in float intensity;
+    in vec2 across;
+    out vec4 frag;
+    void main() {
+      vec2 p=gl_PointCoord-0.5;
+      float crossDistance=dot(p,across);
+      float d=dot(p,p)+crossDistance*crossDistance;
+      float profile=exp(-18.*d)+.039*exp(-8.08*d);
+      frag=vec4(vec3(intensity*profile),1.);
+    }`));
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const camera=gl.getUniformLocation(program,'camera');
+  const pixels=gl.getUniformLocation(program,'pixels');
+  const haze=gl.getUniformLocation(program,'haze');
+  const hazeIds=[];
+  for(let n=0; n<tree.N; n+=19) if(tree.style[n*2]*tree.style[n*2+1]>.143) hazeIds.push(n);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(hazeIds),gl.STATIC_DRAW);
+  function bind(index,n,array,usage) {
+    const buffer=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.bufferData(gl.ARRAY_BUFFER,array,usage);
+    gl.enableVertexAttribArray(index);
+    gl.vertexAttribPointer(index,n,gl.FLOAT,false,0,0);
+    return buffer;
+  }
+  bind(1,2,tree.style,gl.STATIC_DRAW);
+  const motion=bind(2,2,exposure,gl.DYNAMIC_DRAW);
+  const pose=bind(0,3,positions,gl.DYNAMIC_DRAW);
+  gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE,gl.ONE);
+  gl.clearColor(0,0,0,1);
+  return function draw(view) {
+    const {width,height,unit,radius,power,midX,midY}=view;
+    gl.viewport(0,0,width,height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform4f(camera,midX,midY,2*unit/width,2*unit/height);
+    gl.uniform2f(pixels,radius,power);
+    gl.bindBuffer(gl.ARRAY_BUFFER,motion);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,exposure,0,tree.bedStart*2);
+    gl.bindBuffer(gl.ARRAY_BUFFER,pose);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,positions,0,view.count*3);
+    gl.uniform1f(haze,0);
+    gl.drawArrays(gl.POINTS,0,view.count);
+    gl.uniform1f(haze,.205);
+    gl.drawElements(gl.POINTS,hazeIds.length,gl.UNSIGNED_INT,0);
+  };
+}
+
+// An offline Canvas 2D path for desktops with hardware acceleration disabled.
+// The same point cloud, lighting and spring simulation feed both renderers.
+function softwareRenderer(ctx) {
+  let frame,pixels,gray;
+  // Motion stretches the bounding box. Pad the outer, dark part of the
+  // profile with zeroes so even diagonal streaks need a single lookup.
+  const falloff=new Float32Array(131072);
+  for(let j=0; j<1024; ++j) falloff[j]=exp(-j/142);
+  return function draw(view) {
+    const {width,height,midX,midY,unit,radius,power}=view;
+    if(!frame || width!==frame.width || height!==frame.height) {
+      frame=ctx.createImageData(width,height);
+      pixels=new Uint32Array(frame.data.buffer);
+      // Accumulate light once per pixel, then copy it into all three
+      // color channels. The wider buffer allows highlights to overlap.
+      gray=new Uint16Array(width*height);
+    }
+    gray.fill(0);
+    const style=tree.style;
+    const cx=width*.5-midX*unit-.5, cy=height*.5+midY*unit-.5;
+    for (let i=0;i<view.count;++i) {
+      const j=2*i;
+      const x=cx+positions[3*i]*unit, y=cy-positions[3*i+1]*unit;
+      const r=style[j+1]*radius;
+      const variance=r*r+.1;
+      const light=positions[3*i+2]*style[j]*power*291*r*r/variance;
+      if(light<.7) continue;
+      const u=exposure[j]*radius, v=exposure[j+1]*radius;
+      if(u*u+v*v>.045) {
+        const along=variance+u*u+v*v;
+        const rx=2.65*sqrt(variance+u*u),ry=2.65*sqrt(variance+v*v);
+        const x0=max(0,Math.ceil(x-rx)),x1=min(width-1,floor(x+rx));
+        const y0=max(0,Math.ceil(y-ry)),y1=min(height-1,floor(y+ry));
+        const k=71/(variance*along), a=k*(variance+v*v), b=k*2*u*v, c=k*(variance+u*u);
+        const strength=light*min(1,1.19*sqrt(variance/along));
+        for(let row=y0;row<=y1;++row) {
+          const s=row-y, d=s*s*c, e=b*s;
+          let offset=row*width+x0;
+          for(let col=x0;col<=x1;++col,++offset) {
+            const z=col-x, index=(d+z*(a*z+e))|0;
+            gray[offset]+=(.5+strength*falloff[index])|0;
+          }
+        }
+        continue;
+      }
+      const range=2.65*sqrt(variance);
+      const x0=max(0,Math.ceil(x-range)), x1=min(width-1,floor(x+range));
+      const y0=max(0,Math.ceil(y-range)), y1=min(height-1,floor(y+range));
+      const a=71/variance;
+      for(let row=y0;row<=y1;++row) {
+        const v=(row-y)*(row-y)*a;
+        let offset=row*width+x0;
+        for(let col=x0;col<=x1;++col,++offset) {
+          const weight=light*falloff[(v+(col-x)*(col-x)*a)|0];
+          gray[offset]+=(weight+.5)|0;
+        }
+      }
+    }
+    for(let i=0;i<pixels.length;i++) pixels[i]=0xff000000 | (min(255,gray[i])*0x010101);
+    ctx.putImageData(frame,0,0);
+  };
+}
+
+// An emulated GPU can spend several frames rasterizing the cloud. Use
+// the same simulation with the direct pixel renderer on those drivers.
+function chooseSurface() {
+  const canvas=document.querySelector('canvas');
+  const gl=canvas.getContext('webgl2',{antialias:false,alpha:false,depth:false,
+                                      stencil:false,failIfMajorPerformanceCaveat:true});
+  const info=gl && gl.getExtension('WEBGL_debug_renderer_info');
+  if(info && /SwiftShader|llvmpipe|softpipe|basic render driver/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))) {
+    // A canvas can only have one context type. Switch before the first
+    // frame and before installing any input handlers.
+    const replacement=canvas.cloneNode(false);
+    canvas.replaceWith(replacement);
+    return {canvas:replacement,gl:null};
+  }
+  return {canvas,gl};
+}
+const {canvas,gl}=chooseSurface();
+let draw=gl ? gpuRenderer(gl) : softwareRenderer(canvas.getContext('2d',{alpha:false}));
+const media=matchMedia('(prefers-reduced-motion: reduce)');
+let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
+let hideTimer;
+const playback=document.getElementById('playback');
+const screenButton=document.getElementById('screen');
+const root=document.documentElement;
+const fullElement=()=>document.fullscreenElement || document.webkitFullscreenElement;
+const enter=root.requestFullscreen||root.webkitRequestFullscreen;
+const exit=document.exitFullscreen||document.webkitExitFullscreen;
+screenButton.hidden=!(enter && exit) || document.fullscreenEnabled===false;
+
+function showControls() {
+  clearTimeout(hideTimer);
+  document.body.classList.remove('idle');
+  document.body.classList.add('show');
+  hideTimer=setTimeout(()=>{
+    document.body.classList.remove('show');
+    if(!paused) document.body.classList.add('idle');
+  },1950);
+}
+function describe(button,label,key,path){
+  button.title=label+' ('+key+')';
+  button.setAttribute('aria-label',label);
+  button.querySelector('path').setAttribute('d',path);
+}
+function updateControls() {
+  document.body.classList.toggle('still',paused);
+  describe(playback,paused?'Play':'Pause','Space',paused?'M8 5l11 7-11 7Z':'M8 5v14M16 5v14');
+  const full=fullElement();
+  describe(screenButton,full?'Exit full screen':'Full screen','F',
+    full?'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5':'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5');
+}
+function fullscreen(){
+  if(screenButton.hidden) return;
+  const action=fullElement()?exit.call(document):enter.call(root);
+  if(action) action.catch(updateControls);
+}
+// Measure the last part of the gesture directly from input timestamps.
+// A flick can start and end between two frames on a busy display.
+function recordTurn(time) {
+  const a=turn.samples;
+  turn.quiet=0;
+  if(a.length>1 && time-a[a.length-1].time>=180) a.splice(0,a.length-1);
+  a.push({time,angle:turn.hand});
+  while(a.length>2 && a[1].time<time-290) a.shift();
+}
+function throwSpeed(time) {
+  const a=turn.samples, end=a[a.length-1];
+  if(a.length<2 || turn.travel<=5 || time-end.time>=170) return 0;
+  function recent(ms) {
+    const cutoff=end.time-ms;
+    let i=a.length-2;
+    while(i>0 && a[i].time>cutoff) --i;
+    const p=a[i], q=a[i+1];
+    // A pause before a new flick is outside the velocity sample.
+    const begin=max(p.time,q.time-105);
+    const part=clamp((cutoff-begin)/max(1,q.time-begin));
+    const angle=mix(p.angle,q.angle,part);
+    return 1000*(end.angle-angle)/max(24,min(ms,end.time-begin));
+  }
+  const slow=recent(108), fast=recent(46);
+  let rate=slow*fast<0 ? fast*.88 : .72*slow+.28*fast;
+  // A trackpad may deliver one small residual movement before lift-off.
+  // Save part of a strong sweep, unless the hand has turned back.
+  const sweep=recent(280);
+  if(rate*sweep>=0 && abs(sweep)>2.2 && abs(rate)<.84*abs(sweep))
+    rate=mix(rate,.84*sweep,smooth(2.2,6,abs(sweep)));
+  const flick=smooth(5,18,turn.travel)*smooth(.32,1.75,abs(rate))*(1-smooth(68,170,time-end.time));
+  // Each swipe contributes an impulse. Soften extreme input samples
+  // individually, leaving the momentum already in the tree intact.
+  const push=rate*1.32;
+  return push*flick/sqrt(1+(push/38)**2);
+}
+function releaseTurn(event) {
+  if(turn.id===null) return;
+  const id=turn.id;
+  const push=event ? throwSpeed(event.timeStamp) : 0;
+  if(push) {
+    turn.spin+=push/sqrt(1+(turn.spin/42)**2);
+  } else {
+    if(turn.spin && turn.travel<=5) turn.target=turn.previous=turn.angle;
+    turn.spin=0;
+    if(!event) turn.target=turn.previous;
+  }
+  turn.id=null;
+  turn.samples.length=0;
+  turn.tiltTarget=0;
+  pointer.held=false;
+  if(canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+}
+function leave(){
+  pointer.inside=false;
+  releaseTurn();
+}
+function rotateTo(e,scale) {
+  const delta=(e.clientX-turn.lastX)*scale*.00465;
+  turn.hand+=delta;
+  turn.travel=max(turn.travel,abs(e.clientX-turn.origin));
+  // Dragging against a moving tree dissipates the old spin as the hand
+  // moves. A short counter-stroke checks the speed, a sweep reverses it.
+  if(delta*turn.spin<0 && turn.travel>5) turn.spin*=exp(-1.1*abs(delta));
+  // The grip can slip on a very fast swipe. Keep the full hand velocity
+  // for the throw, but never queue a backlog of whole turns.
+  turn.target=turn.previous+clamp(turn.target-turn.previous+delta,-.82,.82);
+  if(delta!==0) recordTurn(e.timeStamp);
+  turn.tiltTarget=clamp(turn.tiltTarget+(e.clientY-turn.lastY)*scale*.00057,-.095,.155);
+  turn.lastX=e.clientX; turn.lastY=e.clientY;
+}
+function move(e) {
+  if(paused || !view || e.isPrimary===false) return;
+  if(turn.id!==null && e.pointerId===turn.id) {
+    const scale=view.width/(canvas.clientWidth*view.unit);
+    const samples=e.getCoalescedEvents?.();
+    if(samples) for(const sample of samples) rotateTo(sample,scale);
+    rotateTo(e,scale);
+  }
+  pointer.tx=(e.clientX-canvas.clientWidth*.5)*view.width/(canvas.clientWidth*view.unit)+view.midX;
+  pointer.ty=(canvas.clientHeight*.5-e.clientY)*view.height/(canvas.clientHeight*view.unit)+view.midY;
+  if(!pointer.inside) {
+    pointer.x=pointer.tx; pointer.y=pointer.ty;
+  }
+  pointer.inside=true;
+}
+function resize(){
+  const w=max(1,canvas.clientWidth), h=max(1,canvas.clientHeight);
+  const dpr=min(devicePixelRatio||1,gl?2:1.5,sqrt((gl?9200000:2900000)/(w*h)));
+  const width=max(1,Math.round(w*dpr)), height=max(1,Math.round(h*dpr));
+  if(view && view.width===width && view.height===height) return;
+  canvas.width=width; canvas.height=height;
+  const unit=min(height*.839,width*1.12)/1000;
+  const radius=unit**.91;
+  const count=tree.N+min(airLimit,Math.ceil((width/unit+370)*(height/unit+370)*.00444));
+  view={width,height,count,unit,radius,power:1.417*(unit/radius)**2,midX:0,midY:474,dpr};
+  leave();
+  animate(t,0);
+  if(!lost) draw(view);
+}
+function frame(now) {
+  const dt=previous ? clamp((now-previous)*.001,0,.04):0;
+  previous=now;
+  if(dt>0) {
+    t+=dt;
+    animate(t,dt);
+    draw(view);
+  }
+  raf=requestAnimationFrame(frame);
+}
+function sync(){
+  cancelAnimationFrame(raf);
+  previous=0;
+  leave();
+  if(!paused && !document.hidden && !lost) raf=requestAnimationFrame(frame);
+  updateControls();
+}
+function toggle() {
+  paused=!paused;
+  showControls();
+  sync();
+}
+canvas.addEventListener('pointermove',move);
+function grabTurn(e) {
+  move(e);
+  pointer.held=true;
+  turn.id=e.pointerId;
+  turn.lastX=e.clientX; turn.lastY=e.clientY;
+  turn.origin=e.clientX; turn.hand=turn.travel=0;
+  if(!turn.spin) turn.previous=turn.target=turn.angle;
+  turn.tiltTarget=turn.tilt;
+  recordTurn(e.timeStamp);
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0 || !e.isPrimary || paused || turn.id!==null) return;
+  grabTurn(e);
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointerup',e=>{
+  if(e.pointerId!==turn.id) return;
+  move(e);
+  releaseTurn(e);
+});
+canvas.addEventListener('pointerleave',()=>{
+  if(turn.id===null) pointer.inside=false;
+});
+canvas.addEventListener('pointercancel',leave);
+canvas.addEventListener('lostpointercapture',e=>{
+  if(e.pointerId===turn.id) leave();
+});
+window.addEventListener('blur',leave);
+window.addEventListener('pointermove',showControls,{passive:true});
+window.addEventListener('resize',resize);
+document.addEventListener('visibilitychange',sync);
+document.addEventListener('fullscreenchange',updateControls);
+document.addEventListener('webkitfullscreenchange',updateControls);
+playback.addEventListener('click',toggle);
+screenButton.addEventListener('click',fullscreen);
+window.addEventListener('keydown',e=>{
+  if(e.repeat || e.metaKey || e.altKey || e.ctrlKey) return;
+  if(e.code==='Space') {
+    if(e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible')) return;
+    e.preventDefault();
+    toggle();
+  } else if(e.key.toLowerCase()==='f') {
+    fullscreen();
+  }
+});
+media.addEventListener('change',e=>{paused=e.matches;sync();showControls()});
+canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;sync()});
+canvas.addEventListener('webglcontextrestored',()=>{
+  draw=gpuRenderer(gl);
+  lost=false;
+  draw(view);
+  sync();
+});
+resize();
+sync();
+showControls();
+})();
+</script>
+</body>
+</html>
