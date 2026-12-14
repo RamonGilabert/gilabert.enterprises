@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "src"
 OUTPUT = ROOT / "index.html"
-SECTIONS = ("cloud", "wind", "paint", "software", "stage")
+SECTIONS = ("cloud", "wind", "paint", "software", "intro", "lettering", "stage")
 
 
 def render():

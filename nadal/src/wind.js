@@ -15,11 +15,11 @@ function motionState(initial) {
 // filter evens out the different event rates of trackpads and mice.
 const pointer=motionState({x:0,y:0,tx:0,ty:0,inside:false,held:false,pressure:0});
 const positions=new Float32Array(tree.capacity*3);
-const exposure=new Float32Array(tree.capacity*2);
-const coverage=new Float32Array(tree.capacity);
+const coverage=new Float32Array(tree.capacity).fill(1);
 const buoyancy=new Float32Array(tree.capacity-tree.bedStart);
 const dx=new Float32Array(tree.capacity), dy=new Float32Array(tree.capacity);
 const vx=new Float32Array(tree.capacity), vy=new Float32Array(tree.capacity);
+const buffeted=new Uint8Array(tree.capacity);
 let activeUntil=0;
 
 // The hand moves a free-spinning shaft. The trunk follows on a damped
@@ -178,7 +178,17 @@ const flow=(()=>{
     buoyancy[i]=156/(1+(Y/242)**2)-126/(1+((1000-Y)/245)**2)+125*(random()-.5)+27*curl+31*eddy;
     flexion[i]=r*(.009+.024*f+.17*fluff);
   }
-  return {radius,azimuth,area,compliance,spring,damping,turbulence,buoyancy,flexion,
+  // Neighboring needles on a twig share the same parcel of moving air.
+  // Keep every point's own rest pose, flutter, spring response and lighting.
+  const parcel=new Uint32Array(tree.bedStart);
+  const leads=[];
+  for(let i=0;i<tree.bedStart;) {
+    const start=i, end=min(i+6,tree.bedStart);
+    leads.push(start);
+    while(i<end && tree.group[i]===tree.group[start]) parcel[i++]=start;
+  }
+  return {parcel,leads:Uint32Array.from(leads),
+     radius,azimuth,area,compliance,spring,damping,turbulence,buoyancy,flexion,
      grip:field().fill(1),distance:field(),outward:field(),height:field(),rise:field(),slip:field(),omega:field(),depth:field(),
      spin:-0,angle:-0,pressure:-0,wind:-0};
 })();
@@ -228,7 +238,8 @@ function emit(i,p,cycle) {
   const unproject=1-p.z/4000;
   p.x=positions[3*j]*unproject;
   p.y=650+(positions[3*j+1]-650)*unproject;
-  const v=ground ? .12*air.vortex : flow.omega[j];
+  const leader=flow.parcel[j];
+  const v=ground ? .12*air.vortex : flowing ? flow.omega[leader] : 0;
   const r2=p.x*p.x+p.z*p.z, phase=tree.phase[i];
   const spin=ground ? 0 : smooth(.52,3.5,abs(v));
   const gain=mix(1/sqrt(1+v*v*r2/(1350*1350)),1,spin);
@@ -237,26 +248,27 @@ function emit(i,p,cycle) {
   p.vx=p.z*tangent+p.x*out+.38*vx[j];
   p.vz=-p.x*tangent+p.z*out;
   p.vy=.38*vy[j]+(ground ? 105+78*sin(phase) : -.46*p.z*trail.pitchSpeed);
-  if(!ground) {
-    const radial=flow.outward[j]/sqrt(36+r2);
-    p.vx+=p.x*radial; p.vz+=p.z*radial; p.vy+=flow.rise[j];
+  if(!ground && flowing) {
+    const radial=flow.outward[leader]/sqrt(36+r2);
+    p.vx+=p.x*radial; p.vz+=p.z*radial; p.vy+=flow.rise[leader];
   }
   p.carry=.3+.115*cos(phase*7)+.96*spin;
   p.drag=.0033*spin*sqrt(p.vx*p.vx+p.vy*p.vy+p.vz*p.vz);
-  dx[i]=dy[i]=vx[i]=vy[i]=0;
+  buffeted[i]=dx[i]=dy[i]=vx[i]=vy[i]=0;
 }
 
 // Advance the material independently of the camera. Resizing or
 // redrawing a paused frame must never impart an extra impulse.
 function advanceFlow(t,dt) {
-  const {bedStart,y,lag,joints,group}=tree;
+  const {y,lag,joints,group}=tree;
   const a=flow, pressure=a.pressure;
   const middle=a.angle-.5*dt*a.spin;
   const phaseA=1.26*middle-.25*t, phaseB=1.56*middle+.31*t;
   const handed=a.spin/sqrt(4+pressure);
   const tilt=.13*a.angle-.22*t;
   const tiltDrag=4.2*a.wind;
-  for(let i=0;i<bedStart;++i) {
+  for(let n=0;n<a.leads.length;++n) {
+    const i=a.leads[n];
     const trail=response[lag[i]],b=joints[group[i]];
     const r0=a.radius[i], phi=a.azimuth[i]+b.yaw+trail.offset;
     const base=r0*trail.stretch;
@@ -322,6 +334,7 @@ function advanceFlow(t,dt) {
   }
 }
 
+let flowing=false, settleAt=0;
 function animate(t,dt) {
   const previousAngle=turn.angle,previousTilt=turn.tilt;
   turnStep(dt);
@@ -366,38 +379,59 @@ function animate(t,dt) {
   m.pressure+=((m.held?1:0)-m.pressure)*(1-exp(-9*dt));
   if(m.inside && dt>0) activeUntil=t+4.5;
   const dynamic=t<activeUntil;
-  if(dt>0) advanceFlow(t,dt);
-  const a=flow,invTime=dt>0 ? 1/dt : 0;
-  for(let i=0;i<bedStart;++i) {
-    const trail=response[lag[i]],b=joints[group[i]],j=3*i;
-    const radius=a.radius[i]*trail.stretch+a.distance[i], height=a.height[i];
-    const phi=a.azimuth[i]+b.yaw+trail.offset, slip=a.slip[i];
-    const grip=a.grip[i],drift=a.turbulence[i];
-    const tick=(phi+slip)*waveScale, n=floor(tick), t0=tick-n;
-    const c=mix(cycle[(n+1024)&4095],cycle[(n+1025)&4095],t0);
-    const s=mix(cycle[n&4095],cycle[(n+1)&4095],t0);
-    const z1=radius*c;
-    const Z=z1*trail.ct+(y[i]+height)*trail.st;
-    const u=i*10;
-    const fx=flutter[u]*c1+flutter[u+1]*s1+flutter[u+2]*c2+flutter[u+3]*s2;
-    const fy=flutter[u+4]*c3+flutter[u+5]*s3;
-    const X=radius*s+b.wx+fx;
-    const Y=(y[i]+height)*trail.ct-z1*trail.st+b.wy+fy;
-    const proj=4000/(4000-Z);
-    const sx=X*proj,sy=650+(Y-650)*proj;
-    const lit=trail.A[i]*trail.wa+trail.B[i]*trail.wb+trail.C[i]*trail.wc;
-    const flicker=.96+flutter[u+6]*c4+flutter[u+7]*s4+flutter[u+8]*c5+flutter[u+9]*s5;
-    const glint=(.69+.14*drift+.00036*Z)*flicker;
-    if(dt>0) {
-      const ux=(sx+dx[i]-positions[j])*invTime,uy=(sy+dy[i]-positions[j+1])*invTime;
-      const shutter=(.00025+.00141*(1-grip))/sqrt(1+(ux*ux+uy*uy)/(1640*1640));
-      exposure[i*2]=ux*shutter;
-      exposure[i*2+1]=uy*shutter;
+  // The radial solver is needed for turns, not for the ordinary breeze.
+  // Allow the slowest springs to settle before returning to the rest pose.
+  if(abs(turn.velocity)>.015 || flow.pressure>.001) settleAt=t+5;
+  const a=flow;
+  if(t<settleAt) {
+    flowing=true;
+    if(dt>0) advanceFlow(t,dt);
+  } else if(flowing) {
+    flowing=false;
+    for(const f of [a.distance,a.height,a.slip,a.omega,a.outward,a.rise]) f.fill(0);
+    a.grip.fill(1);
+  }
+  if(!flowing && abs(turn.tilt)<.00001 && abs(turn.tiltSpeed)<.00001) {
+    const {x,z}=tree, shade=response[0];
+    const {A,B,C,wa,wb,wc}=shade;
+    for(let i=0;i<bedStart;++i) {
+      const b=joints[group[i]],j=3*i,u=10*i;
+      const Z=z[i]*b.cosYaw-x[i]*b.sinYaw;
+      const fx=flutter[u]*c1+flutter[u+1]*s1+flutter[u+2]*c2+flutter[u+3]*s2;
+      const fy=flutter[u+4]*c3+flutter[u+5]*s3;
+      const proj=4000/(4000-Z);
+      a.depth[i]=Z;
+      positions[j]=(x[i]*b.cosYaw+z[i]*b.sinYaw+b.wx+fx)*proj;
+      positions[j+1]=650+(y[i]+b.wy+fy-650)*proj;
+      positions[j+2]=(A[i]*wa+B[i]*wb+C[i]*wc)*
+        (.96+flutter[u+6]*c4+flutter[u+7]*s4+flutter[u+8]*c5+flutter[u+9]*s5);
     }
-    a.depth[i]=Z;
-    positions[j]=sx; positions[j+1]=sy;
-    positions[j+2]=mix(glint,lit*flicker,grip);
-    coverage[i]=1;
+  } else {
+    for(let i=0;i<bedStart;++i) {
+      const trail=response[lag[i]],b=joints[group[i]],j=3*i;
+      const lead=a.parcel[i];
+      const radius=a.radius[i]*trail.stretch+a.distance[lead], height=a.height[lead];
+      const phi=a.azimuth[i]+b.yaw+trail.offset, slip=a.slip[lead];
+      const grip=a.grip[lead],drift=a.turbulence[i];
+      const tick=(phi+slip)*waveScale, n=floor(tick), t0=tick-n;
+      const c=mix(cycle[(n+1024)&4095],cycle[(n+1025)&4095],t0);
+      const s=mix(cycle[n&4095],cycle[(n+1)&4095],t0);
+      const z1=radius*c;
+      const Z=z1*trail.ct+(y[i]+height)*trail.st;
+      const u=i*10;
+      const fx=flutter[u]*c1+flutter[u+1]*s1+flutter[u+2]*c2+flutter[u+3]*s2;
+      const fy=flutter[u+4]*c3+flutter[u+5]*s3;
+      const X=radius*s+b.wx+fx;
+      const Y=(y[i]+height)*trail.ct-z1*trail.st+b.wy+fy;
+      const proj=4000/(4000-Z);
+      const sx=X*proj,sy=650+(Y-650)*proj;
+      const lit=trail.A[i]*trail.wa+trail.B[i]*trail.wb+trail.C[i]*trail.wc;
+      const flicker=.96+flutter[u+6]*c4+flutter[u+7]*s4+flutter[u+8]*c5+flutter[u+9]*s5;
+      const glint=(.69+.14*drift+.00036*Z)*flicker;
+      a.depth[i]=Z;
+      positions[j]=sx; positions[j+1]=sy;
+      positions[j+2]=mix(glint,lit*flicker,grip);
+    }
   }
   // Gusts at a launch point also act on the motes leaving it.
   if(dynamic) applyWind(t,dt,px,py,0,bedStart);
@@ -495,6 +529,8 @@ function applyWind(t,dt,px,py,from,to) {
   const blowing=m.inside && dt>0;
   for(let i=from;i<to;i++) {
     const X=positions[3*i],Y=positions[3*i+1];
+    // Most points lie outside the stroke and have no spring to settle.
+    if(!buffeted[i] && (!blowing || X<=xMin || X>=xMax || Y<=yMin || Y>=yMax)) continue;
     let ax=0,ay=0,tug=0;
     // Use the nearest point of the entire swept segment, so a quick
     // stroke still catches everything between two animation frames.
@@ -525,13 +561,14 @@ function applyWind(t,dt,px,py,from,to) {
     }
     // Each particle has its own damped spring, anchored to the moving
     // bough. Integrating the drag implicitly also keeps long frames stable.
-    if(tug || dx[i] || dy[i] || vx[i] || vy[i]) {
+    if(tug || buffeted[i]) {
+      buffeted[i]=1;
       const omega=spring[i], drag=1/(1+dt*(1.56*omega+.71*tug));
       vx[i]=(vx[i]+(ax-omega*omega*dx[i])*dt)*drag;
       vy[i]=(vy[i]+(ay-omega*omega*dy[i])*dt)*drag;
       dx[i]+=vx[i]*dt; dy[i]+=vy[i]*dt;
       if(dt>0 && !tug && abs(dx[i])+abs(dy[i])+.2*(abs(vx[i])+abs(vy[i]))<.002)
-        dx[i]=dy[i]=vx[i]=vy[i]=0;
+        buffeted[i]=dx[i]=dy[i]=vx[i]=vy[i]=0;
       positions[i*3]+=dx[i];
       positions[i*3+1]+=dy[i];
       positions[i*3+2]+=coverage[i]*min(.65,(abs(dx[i])+abs(dy[i]))*.006)*(1-.39*turning);

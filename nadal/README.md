@@ -1,6 +1,8 @@
-# Wind in the Fir
+# Soparet de Nadal · Wind in the Fir
 
-Open **index.html** in a desktop browser. It contains the entire interactive tree and works offline. You can move that file anywhere on its own.
+[gilabert.enterprises/nadal/](https://gilabert.enterprises/nadal/)
+
+The opening gathers the tree from scattered points over 5.6 seconds. The three lines of the invitation resolve independently in Graphik Condensed Regular. The page opens in the centered composition, with solid lettering at 90% opacity. There are no visible controls.
 
 ## Play
 
@@ -12,10 +14,12 @@ Open **index.html** in a desktop browser. It contains the entire interactive tre
 | Flick again in the same direction | Add momentum until the branches spread into a swirl |
 | Drag against the spin | Slow or reverse the rotation |
 | Click and release without dragging | Brake the trunk while the particles coast |
+| T | Toggle the larger tree with its roots at the bottom of the viewport |
+| P | Toggle moving particle lettering sampled from the webfont |
 | Space | Pause or resume |
 | F | Toggle full screen where supported |
 
-If your system prefers reduced motion, the page starts paused. Press **Space** to play.
+If your system prefers reduced motion, the page skips the entrance and starts paused. The framing and lettering toggles still work. Press **Space** to play.
 
 ## Edit and rebuild
 
@@ -31,11 +35,15 @@ The build uses only the Python 3 standard library and replaces **index.html**. U
 
 | File | What to change |
 | --- | --- |
-| [src/frame.html](src/frame.html) | Page layout, CSS, playback controls and shared math helpers |
+| [src/frame.html](src/frame.html) | Page layout, licensed Graphik webfont, CSS and shared math helpers |
 | [src/cloud.js](src/cloud.js) | Trunk, branch tiers, particle density, ground and background |
 | [src/wind.js](src/wind.js) | Spring forces, angular momentum, air currents and pointer wind |
-| [src/paint.js](src/paint.js) | WebGL 2 shaders, particle light and motion blur |
+| [src/paint.js](src/paint.js) | WebGL 2 point renderer and particle gathering |
 | [src/software.js](src/software.js) | Canvas 2D rendering when WebGL 2 is unavailable |
+| [src/intro.js](src/intro.js) | Particle origins, Canvas 2D gathering and independent letter animations |
+| [src/lettering.js](src/lettering.js) | Particle typography and local breeze |
 | [src/stage.js](src/stage.js) | Drag and flick handling, sizing, keyboard controls and animation timing |
 
-For the spin, start with `throwSpeed()` in **stage.js**. In **wind.js**, `turnStep()` slows the trunk, `stir()` transfers motion to the air, and `advanceFlow()` updates each particle. The same points stay in motion as the branches stretch out and gather again.
+For the spin, start with `throwSpeed()` in **stage.js**. In **wind.js**, `turnStep()` slows the trunk, `stir()` transfers motion to the air, and `advanceFlow()` updates each particle. Neighboring points on a twig share a wind calculation while keeping individual positions, light and flutter. The heavier air solver sleeps after a turn settles. Drawing follows the browser’s native animation clock.
+
+The Graphik Condensed Regular webfont is licensed for this website only and is embedded with its copyright notice in the page. Use a separate license for other domains.

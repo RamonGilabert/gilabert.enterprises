@@ -1,11 +1,16 @@
 // An emulated GPU can spend several frames rasterizing the cloud. Use
 // the same simulation with the direct pixel renderer on those drivers.
 function chooseSurface() {
-  const canvas=document.querySelector('canvas');
+  const canvas=document.querySelector('#fir');
   const gl=canvas.getContext('webgl2',{antialias:false,alpha:false,depth:false,
                                       stencil:false,failIfMajorPerformanceCaveat:true});
   const info=gl && gl.getExtension('WEBGL_debug_renderer_info');
-  if(info && /SwiftShader|llvmpipe|softpipe|basic render driver/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))) {
+  const emulated=info && /SwiftShader|llvmpipe|softpipe|basic render driver/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL));
+  if(gl && !emulated) {
+    try { return {canvas,gl,render:gpuRenderer(gl)} }
+    catch(error) { console.warn('Using Canvas 2D:',error) }
+  }
+  if(gl) {
     // A canvas can only have one context type. Switch before the first
     // frame and before installing any input handlers.
     const replacement=canvas.cloneNode(false);
@@ -14,44 +19,21 @@ function chooseSurface() {
   }
   return {canvas,gl};
 }
-const {canvas,gl}=chooseSurface();
-let draw=gl ? gpuRenderer(gl) : softwareRenderer(canvas.getContext('2d',{alpha:false}));
+const {canvas,gl,render}=chooseSurface();
+let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
-let hideTimer;
-const playback=document.getElementById('playback');
-const screenButton=document.getElementById('screen');
+let intro=media.matches ? duration : 0;
+let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
+const motionAllowed=()=>!media.matches && !paused;
 const root=document.documentElement;
 const fullElement=()=>document.fullscreenElement || document.webkitFullscreenElement;
 const enter=root.requestFullscreen||root.webkitRequestFullscreen;
 const exit=document.exitFullscreen||document.webkitExitFullscreen;
-screenButton.hidden=!(enter && exit) || document.fullscreenEnabled===false;
-
-function showControls() {
-  clearTimeout(hideTimer);
-  document.body.classList.remove('idle');
-  document.body.classList.add('show');
-  hideTimer=setTimeout(()=>{
-    document.body.classList.remove('show');
-    if(!paused) document.body.classList.add('idle');
-  },1950);
-}
-function describe(button,label,key,path){
-  button.title=label+' ('+key+')';
-  button.setAttribute('aria-label',label);
-  button.querySelector('path').setAttribute('d',path);
-}
-function updateControls() {
-  document.body.classList.toggle('still',paused);
-  describe(playback,paused?'Play':'Pause','Space',paused?'M8 5l11 7-11 7Z':'M8 5v14M16 5v14');
-  const full=fullElement();
-  describe(screenButton,full?'Exit full screen':'Full screen','F',
-    full?'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5':'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5');
-}
 function fullscreen(){
-  if(screenButton.hidden) return;
+  if(!enter || !exit || document.fullscreenEnabled===false) return;
   const action=fullElement()?exit.call(document):enter.call(root);
-  if(action) action.catch(updateControls);
+  if(action) action.catch(()=>{});
 }
 // Measure the last part of the gesture directly from input timestamps.
 // A flick can start and end between two frames on a busy display.
@@ -124,6 +106,7 @@ function rotateTo(e,scale) {
   turn.tiltTarget=clamp(turn.tiltTarget+(e.clientY-turn.lastY)*scale*.00057,-.095,.155);
   turn.lastX=e.clientX; turn.lastY=e.clientY;
 }
+let mouseX=0,mouseY=0;
 function move(e) {
   if(paused || !view || e.isPrimary===false) return;
   if(turn.id!==null && e.pointerId===turn.id) {
@@ -132,6 +115,7 @@ function move(e) {
     if(samples) for(const sample of samples) rotateTo(sample,scale);
     rotateTo(e,scale);
   }
+  mouseX=e.clientX; mouseY=e.clientY;
   pointer.tx=(e.clientX-canvas.clientWidth*.5)*view.width/(canvas.clientWidth*view.unit)+view.midX;
   pointer.ty=(canvas.clientHeight*.5-e.clientY)*view.height/(canvas.clientHeight*view.unit)+view.midY;
   if(!pointer.inside) {
@@ -139,27 +123,64 @@ function move(e) {
   }
   pointer.inside=true;
 }
+// Move the camera, never rescale the canvas. The same coordinate transform
+// is used for the pointer, including while the framing is changing.
+function frameTree() {
+  const {width,height}=view;
+  const scale=smooth(0,1,zoom);
+  const unit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
+  view.midY=mix(478,.504*height/unit,scale);
+  view.unit=unit;
+  view.radius=unit**.91*.86;
+  view.power=1.49*(unit/view.radius)**2;
+  if(pointer.inside) {
+    pointer.tx=(mouseX-canvas.clientWidth*.5)*width/(canvas.clientWidth*unit);
+    pointer.ty=(canvas.clientHeight*.5-mouseY)*height/(canvas.clientHeight*unit)+view.midY;
+  }
+}
 function resize(){
-  const w=max(1,canvas.clientWidth), h=max(1,canvas.clientHeight);
-  const dpr=min(devicePixelRatio||1,gl?2:1.5,sqrt((gl?9200000:2900000)/(w*h)));
+  const w=max(1,canvas.clientWidth),h=max(1,canvas.clientHeight);
+  const dpr=min(devicePixelRatio||1,gl?2.5:1.5,sqrt((gl?9600000:2900000)/(w*h)));
   const width=max(1,Math.round(w*dpr)), height=max(1,Math.round(h*dpr));
-  if(view && view.width===width && view.height===height) return;
+  if(view && view.width===width && view.height===height && view.dpr===dpr) return;
   canvas.width=width; canvas.height=height;
-  const unit=min(height*.839,width*1.12)/1000;
-  const radius=unit**.91;
+  const unit=min(height*.854,width*1.15)/1000;
   const count=tree.N+min(airLimit,Math.ceil((width/unit+370)*(height/unit+370)*.00444));
-  view={width,height,count,unit,radius,power:1.417*(unit/radius)**2,midX:0,midY:474,dpr};
+  view={width,height,count,unit,radius:1,power:1,midX:0,midY:478,dpr,intro};
   leave();
+  frameTree();
+  if(dust) dust.sample();
+  redraw();
+}
+function redraw(){
+  if(lost || !view) return;
+  view.intro=intro;
   animate(t,0);
-  if(!lost) draw(view);
+  draw(view);
+  if(ink>0) dust.draw(t,smooth(0,1,ink));
+}
+function approach(from,on,step) {
+  return on ? min(1,from+step) : max(0,from-step);
 }
 function frame(now) {
-  const dt=previous ? clamp((now-previous)*.001,0,.04):0;
+  const elapsed=previous ? (now-previous)*.001 : 0;
   previous=now;
-  if(dt>0) {
+  if(elapsed>0) {
+    const dt=min(elapsed,.04);
     t+=dt;
+    intro=min(duration,intro+elapsed);
+    view.intro=intro;
+    if(zoom!==Number(planted)) {
+      zoom=approach(zoom,planted,elapsed/.86);
+      frameTree();
+    }
+    if(ink!==Number(dotted)) {
+      ink=approach(ink,dotted,elapsed/.48);
+      dust.blend(smooth(0,1,ink));
+    }
     animate(t,dt);
     draw(view);
+    if(ink>0) dust.draw(t,smooth(0,1,ink));
   }
   raf=requestAnimationFrame(frame);
 }
@@ -167,13 +188,36 @@ function sync(){
   cancelAnimationFrame(raf);
   previous=0;
   leave();
-  if(!paused && !document.hidden && !lost) raf=requestAnimationFrame(frame);
-  updateControls();
+  if(!paused && !document.hidden && !lost) {
+    raf=requestAnimationFrame(frame);
+    letters?.play();
+  } else {
+    letters?.pause();
+  }
 }
-function toggle() {
-  paused=!paused;
-  showControls();
-  sync();
+function togglePlanted() {
+  planted=!planted;
+  if(!motionAllowed()) {
+    zoom=Number(planted);
+    frameTree();
+    redraw();
+  }
+}
+function toggleLetters() {
+  if(!dust) {
+    dust=particleLetters();
+    dust.sample();
+    if(document.fonts.status==='loading') document.fonts.ready.then(()=>{
+      dust.sample();
+      if(ink>0) dust.draw(t,smooth(0,1,ink));
+    });
+  }
+  dotted=!dotted;
+  if(!motionAllowed()) {
+    ink=Number(dotted);
+    dust.blend(ink);
+    if(ink) dust.draw(t,ink);
+  }
 }
 canvas.addEventListener('pointermove',move);
 function grabTurn(e) {
@@ -204,31 +248,37 @@ canvas.addEventListener('lostpointercapture',e=>{
   if(e.pointerId===turn.id) leave();
 });
 window.addEventListener('blur',leave);
-window.addEventListener('pointermove',showControls,{passive:true});
 window.addEventListener('resize',resize);
 document.addEventListener('visibilitychange',sync);
-document.addEventListener('fullscreenchange',updateControls);
-document.addEventListener('webkitfullscreenchange',updateControls);
-playback.addEventListener('click',toggle);
-screenButton.addEventListener('click',fullscreen);
 window.addEventListener('keydown',e=>{
-  if(e.repeat || e.metaKey || e.altKey || e.ctrlKey) return;
-  if(e.code==='Space') {
-    if(e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible')) return;
-    e.preventDefault();
-    toggle();
-  } else if(e.key.toLowerCase()==='f') {
-    fullscreen();
+  if(e.repeat || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return;
+  switch(e.key.toLowerCase()) {
+    case ' ': e.preventDefault(); paused=!paused; sync(); break;
+    case 'f': fullscreen(); break;
+    case 't': togglePlanted(); break;
+    case 'p': toggleLetters(); break;
   }
 });
-media.addEventListener('change',e=>{paused=e.matches;sync();showControls()});
+media.addEventListener('change',e=>{
+  paused=e.matches;
+  if(paused) {
+    intro=duration;
+    letters?.finish();
+    letters=null;
+    zoom=Number(planted); ink=Number(dotted);
+    dust?.blend(ink);
+    frameTree();
+    redraw();
+  }
+  sync();
+});
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;sync()});
 canvas.addEventListener('webglcontextrestored',()=>{
   draw=gpuRenderer(gl);
   lost=false;
-  draw(view);
+  redraw();
   sync();
 });
 resize();
+if(!media.matches) letters=revealLetters();
 sync();
-showControls();

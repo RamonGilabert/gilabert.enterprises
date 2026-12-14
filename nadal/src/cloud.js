@@ -22,7 +22,7 @@ function growFir() {
   let sample=323;
   function dot(x,y,z,light,flex,kind=0) {
     sample=(Math.imul(sample,1664525)+1013904223)>>>0;
-    if(sample/4294967296>=(kind===4 ? .98 : kind===2 ? .80 : kind===1 ? .71 : .40)) return;
+    if(sample/4294967296>=(kind===4 ? .98 : kind===2 ? .80 : kind===1 ? .64 : .32)) return;
     points.push({x,y,z,light,flex,kind,j:joints.length-1});
   }
   const axis = y => 3.5*sin(y*.013) + 2.4*sin(y*.028)*y*.001;
@@ -172,7 +172,7 @@ function growFir() {
 
   // Keep the tree's distribution independent of the surrounding haze.
   const core=points.length, shed=[];
-  for(let i=0;i<core*.14;++i) {
+  for(let i=0;i<core*.112;++i) {
     const origin=floor(rnd()*core), p=points[origin];
     if(p.kind===1 || p.kind===4) continue;
     shed.push({...p,origin,light:.54+p.light*.56,flex:between(.68,1),kind:3});
@@ -223,15 +223,15 @@ function growFir() {
     const spark=rnd()**4;
     const size=between(.30,.59)+spark*.61+rnd()**14*.48;
     // Keep the extra needles resolvable even where the tips overlap.
-    const exposure=stem ? 1.32 : wood ? 1.73 : loose ? .74 : p.kind===2 ? .78 : .735;
+    const exposure=stem ? 1.32 : wood ? 1.96 : loose ? .84 : p.kind===2 ? .85 : .965;
     style[2*i]=p.light*exposure*between(.48,1.24)*(.87+spark*.46);
     style[2*i+1]=size*(p.kind===0 ? .93 : 1);
     if(i>=bedStart && i<attached) {
       const depth=clamp(.5+p.z/1520);
-      const blur=free>.972;
+      const blur=free>.994;
       const range=sqrt(p.x*p.x+p.z*p.z);
       const exterior=smooth(12,360,range);
-      const focus=blur ? 1.7+depth*1.64 : .42+.55*depth**2+.51*spark;
+      const focus=blur ? 1.05+depth*.82 : .40+.37*depth**2+.37*spark;
       style[2*i+1]=mix(size,focus,.34+.66*exterior);
       const exposed=smooth(21,158,range);
       style[2*i]*=(blur ? .35 : .78+.29*exterior)*(.92+.27*depth);
@@ -253,9 +253,9 @@ function growFir() {
     mobility[i]=.26+depth*.82;
     spring[i]=between(3.7,5.2);
     const hot=rnd()**3;
-    const blur=depth>.978;
-    style[2*i]=blur ? between(.047,.164) : (.093+.43*hot)*(.55+.69*depth);
-    style[2*i+1]=blur ? between(1.9,3.65) : .39+.63*depth**2+.45*hot;
+    const blur=depth>.996;
+    style[2*i]=blur ? between(.075,.19) : (.11+.52*hot)*(.55+.69*depth);
+    style[2*i+1]=blur ? between(1.22,1.86) : .41+.39*depth**2+.34*hot;
   }
 
   // Cache the depth and sky-light exposure from around the tree. Blending
