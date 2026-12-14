@@ -15,11 +15,15 @@ The opening starts black. Over 5.6 seconds, individual points appear and gather 
 | Drag against the spin | Slow or reverse the rotation |
 | Click and release without dragging | Brake the trunk while the particles coast |
 | 1 | Original three-line Graphik Condensed layout (default) |
-| 2 | Four corner labels in locally installed CS Abuela Regular, with a serif fallback |
+| 2 | Four corner labels |
+| 3 | Two lines on either side of the fir, paired at the top on narrow screens |
+| 4 | Centered title and date above and below a smaller fir with a full-viewport sky |
 | T | Toggle the larger tree with its roots at the bottom of the viewport |
 | P | Toggle moving particle lettering in the current layout |
 | Space | Pause or resume |
 | F | Toggle full screen where supported |
+
+Layouts 2–4 use the locally installed CS Abuela Regular with a serif fallback. Switching layouts keeps the tree and the sky in motion.
 
 If your system prefers reduced motion, the page skips the entrance and starts paused. The framing and lettering toggles still work. Press **Space** to play.
 

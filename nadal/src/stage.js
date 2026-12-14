@@ -24,6 +24,7 @@ const stack=invitation?.innerHTML;
 const {canvas,gl,render}=chooseSurface();
 let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
+let layout=1, compact=0;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
 let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
@@ -130,7 +131,13 @@ function move(e) {
 function frameTree() {
   const {width,height}=view;
   const scale=smooth(0,1,zoom);
-  const unit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
+  // The vertical composition makes room for type by reducing the fir.
+  // Preserve the full sky's projection and particle scale.
+  const skyUnit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
+  const unit=skyUnit*(1-.225*smooth(0,1,compact));
+  view.skyUnit=skyUnit;
+  view.skyRadius=skyUnit**.91*.86;
+  view.skyPower=1.49*(skyUnit/view.skyRadius)**2;
   view.midY=mix(478,.504*height/unit,scale);
   view.unit=unit;
   view.radius=unit**.91*.86;
@@ -172,7 +179,8 @@ function frame(now) {
     t+=dt;
     intro=min(duration,intro+elapsed);
     view.intro=intro;
-    if(zoom!==Number(planted)) {
+    if(zoom!==Number(planted) || compact!==Number(layout===4)) {
+      compact=approach(compact,layout===4,elapsed/.72);
       zoom=approach(zoom,planted,elapsed/.86);
       frameTree();
     }
@@ -259,8 +267,7 @@ window.addEventListener('keydown',e=>{
     case 'f': fullscreen(); break;
     case 't': togglePlanted(); break;
     case 'p': toggleLetters(); break;
-    case '1': showLayout(false); break;
-    case '2': showLayout(true); break;
+    case '1': case '2': case '3': case '4': showLayout(Number(e.key)); break;
   }
 });
 media.addEventListener('change',e=>{
@@ -269,7 +276,7 @@ media.addEventListener('change',e=>{
     intro=duration;
     letters?.finish();
     letters=null;
-    zoom=Number(planted); ink=Number(dotted);
+    zoom=Number(planted); ink=Number(dotted); compact=Number(layout===4);
     dust?.blend(ink);
     frameTree();
     redraw();

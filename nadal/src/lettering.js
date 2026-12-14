@@ -38,7 +38,7 @@ function particleLine(line) {
   mask.width=w*resolution; mask.height=h*resolution;
   const ink=mask.getContext('2d',{willReadFrequently:true});
   ink.scale(resolution,resolution);
-  const corners=invitation.classList.contains('corners');
+  const abuela=invitation.classList.contains('abuela');
   ink.font='400 '+size+'px '+getComputedStyle(line).fontFamily;
   ink.fontKerning='none';
   const marker=document.createElement('b');
@@ -47,14 +47,14 @@ function particleLine(line) {
   const baseline=marker.getBoundingClientRect().top-y0;
   marker.remove();
   ink.fillText(line.textContent,pad,baseline);
-  if(corners) {
+  if(abuela) {
     ink.lineWidth=size*.009;
     ink.strokeText(line.textContent,pad,baseline);
   }
   const alpha=ink.getImageData(0,0,mask.width,mask.height).data;
   let seed=20261220;
   const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-  const step=corners ? clamp(size*.031,.43,.70) : clamp(size*.039,.51,.82);
+  const step=abuela ? clamp(size*.031,.43,.70) : clamp(size*.039,.51,.82);
   for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
     const px=x+step*rand(),py=y+step*rand();
     const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];

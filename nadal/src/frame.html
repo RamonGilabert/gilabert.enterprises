@@ -55,18 +55,23 @@
   .invitation i { display: inline-block; font-style: normal }
   @font-face {
     font-family: 'Abuela Local';
-    src: local('CS Abuela Regular'), local('CSAbuela-Regular');
+    src: local('CSAbuela-Regular'), local('CS Abuela Regular');
     font-weight: 400;
     font-style: normal;
     font-display: swap;
+  }
+  .invitation.abuela {
+    inset: 0;
+    font-family: 'Abuela Local', 'CS Abuela Regular', 'CS Abuela', 'Bodoni 72', 'Didot', 'Times New Roman', serif;
+    font-synthesis: none;
+    font-size: clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem);
+    line-height: 1.2222;
   }
   .invitation.corners {
     --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
     --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
     --top: max(clamp(18px, 2.44vmin, 42px), env(safe-area-inset-top));
     --base: max(clamp(18px, 2.245vmin, 40px), env(safe-area-inset-bottom));
-    inset: 0;
-    font-family: 'CS Abuela', 'Abuela Local', 'Bodoni 72', 'Didot', 'Times New Roman', serif;
     font-size: clamp(.875rem, 1.5625vmin, 1.5rem);
     line-height: 1;
     white-space: pre;
@@ -76,6 +81,36 @@
   .corners span:nth-child(even) { right: var(--end) }
   .corners span:nth-child(-n+2) { top: calc(var(--top) + .13em) }
   .corners span:nth-child(n+3) { bottom: calc(var(--base) - .13em) }
+  .sides, .centered {
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    grid-template-rows: repeat(2, max-content);
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+  }
+  .sides {
+    justify-content: space-between;
+    padding: 0 max(8.3vw, env(safe-area-inset-right)) 3.26vh max(10.52vw, env(safe-area-inset-left));
+  }
+  .centered {
+    justify-content: center;
+    justify-items: center;
+    grid-template-rows: auto auto 1fr auto auto;
+    padding-top: max(3.32vh, env(safe-area-inset-top));
+    padding-bottom: max(3.51vh, env(safe-area-inset-bottom));
+    text-shadow: 0 1px 2px #000, 0 0 4px #000;
+  }
+  .centered span { grid-column: 1 }
+  .centered span:nth-child(3) { grid-row: 4 }
+  .centered span:nth-child(4) { grid-row: 5 }
+  @media (max-aspect-ratio: 4/5) {
+    .sides {
+      padding-inline: max(5vw, env(safe-area-inset-left)) max(5vw, env(safe-area-inset-right));
+      align-content: start;
+      padding-top: max(4vh, env(safe-area-inset-top));
+    }
+  }
   @media (max-aspect-ratio: 3/4) {
     .invitation { text-shadow: 0 1px 2px #000, 0 0 5px #000 }
   }
@@ -83,10 +118,11 @@
 </head>
 <body>
 <main>
-  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem 1 o 2 per canviar la composició."></canvas>
+  <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem les tecles de l’1 al 4 per canviar la composició."></canvas>
   <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
 </main>
 <template id="corners"><span>Desembre 20</span><span>El Soparet</span><span>De Nadal</span><span>A les 18:00</span></template>
+<template id="paired"><span>El Soparet</span><span>de Nadal</span><span>Desembre 20</span><span>a les 18:00</span></template>
 <script>
 (() => {
 'use strict';

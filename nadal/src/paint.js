@@ -13,7 +13,7 @@ function gpuRenderer(gl) {
     layout(location=1) in vec2 paint;
     layout(location=2) in vec4 origin;
     uniform vec4 camera;
-    uniform vec2 pixels;
+    uniform vec4 pixels;
     uniform vec4 drift;
     uniform float elapsed;
     out float intensity;
@@ -37,9 +37,10 @@ function gpuRenderer(gl) {
         }
         point.z*=smoothstep(start,start+1.08,elapsed);
       }
-      float r=paint.y*pixels.x;
+      vec2 sizeLight=gl_VertexID < ${tree.N} ? pixels.xy : pixels.zw;
+      float r=paint.y*sizeLight.x;
       float variance=r*r+.072;
-      intensity=paint.x*point.z*pixels.y*r*r/variance;
+      intensity=paint.x*point.z*sizeLight.y*r*r/variance;
       gl_Position=vec4((point.xy-camera.xy)*camera.zw,0.,1.);
       gl_PointSize=5.6*sqrt(variance);
     }`);
@@ -82,7 +83,7 @@ function gpuRenderer(gl) {
     gl.viewport(0,0,width,height);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.uniform4f(camera,midX,midY,2*unit/width,2*unit/height);
-    gl.uniform2f(pixels,radius,power);
+    gl.uniform4f(pixels,radius,power,view.skyRadius,view.skyPower);
     gl.uniform1f(elapsed,intro);
     if(intro<duration) {
       if(!seeds) seeds=bind(2,4,makeOrigins(),gl.STATIC_DRAW);

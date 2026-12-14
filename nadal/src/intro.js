@@ -48,20 +48,30 @@ function gather(view,origins,output) {
 }
 
 // Keep both arrangements independent of the fir's animation clock.
-function showLayout(corners) {
-  if(invitation.classList.contains('corners')===corners) return;
+function showLayout(next) {
+  if(layout===next) return;
   letters?.finish();
   letters=null;
-  invitation.classList.toggle('corners',corners);
-  invitation.setAttribute('aria-label',corners
-    ? 'Desembre 20. El Soparet de Nadal. A les 18:00.'
-    : 'Desembre 20, a les 18:00. Soparet de Nadal.');
-  if(corners) invitation.replaceChildren(document.getElementById('corners').content.cloneNode(true));
-  else invitation.innerHTML=stack;
+  layout=next;
+  const variants=['','', 'abuela corners', 'abuela sides', 'abuela centered'];
+  invitation.className=('invitation '+variants[next]).trim();
+  invitation.setAttribute('aria-label',next===1
+    ? 'Desembre 20, a les 18:00. Soparet de Nadal.'
+    : 'El Soparet de Nadal. Desembre 20 a les 18:00.');
+  if(next===1) invitation.innerHTML=stack;
+  else {
+    const template=document.getElementById(next===2 ? 'corners' : 'paired');
+    invitation.replaceChildren(template.content.cloneNode(true));
+  }
   if(motionAllowed() && !dotted) letters=revealLetters(true);
   if(dust) {
     dust.sample();
     if(ink>0) dust.draw(t,smooth(0,1,ink));
+  }
+  if(!motionAllowed()) {
+    compact=Number(next===4);
+    frameTree();
+    redraw();
   }
 }
 

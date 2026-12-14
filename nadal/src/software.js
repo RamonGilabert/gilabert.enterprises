@@ -29,9 +29,9 @@ function softwareRenderer(ctx) {
     for (let i=0;i<view.count;++i) {
       const j=2*i;
       const x=cx+pose[3*i]*unit, y=cy-pose[3*i+1]*unit;
-      const r=style[j+1]*radius;
+      const r=style[j+1]*(i<tree.N ? radius : view.skyRadius);
       const variance=r*r+.072;
-      const light=pose[3*i+2]*style[j]*power*255*r*r/variance;
+      const light=pose[3*i+2]*style[j]*(i<tree.N ? power : view.skyPower)*255*r*r/variance;
       if(light<.7) continue;
       const range=2.65*sqrt(variance);
       const x0=max(0,Math.ceil(x-range)), x1=min(width-1,floor(x+range));

@@ -442,7 +442,9 @@ function animate(t,dt) {
 function atmosphere(t) {
   const {N,bedStart,attached,x,y,z,phase,life,drift}=tree;
   const current=.5+.5*sin(.63*t);
-  const spanX=view.width/view.unit,spanY=view.height/view.unit;
+  const skyUnit=view.skyUnit ?? view.unit;
+  const spanX=view.width/skyUnit,spanY=view.height/skyUnit;
+  const skyRatio=skyUnit/view.unit;
   for(let i=bedStart;i<view.count;i++) {
     let X,Y,light,opacity=1,airWeight=1;
     if(i<attached) {
@@ -504,6 +506,10 @@ function atmosphere(t) {
     const wave=.68*t-.008*X+.011*Y;
     X+=wake*(16*sine(wave)+9*cosine(wave*.61+phase[i])+13*air.vortex*(depth-.28));
     Y+=wake*((7+air.lift*15)*cosine(wave*.73)+air.lift*22);
+    if(i>=N && skyRatio!==1) {
+      X=view.midX+(X-view.midX)*skyRatio;
+      Y=view.midY+(Y-view.midY)*skyRatio;
+    }
     buoyancy[i-bedStart]=airWeight;
     positions[3*i]=X;
     positions[3*i+1]=Y;
