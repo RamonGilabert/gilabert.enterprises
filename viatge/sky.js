@@ -103,19 +103,6 @@
         + crest * pool * 0.19) * breath * foldsIn;
       color += vec3(0.022, 0.275, 0.135) * bloom * bloom
         * (0.75 * crest + 0.53 * curtain) * foldsIn;
-
-      // A quieter fold sometimes separates below the main curtain. Use the
-      // existing noise at two scales so it breaks into soft islands of light.
-      float tide = smoothstep(0.04, 0.98, sin(t * 1.12 - 0.97 + 0.94 * x
-        + 0.57 * sin(t * 0.39 + x * 1.5)));
-      float bank = y + 0.218 + 0.080 * sin(x * 2.75 - t * 0.64)
-        - 0.034 * sin(x * 5.3 + t * 0.49) + 0.058 * (folds - 0.5)
-        + 0.025 * (group - 0.5);
-      float shimmer = smoothstep(0.27, 0.79, 0.48 * satin + 0.34 * (1.0 - group) + 0.18 * rays);
-      float wisps = gaussian(bank / mix(0.039, 0.093 + 0.04 * shimmer,
-        smoothstep(-0.025, 0.046, bank)));
-      color += mix(blue, mix(jade, mint, 0.55), 0.34 + 0.55 * drift) * tide * foldsIn
-        * (wisps * (0.093 + 0.42 * shimmer) + 0.049 * gaussian(bank / 0.17));
       float vignette = 1.0 - 0.29 * smoothstep(0.25, 0.85, length((uv - 0.5) * vec2(1.1, 1.0)));
       color = 1.0 - exp(-color * vignette * 1.08);
       color += (hash(gl_FragCoord.xy + 13.7) - 0.5) * (1.40 / 255.0);
@@ -138,9 +125,9 @@
         float f = a_star.x;
         pos = u_meteor.xy - f * u_meteor.zw;
         float taper = 1.0 - f;
-        float glow = (f == 0.0) ? 0.49 : (0.114 * taper * taper);
+        float glow = (f == 0.0) ? 0.47 : (0.13 * taper * taper);
         v_color = vec3(0.77, 0.91, 1.0) * u_meteorAlpha * glow;
-        v_core = f == 0.0 ? 11.0 : 21.0;
+        v_core = f == 0.0 ? 12.0 : 29.0;
         gl_PointSize = max(3.0, 5.0 * u_scale);
       } else {
         float first = 0.052 + 0.32 * seed;
@@ -175,7 +162,7 @@
       seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
       return seed / 4294967296;
     }
-    const count = Math.max(150, Math.min(1900, Math.round(width * height / 1120)));
+    const count = Math.max(175, Math.min(2200, Math.round(width * height / 960)));
     const data = new Float32Array((count + meteorPoints) * 4);
     for (let i = 0; i < count; ++i) {
       const j = i * 4;
@@ -204,10 +191,7 @@
   const interval = 1 / 60;
   const breeze = {x: 0.5, y: 0.5, dx: 0, dy: 0, pushX: 0, pushY: 0};
   let pointerReady = false, pointerX = 0.5, pointerY = 0.5;
-  const meteors = [
-    {start: initialTime + 6, duration: 1.31, x: 0.75, y: 0.87, dx: -0.37, dy: -0.18, light: 1},
-    {start: initialTime + 6.32, duration: 1.02, x: 0.49, y: 0.901, dx: -0.26, dy: -0.16, light: 0.72}
-  ];
+  const meteor = {start: initialTime + 6, duration: 1.19, x: 0.75, y: 0.87, dx: -0.35, dy: -0.18};
 
   function compile(type, source) {
     const shader = gl.createShader(type);
@@ -273,51 +257,29 @@
     draw();
   }
 
-  // Most crossings are solitary. Companions share the direction but have
-  // their own angle, speed, brightness and moment of entry.
-  function nextCrossing() {
-    const chance = Math.random();
-    const size = chance < 0.56 ? 1 : chance < 0.88 ? 2 : 3;
-    const direction = Math.random() < 0.5 ? -1 : 1;
-    const origin = 0.18 + 0.19 * Math.random();
-    const altitude = 0.73 + 0.14 * Math.random();
-    const drop = 0.14 + 0.09 * Math.random();
-    let start = time + 10 + 13 * Math.random();
-    meteors.length = 0;
-    for (let i = 0; i < size; i++) {
-      if (i) start += 0.22 + 0.26 * Math.random();
-      const x = origin + [0, 0.16, -0.11][i];
-      const speed = i ? 0.63 + 0.32 * Math.random() : 1;
-      meteors.push({
-        start, duration: 0.83 + 0.52 * Math.random(),
-        x: direction > 0 ? x : 1 - x, y: altitude + [0, 0.036, -0.073][i],
-        dx: direction * speed * (0.31 + 0.09 * Math.random()),
-        dy: -speed * (drop + 0.065 * (Math.random() - 0.5)),
-        light: i ? 0.54 + 0.32 * Math.random() : 1
-      });
+  // Each crossing is brief and independent of pointer motion. Vary the angle and cadence.
+  function crossing() {
+    if (reducedMotion.matches || time < meteor.start) return;
+    const u = (time - meteor.start) / meteor.duration;
+    if (u >= 1) {
+      const direction = Math.random() < 0.5 ? -1 : 1;
+      meteor.start = time + 14 + 15 * Math.random();
+      meteor.duration = 0.94 + 0.47 * Math.random();
+      meteor.x = 0.12 + 0.34 * Math.random() + (direction < 0 ? 0.42 : 0);
+      meteor.y = 0.72 + 0.23 * Math.random();
+      meteor.dx = direction * (0.31 + 0.11 * Math.random());
+      meteor.dy = -(0.12 + 0.11 * Math.random());
+      return;
     }
-  }
-  function drawMeteor(meteor, u) {
     const dx = meteor.dx * Math.min(1.15, 1.42 * viewHeight / viewWidth) * visibleX;
     const dy = meteor.dy * Math.min(1, 1.28 * viewWidth / viewHeight) * visibleY;
     const length = Math.max(1, Math.hypot(dx * canvas.width, dy * canvas.height));
-    const tail = Math.min(0.28, 105 / length) * Math.min(1, 0.52 + u * 2);
+    const tail = Math.min(0.22, 90 / length);
     const glow = Math.sin(Math.PI * Math.pow(u, 0.82));
     gl.uniform4f(stars.u_meteor, 0.5 + (meteor.x - 0.5) * visibleX + u * dx,
       0.5 + (meteor.y - 0.5) * visibleY + u * dy, tail * dx, tail * dy);
-    gl.uniform1f(stars.u_meteorAlpha, meteor.light * glow * glow * Math.min(1, length * tail / (78 * scale)));
+    gl.uniform1f(stars.u_meteorAlpha, glow * glow * Math.min(1, length * tail / (78 * scale)));
     gl.drawArrays(gl.POINTS, count, meteorPoints);
-  }
-  function crossings() {
-    if (reducedMotion.matches || time < meteors[0].start) return;
-    let finished = true;
-    for (const meteor of meteors) {
-      const u = (time - meteor.start) / meteor.duration;
-      if (u >= 1) continue;
-      finished = false;
-      if (u > 0) drawMeteor(meteor, u);
-    }
-    if (finished) nextCrossing();
   }
   function draw() {
     gl.disable(gl.BLEND);
@@ -336,7 +298,7 @@
     gl.uniform1f(stars.u_intro, intro);
     gl.uniform1f(stars.u_time, time);
     gl.drawArrays(gl.POINTS, 0, count);
-    crossings();
+    crossing();
   }
 
   function moving() {

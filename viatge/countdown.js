@@ -25,10 +25,11 @@
 
   // Exact free response of m*x'' + c*x' + k*x = 0, starting at rest one
   // travel distance away from the baseline. Sample by time, not frame count.
-  const mass = 1, stiffness = 434, damping = 21.4;
+  const mass = 1, stiffness = 260, damping = 23.8;
   const decay = damping / (2 * mass);
   const frequency = Math.sqrt(stiffness / mass - decay * decay);
   const duration = 560, stagger = 60;
+  const travel = 75; // percent of an em, with a rebound of less than 0.4 px at 16 px
   function displacement(ms) {
     if (ms >= duration) return 0;
     const t = ms / 1000;
@@ -53,16 +54,16 @@
   }
 
   // Leave the glyphs on their final baselines throughout the opening.
-  const introLength = 3650;
+  const introLength = 1050;
   function reveal(slot) {
     const blur = 0.55 + Math.random() * 2.05;
-    const delay = 620 + Math.random() * 1320;
+    const delay = 35 + Math.random() * 260;
     slot.animate([
       {opacity: 0, filter: 'blur(' + blur + 'px)'},
       {opacity: 0.12 + Math.random() * 0.53, filter: 'blur(' + blur * 0.32 + 'px)', offset: 0.42},
       {opacity: 1, filter: 'blur(0px)'}
     ], {
-      delay, duration: introLength - delay - 150 - Math.random() * 500,
+      delay, duration: introLength - delay - 80 - Math.random() * 140,
       easing: 'cubic-bezier(.24,.08,.24,1)', fill: 'backwards'
     });
   }
@@ -116,11 +117,11 @@
       }
       const d = displacement(age);
       // Crossfade once, through the first pass. The rebound stays sharp.
-      const t = Math.min(1, age / 140);
+      const t = Math.min(1, age / 190);
       const mix = t * t * (3 - 2 * t);
-      if (t < 1) paint(cell.back, (d - 1) * 87.5, 1 - mix);
+      if (t < 1) paint(cell.back, (d - 1) * travel, 1 - mix);
       else cell.back.style.opacity = '0';
-      paint(cell.front, d * 87.5, mix);
+      paint(cell.front, d * travel, mix);
     }
     if (moving.length) frame = requestAnimationFrame(draw);
   }

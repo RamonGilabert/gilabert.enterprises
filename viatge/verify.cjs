@@ -37,7 +37,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
           assert(path?.length === 4 && path.every(Number.isFinite), 'Finite meteor coordinates');
           assert(Number.isFinite(alpha) && alpha >= 0, 'Finite meteor intensity');
           draw.meteors.push({path: path.slice(), alpha});
-          assert(draw.meteors.length <= 3, 'At most three simultaneous shooting stars');
+          assert.equal(draw.meteors.length, 1, 'Only one shooting star can cross at a time');
         }
         return;
       }
@@ -97,20 +97,18 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
   return {canvas, doc, draws, stars, frames, step, event, pause, last: () => draws.at(-1)};
 }
 
-function checkFirstPair(app) {
+function checkFirstMeteor(app) {
   const {meteors, frame, resolution} = app.last();
-  assert.equal(meteors.length, 2, 'The first pair overlaps at 6.6 seconds');
-  assert(app.draws.some(draw => draw.meteors.length === 1), 'The first pair enters at staggered times');
-  assert.notDeepEqual(meteors[0].path.slice(0, 2), meteors[1].path.slice(0, 2), 'The two heads are distinct');
-  for (const {path: [x, y, dx, dy], alpha} of meteors) {
-    assert(alpha > 0 && Math.hypot(dx, dy) > 0, 'Both shooting stars are luminous and have length');
-    assert(Math.abs(x - 0.5) < 0.5 * frame[0] / resolution[0] &&
-           Math.abs(y - 0.5) < 0.5 * frame[1] / resolution[1], 'Both heads cross the visible sky');
-  }
+  assert.equal(meteors.length, 1, 'One shooting star at 6.6 seconds');
+  const {path: [x, y, dx, dy], alpha} = meteors[0];
+  assert(alpha > 0 && Math.hypot(dx, dy) > 0, 'The shooting star is luminous and has length');
+  assert(Math.abs(x - 0.5) < 0.5 * frame[0] / resolution[0] &&
+         Math.abs(y - 0.5) < 0.5 * frame[1] / resolution[1], 'The head crosses the visible sky');
 }
 
 for (const hz of [60, 120]) {
   const app = boot({hz});
+  assert.equal(app.last().starCount, 1000, '1200 × 800 sky contains 1000 fixed stars');
   const initial = app.last().time, start = app.draws.length;
   app.step(hz);
   assert(Math.abs(app.last().time - initial - 1) < 0.04, 'Ambient time follows wall time');
@@ -125,24 +123,24 @@ for (const hz of [60, 120]) {
   app.step(Math.round(1.9 * hz));
   assert(app.draws.every(d => !d.meteors.length), 'The initial sky is quiet through 5.9 seconds');
   app.step(Math.round(0.7 * hz));
-  checkFirstPair(app);
-  const pair = app.last().meteors;
+  checkFirstMeteor(app);
+  const crossing = app.last().meteors;
   app.pause();
   app.event('pointermove', 180, 400);
   app.event('pointermove', 560, 300);
   app.step(5);
   assert(app.last().amount > 0, 'The pointer still moves the background during a pause');
-  assert.deepEqual(app.last().meteors, pair, 'Pointer motion does not change paused meteor paths or brightness');
+  assert.deepEqual(app.last().meteors, crossing, 'Pointer motion does not change paused meteor paths or brightness');
   app.step(2 * hz);
   assert.equal(app.frames.size, 0, 'A paused crossing does not keep the animation loop running');
   app.pause();
   app.step(Math.round(1.9 * hz));
-  assert.equal(app.last().meteors.length, 0, 'The first pair disappears by 8.5 seconds of animation');
-  assert(app.stars.every(count => count === app.stars[0]), 'Meteor groups leave the background star count unchanged');
+  assert.equal(app.last().meteors.length, 0, 'The first meteor disappears by 8.5 seconds of animation');
+  assert(app.stars.every(count => count === app.stars[0]), 'Meteors leave the background star count unchanged');
   if (hz === 60) {
     const start = app.draws.length;
     app.step(120 * hz);
-    assert(app.draws.slice(start).some(d => d.meteors.length), 'Further groups appear without input');
+    assert(app.draws.slice(start).some(d => d.meteors.length), 'Further shooting stars appear without input');
     assert(app.draws.slice(-hz).every(d => d.amount === 0), 'Meteors do not push the sky');
   }
 }
@@ -206,6 +204,6 @@ for (const geometry of [
   app.doc.listeners.pageshow();
   assert.equal(app.doc.scrollingElement.scrollTop, extraY, 'History restoration recenters the visible frame');
   app.step(396 - 2);
-  checkFirstPair(app);
+  checkFirstMeteor(app);
 }
-console.log('PASS: staggered shooting stars, fixed starfield, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, subtle movement, settling, pause, visibility, reduced motion.');
+console.log('PASS: single shooting stars, fixed starfield, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, subtle movement, settling, pause, visibility, reduced motion.');

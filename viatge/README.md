@@ -2,13 +2,13 @@
 
 Public page: https://gilabert.enterprises/viatge/
 
-The sky, stars and soft folds of the aurora fade in over 3.35 seconds. A fainter ribbon periodically separates from the main light and dissolves. The first two shooting stars cross about six seconds after opening, 320 ms apart. After each crossing, the sky rests for 10–23 seconds. Most crossings are solitary, with occasional pairs and rarer groups of three.
+The sky, stars and a single ribbon of aurora fade in over 3.35 seconds. One shooting star crosses about six seconds after opening. Each crossing is followed by 14–29 seconds of stillness in the starfield. The sky has roughly one star per 960 square CSS pixels, with 175 to 2,200 stars.
 
-The countdown sits at the bottom center, above the safe area. It targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). The opening fades in the time due when the reveal finishes. Two persistent layers in each fixed-width Futura Medium digit slot blur in and out as a damped spring moves them vertically. Changes start from the right, 60 ms apart. Reduced motion skips the reveal and shows the current value immediately.
+The countdown sits at the bottom center, above the safe area. It targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). The digits fade into focus in under a second, showing the time expected at 1.05 seconds. Ticking begins on the next whole second. Two persistent layers in each fixed-width Futura Medium digit slot blur in and out as a damped spring moves them vertically. Changes start from the right, 60 ms apart. Reduced motion skips the reveal and shows the current value immediately.
 
 ## Rendering
 
-- One full-screen triangle renders both aurora layers. A single point draw renders the starfield. Each active meteor reuses the same 192 points in the static star buffer.
+- One full-screen triangle renders the aurora. A single point draw renders the starfield. Each active meteor reuses the same 192 points in the static star buffer.
 - Mouse and finger movement gently displace the existing light by at most 1.7% of the shorter screen dimension. The displacement settles on its own. There is no stroke history or feedback texture.
 - The visible canvas is capped at 950,000 pixels on desktop and 520,000 on touch devices, with a further adaptive reduction under sustained load.
 - A centered viewport keeps the composition and touch coordinates aligned. The canvas extends into the side insets and the document margins above and below the viewport so Safari can show the sky behind its translucent bars.
