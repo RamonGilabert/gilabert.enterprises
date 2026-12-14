@@ -34,12 +34,38 @@
     canvas:focus:not(:focus-visible) { outline: none; }
     canvas[hidden] { display: none; }
     canvas[hidden] + .still, noscript { position: fixed; inset: 0; background: #060a12 url(./og-viatge-818e0fc16eb2.jpg) center / cover no-repeat; }
+    #countdown {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      display: flex;
+      width: max-content;
+      height: 1em;
+      color: #e5e5e5;
+      font-size: 0.9375rem;
+      pointer-events: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #countdown span { position: relative; width: .7em; }
+    #countdown .colon { width: .38em; }
+    #countdown svg {
+      position: absolute;
+      top: 0;
+      left: calc(50% - .5em);
+      width: 1em;
+      height: 1em;
+      fill: currentColor;
+      transform-origin: center;
+    }
   </style>
 </head>
 <body>
   <canvas id="sky" tabindex="0" aria-label="Aurora sota un cel estrellat. Mou el ratolí, arrossega un dit o prem les fletxes per desplaçar suaument la llum. La barra espaiadora pausa el moviment."></canvas>
   <div class="still" aria-hidden="true"></div>
   <noscript></noscript>
+  <div id="countdown" role="timer" aria-live="off"></div>
+  <script defer src="./countdown.js?v=ad898d383b73"></script>
   <script src="./sky.js?v=818e0fc16eb2"></script>
 </body>
 </html>
