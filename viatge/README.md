@@ -4,7 +4,7 @@ Public page: https://gilabert.enterprises/viatge/
 
 The sky, stars and soft folds of the aurora fade in over 3.35 seconds. A fainter ribbon periodically separates from the main light and dissolves. The first two shooting stars cross about six seconds after opening, 320 ms apart. After each crossing, the sky rests for 10–23 seconds. Most crossings are solitary, with occasional pairs and rarer groups of three.
 
-The centered countdown targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). Each Futura Medium numeral has a fixed position. The opening fades in individual slots independently of the clock. Afterward, only digits that change roll, with a 60 ms offset from right to left. Reduced motion shows each value immediately.
+The countdown sits at the bottom center, above the safe area. It targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). The opening fades in the time due when the reveal finishes. Two persistent layers in each fixed-width Futura Medium digit slot blur in and out as a damped spring moves them vertically. Changes start from the right, 60 ms apart. Reduced motion skips the reveal and shows the current value immediately.
 
 ## Rendering
 

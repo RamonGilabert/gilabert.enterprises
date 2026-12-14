@@ -75,19 +75,21 @@
     }
     #countdown {
       position: absolute;
-      inset: 0;
-      margin: auto;
+      left: 0;
+      right: 0;
+      bottom: max(clamp(1.5rem, 5vh, 3.5rem), calc(env(safe-area-inset-bottom, 0px) + 1.25rem));
+      margin: 0 auto;
       display: flex;
       width: max-content;
       height: 1em;
       color: #e5e5e5;
-      font-size: 0.9375rem;
+      font-size: 1rem;
       pointer-events: none;
       -webkit-user-select: none;
       user-select: none;
     }
-    #countdown span { position: relative; width: .7em; }
-    #countdown .colon { width: .38em; }
+    #countdown span { position: relative; width: .75em; }
+    #countdown .colon { width: .44em; }
     #countdown svg {
       position: absolute;
       top: 0;
@@ -95,7 +97,8 @@
       width: 1em;
       height: 1em;
       fill: currentColor;
-      transform-origin: center;
+      transform: translate3d(0, 0, 0);
+      will-change: transform;
     }
   </style>
 </head>
@@ -106,7 +109,7 @@
     <noscript></noscript>
     <div id="countdown" role="timer" aria-live="off"></div>
   </main>
-  <script defer src="./countdown.js?v=ad898d383b73"></script>
+  <script defer src="./countdown.js?v=de86aa8078b2"></script>
   <script src="./sky.js?v=56157ee1b30c"></script>
 </body>
 </html>

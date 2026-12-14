@@ -23,57 +23,119 @@
     ':': [154.3, 'M86.43 -54.69Q86.43 -82.03 106.45 -102.05Q126.46 -122.07 154.3 -122.07Q182.13 -122.07 202.15 -102.05Q222.17 -82.03 222.17 -54.2Q222.17 -25.88 202.15 -5.86Q182.62 13.67 154.3 13.67Q125.49 13.67 105.96 -5.86Q86.43 -25.39 86.43 -54.69ZM86.43 -421.88Q86.43 -448.73 106.45 -468.75Q126.46 -488.77 154.3 -488.77Q182.13 -488.77 202.15 -468.75Q222.17 -448.73 222.17 -420.9Q222.17 -392.58 202.15 -372.56Q182.62 -353.03 154.3 -353.03Q125.98 -353.03 105.96 -373.05Q86.43 -392.58 86.43 -421.88Z'],
   };
 
-  function figure(char) {
+  // Exact free response of m*x'' + c*x' + k*x = 0, starting at rest one
+  // travel distance away from the baseline. Sample by time, not frame count.
+  const mass = 1, stiffness = 434, damping = 21.4;
+  const decay = damping / (2 * mass);
+  const frequency = Math.sqrt(stiffness / mass - decay * decay);
+  const duration = 560, stagger = 60;
+  function displacement(ms) {
+    if (ms >= duration) return 0;
+    const t = ms / 1000;
+    return Math.exp(-decay * t) * (Math.cos(frequency * t) +
+      decay / frequency * Math.sin(frequency * t));
+  }
+
+  function setGlyph(svg, char) {
     const [center, outline] = glyphs[char];
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    const path = document.createElementNS(svg.namespaceURI, 'path');
-    svg.setAttribute('viewBox', (center - 500) + ' -870 1000 1000');
-    svg.setAttribute('aria-hidden', 'true');
+    const path = svg.firstElementChild;
+    path.setAttribute('transform', 'translate(' + -center + ' 0)');
     path.setAttribute('d', outline);
-    svg.append(path);
+  }
+
+  function layer() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '-500 -870 1000 1000');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(document.createElementNS(ns, 'path'));
     return svg;
   }
 
-  // The opening runs on persistent slots, so a tick never restarts the reveal.
+  // Leave the glyphs on their final baselines throughout the opening.
+  const introLength = 3650;
   function reveal(slot) {
     const blur = 0.55 + Math.random() * 2.05;
-    const x = (Math.random() - 0.5) * 5;
-    const y = (Math.random() - 0.5) * 12;
-    const offset = k => 'translate(' + x * k + 'px,' + y * k + 'px)';
+    const delay = 620 + Math.random() * 1320;
     slot.animate([
-      {opacity: 0, filter: 'blur(' + blur + 'px)', transform: offset(1)},
-      {opacity: 0.12 + Math.random() * 0.53, filter: 'blur(' + blur * 0.32 + 'px)', transform: offset(0.26), offset: 0.42},
-      {opacity: 1, filter: 'blur(0px)', transform: offset(0)}
+      {opacity: 0, filter: 'blur(' + blur + 'px)'},
+      {opacity: 0.12 + Math.random() * 0.53, filter: 'blur(' + blur * 0.32 + 'px)', offset: 0.42},
+      {opacity: 1, filter: 'blur(0px)'}
     ], {
-      delay: 620 + Math.random() * 1320,
-      duration: 1550 + Math.random() * 1760,
+      delay, duration: introLength - delay - 150 - Math.random() * 500,
       easing: 'cubic-bezier(.24,.08,.24,1)', fill: 'backwards'
     });
   }
 
-  function roll(slot, next, delay) {
-    const old = slot.lastElementChild;
-    slot.append(next);
-    const timing = {duration: 540, delay, easing: 'cubic-bezier(.333,0,.667,1)', fill: 'backwards'};
-    const leaving = old.animate([
-      {transform: 'translateY(0)', opacity: 1},
-      {transform: 'translateY(-43%)', opacity: 0.29},
-      {transform: 'translateY(-86%)', opacity: 0}
-    ], {...timing, fill: 'both'});
-    leaving.onfinish = () => old.remove();
-    next.animate([
-      {transform: 'translateY(87.5%) scale(.82)', opacity: 0, filter: 'blur(.45px)'},
-      {transform: 'translateY(43.75%) scale(.91)', opacity: 0.58, filter: 'blur(.15px)'},
-      {transform: 'translateY(0) scale(1)', opacity: 1, filter: 'blur(0px)'}
-    ], timing);
+  // Both layers share one fixed origin. Keep the SVGs mounted and draw the
+  // next outline only on the hidden one. Colons never need a second layer.
+  function makeSlot(char, animate) {
+    const slot = document.createElement('span');
+    const front = layer();
+    const back = char === ':' ? null : layer();
+    setGlyph(front, char);
+    slot.append(front);
+    front.style.opacity = '1';
+    if (back) {
+      back.style.opacity = '0';
+      slot.append(back);
+    } else slot.className = 'colon';
+    timer.append(slot);
+    if (animate) reveal(slot);
+    return {slot, front, back, char};
   }
 
-  let last = null, wake;
+  function paint(svg, y, visibility) {
+    svg.style.transform = 'translate3d(0, ' + y + '%, 0)';
+    svg.style.filter = visibility === 1 ? 'none' : 'blur(' + 3.2 * (1 - visibility) ** 1.4 + 'px)';
+    svg.style.opacity = String(visibility);
+  }
+
+  let slots = [], moving = [], frame = 0, wake, last = null;
+  function settle(cell) {
+    paint(cell.front, 0, 1);
+    cell.back.style.opacity = '0';
+    cell.back.style.filter = 'none';
+  }
+
+  function stopRolling() {
+    cancelAnimationFrame(frame);
+    for (const cell of moving) settle(cell);
+    moving.length = 0;
+  }
+
+  function draw(now) {
+    for (let i = moving.length - 1; i >= 0; i--) {
+      const cell = moving[i];
+      const age = now - cell.start;
+      if (age < 0) continue;
+      if (age >= duration) {
+        settle(cell);
+        moving.splice(i, 1);
+        continue;
+      }
+      const d = displacement(age);
+      // Crossfade once, through the first pass. The rebound stays sharp.
+      const t = Math.min(1, age / 140);
+      const mix = t * t * (3 - 2 * t);
+      if (t < 1) paint(cell.back, (d - 1) * 87.5, 1 - mix);
+      else cell.back.style.opacity = '0';
+      paint(cell.front, d * 87.5, mix);
+    }
+    if (moving.length) frame = requestAnimationFrame(draw);
+  }
+
   function refresh(snap = false) {
     clearTimeout(wake);
+    stopRolling();
     if (document.hidden) return;
     const now = Date.now();
-    const total = Math.max(0, Math.ceil((departure - now) / 1000));
+    const motion = canAnimate && !reduced.matches;
+    // Show the value due when every digit is sharp. Schedule the first roll
+    // directly on the following whole second, even across a day rollover.
+    const opening = last === null && motion && departure - now > introLength + 1000;
+    const sample = opening ? now + introLength : now;
+    const total = Math.max(0, Math.ceil((departure - sample) / 1000));
     const boundary = departure - total * 1000;
     const elapsed = now - boundary;
     const parts = [Math.floor(total / 86400), Math.floor(total / 3600) % 24,
@@ -82,31 +144,28 @@
     timer.setAttribute('aria-label', parts.map((n, i) =>
       n + ' ' + units[i][n === 1 ? 0 : 1]).join(', '));
 
-    const motion = canAnimate && !reduced.matches;
-    if (snap || timer.children.length !== text.length) {
+    if (slots.length !== text.length) {
       timer.replaceChildren();
-      for (const char of text) {
-        const slot = document.createElement('span');
-        if (char === ':') slot.className = 'colon';
-        slot.append(figure(char));
-        timer.append(slot);
-        if (last === null && motion) reveal(slot);
-      }
-    } else if (total !== last) {
-      // Only the changing digits roll. The rightmost leads a carry by 60 ms.
-      const animate = motion && last === total + 1 && elapsed < 540;
-      let rank = 0;
+      slots = Array.from(text, char => makeSlot(char, opening));
+    } else {
+      const animate = motion && !snap && last === total + 1 && elapsed < duration;
+      const start = performance.now() - elapsed;
       for (let i = text.length - 1; i >= 0; i--) {
-        if (text[i] === timer.dataset.time[i]) continue;
-        const slot = timer.children[i];
-        const next = figure(text[i]);
-        if (animate) roll(slot, next, rank++ * 60 - elapsed);
-        else slot.replaceChildren(next);
+        const cell = slots[i];
+        if (snap) cell.slot.getAnimations?.().forEach(a => a.cancel());
+        if (cell.char === text[i]) continue;
+        cell.char = text[i];
+        setGlyph(cell.back, cell.char);
+        [cell.front, cell.back] = [cell.back, cell.front];
+        if (animate) {
+          cell.start = start + moving.length * stagger;
+          moving.push(cell);
+        } else settle(cell);
       }
+      if (moving.length) frame = requestAnimationFrame(draw);
     }
     timer.dataset.time = text;
     last = total;
-    // Recalculate from the absolute next boundary, including after sleep.
     if (total > 0) wake = setTimeout(refresh, Math.max(1, boundary + 1000 - Date.now()));
   }
 
