@@ -27,12 +27,12 @@ const media=matchMedia('(prefers-reduced-motion: reduce)');
 let layout=4, compact=1;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
-let guiding=!media.matches;
-function guideTurn() {
+let guiding=!media.matches, guideTime=0;
+function guideTurn(elapsed=0) {
   if(!guiding) return;
-  // Advance by the opening clock, independently of the display refresh rate.
-  turn.angle=turn.previous=turn.target=openingAngle(intro);
-  if(intro>=duration) guiding=false;
+  guideTime=min(turnEnd,guideTime+elapsed);
+  turn.angle=turn.previous=turn.target=openingAngle(guideTime);
+  if(guideTime>=turnEnd) guiding=false;
 }
 let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
 const motionAllowed=()=>!media.matches && !paused;
@@ -187,7 +187,7 @@ function frame(now) {
     t+=dt;
     intro=min(duration,intro+elapsed);
     view.intro=intro;
-    guideTurn();
+    guideTurn(elapsed);
     if(zoom!==Number(planted) || compact!==Number(layout===4)) {
       compact=approach(compact,layout===4,elapsed/.72);
       zoom=approach(zoom,planted,elapsed/.86);
@@ -285,6 +285,7 @@ media.addEventListener('change',e=>{
   paused=e.matches;
   if(paused) {
     intro=duration;
+    guiding=false;
     letters?.finish();
     letters=null;
     zoom=Number(planted); ink=Number(dotted); compact=Number(layout===4);

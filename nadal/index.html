@@ -345,6 +345,9 @@ function growFir() {
   const x=array(),y=array(),z=array(),flex=array(),group=new Uint16Array(N);
   const phase=array(),mobility=array(),spring=array(),drift=array(),life=array();
   const style=new Float32Array(2*capacity);
+  // Fix focus per particle so flutter and rotation do not make it flicker.
+  // Store the squared spread in CSS pixels for both rendering paths.
+  const softness=array();
   const lag=new Uint8Array(N);
   const sink=array();
   for(let i=0;i<N;++i) {
@@ -368,6 +371,15 @@ function growFir() {
       // the ground. Lighter ones stay aloft with the larger air current.
       sink[i]=(1-smooth(185,410,y[i]))*smooth(.6,.91,free);
     }
+    if(!wood && !stem) {
+      const airborne=i>=bedStart;
+      const from=airborne ? .76 : .88;
+      if(free>from) {
+        const u=(free-from)/(1-from);
+        const spread=airborne ? .46+.75*u : .38+.46*u;
+        softness[i]=spread*spread;
+      }
+    }
     const spark=rnd()**4;
     const size=between(.30,.59)+spark*.61+rnd()**14*.48;
     // Keep the extra needles resolvable even where the tips overlap.
@@ -377,6 +389,7 @@ function growFir() {
     if(i>=bedStart && i<attached) {
       const depth=clamp(.5+p.z/1520);
       const blur=free>.994;
+      if(blur) softness[i]=1.85*1.85;
       const range=sqrt(p.x*p.x+p.z*p.z);
       const exterior=smooth(12,360,range);
       const focus=blur ? 1.05+depth*.82 : .40+.37*depth**2+.37*spark;
@@ -402,6 +415,10 @@ function growFir() {
     spring[i]=between(3.7,5.2);
     const hot=rnd()**3;
     const blur=depth>.996;
+    if(depth>.80) {
+      const spread=blur ? 2.15 : .55+.76*smooth(.80,1,depth);
+      softness[i]=spread*spread;
+    }
     style[2*i]=blur ? between(.075,.19) : (.11+.52*hot)*(.55+.69*depth);
     style[2*i+1]=blur ? between(1.22,1.86) : .41+.39*depth**2+.34*hot;
   }
@@ -448,7 +465,7 @@ function growFir() {
     return values;
   }
   const shades=Array.from({length:lightSteps},(_,i)=>lighting(i*TAU/lightSteps));
-  return {N,capacity,bedStart,attached,source,lag,sink,x,y,z,flex,group,phase,mobility,spring,drift,life,joints,style,shades};
+  return {N,capacity,bedStart,attached,source,lag,sink,x,y,z,flex,group,phase,mobility,spring,drift,life,joints,style,softness,shades};
 }
 
 const tree = growFir();
@@ -1051,11 +1068,12 @@ function gpuRenderer(gl) {
     layout(location=0) in vec3 position;
     layout(location=1) in vec2 paint;
     layout(location=2) in vec4 origin;
+    layout(location=3) in float softness;
     uniform vec4 camera;
     uniform vec4 pixels;
     uniform float elapsed;
-    uniform vec2 viewport;
-    out vec3 disc;
+    uniform vec3 viewport;
+    out vec4 disc;
     out float intensity;
     void main() {
       vec3 point=position;
@@ -1064,7 +1082,7 @@ function gpuRenderer(gl) {
         if(elapsed<=start) {
           gl_Position=vec4(2.,2.,0.,1.);
           gl_PointSize=1.;
-          disc=vec3(0.);
+          disc=vec4(0.);
           intensity=0.;
           return;
         }
@@ -1075,22 +1093,26 @@ function gpuRenderer(gl) {
       vec2 sizeLight=gl_VertexID < ${tree.N} ? pixels.xy : pixels.zw;
       float r=paint.y*sizeLight.x;
       float area=2.*r*r;
-      float radius=sqrt(area+.20);
-      intensity=paint.x*point.z*sizeLight.y*area/(area+.277);
+      // Widen selected discs and their falloff together. Preserve integrated
+      // brightness so the white branches retain their contrast.
+      float blur=softness*viewport.z;
+      float radius=sqrt(area+.20+.75*blur);
+      float edge=sqrt(.3844+1.25*blur);
+      intensity=paint.x*point.z*sizeLight.y*area/(area+.277+blur);
       vec2 ndc=(point.xy-camera.xy)*camera.zw;
       gl_Position=vec4(ndc,0.,1.);
-      disc=vec3((ndc*.5+.5)*viewport,radius);
-      gl_PointSize=ceil(2.*(radius+.62));
+      disc=vec4((ndc*.5+.5)*viewport.xy,radius,edge);
+      gl_PointSize=ceil(2.*(radius+edge));
     }`);
   const fs=shader(gl.FRAGMENT_SHADER,`#version 300 es
     precision highp float;
     in float intensity;
-    in vec3 disc;
+    in vec4 disc;
     out vec4 frag;
     void main() {
       float distanceToEdge=length(gl_FragCoord.xy-disc.xy)-disc.z;
-      if(distanceToEdge>=.62) discard;
-      float coverage=1.-smoothstep(-.62,.62,distanceToEdge);
+      if(distanceToEdge>=disc.w) discard;
+      float coverage=1.-smoothstep(-disc.w,disc.w,distanceToEdge);
       frag=vec4(vec3(intensity*coverage),1.);
     }`);
   gl.attachShader(program,vs); gl.attachShader(program,fs);
@@ -1113,6 +1135,7 @@ function gpuRenderer(gl) {
     return buffer;
   }
   bind(1,2,tree.style,gl.STATIC_DRAW);
+  bind(3,1,tree.softness,gl.STATIC_DRAW);
   let seeds=null;
   const pose=bind(0,3,positions.byteLength,gl.STREAM_DRAW);
   gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND);
@@ -1122,7 +1145,7 @@ function gpuRenderer(gl) {
     const {width,height,unit,radius,power,midX,midY,intro}=view;
     gl.viewport(0,0,width,height);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.uniform2f(viewport,width,height);
+    gl.uniform3f(viewport,width,height,view.dpr*view.dpr);
     gl.uniform4f(camera,midX,midY,2*unit/width,2*unit/height);
     gl.uniform4f(pixels,radius,power,view.skyRadius,view.skyPower);
     gl.uniform1f(elapsed,intro);
@@ -1143,8 +1166,7 @@ function gpuRenderer(gl) {
 // The same point cloud, lighting and spring simulation feed both renderers.
 function softwareRenderer(ctx) {
   let frame,pixels,gray,origins,arriving;
-  // Use the same disc and one-pixel edge as the shader. Normalize the
-  // energy so the smallest points keep their relative brightness.
+  // Match the radial edge and brightness normalization of the shader.
   return function draw(view) {
     const {width,height,midX,midY,unit,radius,power}=view;
     if(!frame || width!==frame.width || height!==frame.height) {
@@ -1163,26 +1185,28 @@ function softwareRenderer(ctx) {
     } else {
       origins=arriving=null;
     }
-    const style=tree.style;
+    const {style,softness}=tree, scale2=view.dpr*view.dpr;
     const cx=width*.5-midX*unit-.5, cy=height*.5+midY*unit-.5;
     for (let i=0;i<view.count;++i) {
       const j=2*i;
       const x=cx+pose[3*i]*unit, y=cy-pose[3*i+1]*unit;
       const r=style[j+1]*(i<tree.N ? radius : view.skyRadius);
-      const area=2*r*r, disc=sqrt(area+.20);
-      const light=pose[3*i+2]*style[j]*(i<tree.N ? power : view.skyPower)*255*area/(area+.277);
+      const blur=softness[i]*scale2;
+      const area=2*r*r, disc=sqrt(area+.20+.75*blur);
+      const edge=blur ? sqrt(.3844+1.25*blur) : .62;
+      const light=pose[3*i+2]*style[j]*(i<tree.N ? power : view.skyPower)*255*area/(area+.277+blur);
       if(light<.7) continue;
-      const range=disc+.62;
+      const range=disc+edge;
       const x0=max(0,Math.ceil(x-range)), x1=min(width-1,floor(x+range));
       const y0=max(0,Math.ceil(y-range)), y1=min(height-1,floor(y+range));
-      const outer=range*range,inner=(disc-.62)*(disc-.62);
+      const outer=range*range,inner=disc>edge ? (disc-edge)*(disc-edge) : -1;
       for(let row=y0;row<=y1;++row) {
         const v=(row-y)*(row-y);
         let offset=row*width+x0;
         for(let col=x0;col<=x1;++col,++offset) {
           const d2=v+(col-x)*(col-x);
           if(d2>=outer) continue;
-          const u=d2<=inner && disc>=.62 ? 1 : (range-sqrt(d2))/1.24;
+          const u=d2<=inner ? 1 : (range-sqrt(d2))/(2*edge);
           const weight=light*u*u*(3-2*u);
           gray[offset]+=(weight+.5)|0;
         }
@@ -1280,8 +1304,10 @@ function setLabels() {
 // A single slow turn reveals the depth of the fir. Keep the automatic
 // pose on the same axis as a drag, without setting the wind solver spinning.
 const duration = 7.2;
+// Start after the first points light up and coast through the fully lit pose.
+const turnEnd = 9.0;
 function openingAngle(seconds) {
-  return PI/15*(1-smooth(.35,duration,seconds));
+  return PI/4*(1-smooth(1.8,turnEnd,seconds));
 }
 
 // Each seed stores a short local offset, inverse settling time and birth.
@@ -1529,12 +1555,12 @@ const media=matchMedia('(prefers-reduced-motion: reduce)');
 let layout=4, compact=1;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
-let guiding=!media.matches;
-function guideTurn() {
+let guiding=!media.matches, guideTime=0;
+function guideTurn(elapsed=0) {
   if(!guiding) return;
-  // Advance by the opening clock, independently of the display refresh rate.
-  turn.angle=turn.previous=turn.target=openingAngle(intro);
-  if(intro>=duration) guiding=false;
+  guideTime=min(turnEnd,guideTime+elapsed);
+  turn.angle=turn.previous=turn.target=openingAngle(guideTime);
+  if(guideTime>=turnEnd) guiding=false;
 }
 let letters=null, dust=null, planted=false, dotted=false, zoom=0, ink=0;
 const motionAllowed=()=>!media.matches && !paused;
@@ -1689,7 +1715,7 @@ function frame(now) {
     t+=dt;
     intro=min(duration,intro+elapsed);
     view.intro=intro;
-    guideTurn();
+    guideTurn(elapsed);
     if(zoom!==Number(planted) || compact!==Number(layout===4)) {
       compact=approach(compact,layout===4,elapsed/.72);
       zoom=approach(zoom,planted,elapsed/.86);
@@ -1787,6 +1813,7 @@ media.addEventListener('change',e=>{
   paused=e.matches;
   if(paused) {
     intro=duration;
+    guiding=false;
     letters?.finish();
     letters=null;
     zoom=Number(planted); ink=Number(dotted); compact=Number(layout===4);

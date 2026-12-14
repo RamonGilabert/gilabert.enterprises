@@ -1,8 +1,10 @@
 // A single slow turn reveals the depth of the fir. Keep the automatic
 // pose on the same axis as a drag, without setting the wind solver spinning.
 const duration = 7.2;
+// Start after the first points light up and coast through the fully lit pose.
+const turnEnd = 9.0;
 function openingAngle(seconds) {
-  return PI/15*(1-smooth(.35,duration,seconds));
+  return PI/4*(1-smooth(1.8,turnEnd,seconds));
 }
 
 // Each seed stores a short local offset, inverse settling time and birth.

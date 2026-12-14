@@ -197,6 +197,9 @@ function growFir() {
   const x=array(),y=array(),z=array(),flex=array(),group=new Uint16Array(N);
   const phase=array(),mobility=array(),spring=array(),drift=array(),life=array();
   const style=new Float32Array(2*capacity);
+  // Fix focus per particle so flutter and rotation do not make it flicker.
+  // Store the squared spread in CSS pixels for both rendering paths.
+  const softness=array();
   const lag=new Uint8Array(N);
   const sink=array();
   for(let i=0;i<N;++i) {
@@ -220,6 +223,15 @@ function growFir() {
       // the ground. Lighter ones stay aloft with the larger air current.
       sink[i]=(1-smooth(185,410,y[i]))*smooth(.6,.91,free);
     }
+    if(!wood && !stem) {
+      const airborne=i>=bedStart;
+      const from=airborne ? .76 : .88;
+      if(free>from) {
+        const u=(free-from)/(1-from);
+        const spread=airborne ? .46+.75*u : .38+.46*u;
+        softness[i]=spread*spread;
+      }
+    }
     const spark=rnd()**4;
     const size=between(.30,.59)+spark*.61+rnd()**14*.48;
     // Keep the extra needles resolvable even where the tips overlap.
@@ -229,6 +241,7 @@ function growFir() {
     if(i>=bedStart && i<attached) {
       const depth=clamp(.5+p.z/1520);
       const blur=free>.994;
+      if(blur) softness[i]=1.85*1.85;
       const range=sqrt(p.x*p.x+p.z*p.z);
       const exterior=smooth(12,360,range);
       const focus=blur ? 1.05+depth*.82 : .40+.37*depth**2+.37*spark;
@@ -254,6 +267,10 @@ function growFir() {
     spring[i]=between(3.7,5.2);
     const hot=rnd()**3;
     const blur=depth>.996;
+    if(depth>.80) {
+      const spread=blur ? 2.15 : .55+.76*smooth(.80,1,depth);
+      softness[i]=spread*spread;
+    }
     style[2*i]=blur ? between(.075,.19) : (.11+.52*hot)*(.55+.69*depth);
     style[2*i+1]=blur ? between(1.22,1.86) : .41+.39*depth**2+.34*hot;
   }
@@ -300,7 +317,7 @@ function growFir() {
     return values;
   }
   const shades=Array.from({length:lightSteps},(_,i)=>lighting(i*TAU/lightSteps));
-  return {N,capacity,bedStart,attached,source,lag,sink,x,y,z,flex,group,phase,mobility,spring,drift,life,joints,style,shades};
+  return {N,capacity,bedStart,attached,source,lag,sink,x,y,z,flex,group,phase,mobility,spring,drift,life,joints,style,softness,shades};
 }
 
 const tree = growFir();
