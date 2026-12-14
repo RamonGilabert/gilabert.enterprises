@@ -44,21 +44,24 @@
     bottom: max(calc(var(--inset) - .19em), env(safe-area-inset-bottom));
     color: white;
     margin: 0;
-    font: 400 clamp(1rem, 1.56vmin, 1.6rem)/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
+    font: 400 clamp(.8125rem, 1.25vmin, 1.3rem)/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
     pointer-events: none;
     white-space: pre;
+  }
+  @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+    .invitation.entering { visibility: hidden }
   }
   .invitation span { display: block }
   .invitation i { display: inline-block; font-style: normal }
   @media (max-aspect-ratio: 3/4) {
-    .invitation { text-shadow: 0 1px 4px #000, 0 0 12px #000 }
+    .invitation { text-shadow: 0 1px 2px #000, 0 0 5px #000 }
   }
 </style>
 </head>
 <body>
 <main>
   <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules."></canvas>
-  <h1 class="invitation" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
+  <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
 </main>
 <script>
 (() => {

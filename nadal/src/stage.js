@@ -281,4 +281,5 @@ canvas.addEventListener('webglcontextrestored',()=>{
 });
 resize();
 if(!media.matches) letters=revealLetters();
+document.querySelector('.invitation')?.classList.remove('entering');
 sync();

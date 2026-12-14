@@ -36,7 +36,7 @@ function particleLetters() {
     dots=[];
     let seed=20261220;
     const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-    const step=clamp(size*.039,.62,.82);
+    const step=clamp(size*.039,.51,.82);
     for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
       const px=x+step*rand(),py=y+step*rand();
       const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];

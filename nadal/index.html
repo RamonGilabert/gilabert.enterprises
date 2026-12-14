@@ -44,21 +44,24 @@
     bottom: max(calc(var(--inset) - .19em), env(safe-area-inset-bottom));
     color: white;
     margin: 0;
-    font: 400 clamp(1rem, 1.56vmin, 1.6rem)/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
+    font: 400 clamp(.8125rem, 1.25vmin, 1.3rem)/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
     pointer-events: none;
     white-space: pre;
+  }
+  @media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+    .invitation.entering { visibility: hidden }
   }
   .invitation span { display: block }
   .invitation i { display: inline-block; font-style: normal }
   @media (max-aspect-ratio: 3/4) {
-    .invitation { text-shadow: 0 1px 4px #000, 0 0 12px #000 }
+    .invitation { text-shadow: 0 1px 2px #000, 0 0 5px #000 }
   }
 </style>
 </head>
 <body>
 <main>
   <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules."></canvas>
-  <h1 class="invitation" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
+  <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
 </main>
 <script>
 (() => {
@@ -979,13 +982,23 @@ function gpuRenderer(gl) {
     out float intensity;
     void main() {
       vec3 point=position;
-      if(elapsed < ${duration.toFixed(1)} && gl_VertexID < ${tree.N}) {
-        float arc=origin.z, delay=origin.w;
-        float u=smoothstep(delay*1.66,3.24+delay*1.91+arc*.44,elapsed);
-        vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
-        point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
-        float glow=.046+.82*smoothstep(.84,1.,abs(arc));
-        point.z=mix(glow,point.z,smoothstep(.08,.96,u));
+      if(elapsed < ${duration.toFixed(1)}) {
+        float start=origin.w;
+        if(elapsed<=start) {
+          gl_Position=vec4(2.,2.,0.,1.);
+          gl_PointSize=1.;
+          intensity=0.;
+          return;
+        }
+        if(gl_VertexID < ${tree.N}) {
+          float arc=origin.z;
+          float u=smoothstep(start,2.09+start*1.14+arc*.35,elapsed);
+          vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
+          point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
+          float glow=.038+.64*smoothstep(.84,1.,abs(arc));
+          point.z=mix(glow,point.z,smoothstep(.08,.96,u));
+        }
+        point.z*=smoothstep(start,start+1.08,elapsed);
       }
       float r=paint.y*pixels.x;
       float variance=r*r+.072;
@@ -1035,11 +1048,7 @@ function gpuRenderer(gl) {
     gl.uniform2f(pixels,radius,power);
     gl.uniform1f(elapsed,intro);
     if(intro<duration) {
-      if(!seeds) {
-        // Each active attribute needs space for the background points too.
-        seeds=bind(2,4,tree.capacity*16,gl.STATIC_DRAW);
-        gl.bufferSubData(gl.ARRAY_BUFFER,0,makeOrigins());
-      }
+      if(!seeds) seeds=bind(2,4,makeOrigins(),gl.STATIC_DRAW);
       gl.uniform4f(drift,width/unit+340,height/unit+340,sin(intro*.83)*62,sin(intro*.66)*38);
     } else if(seeds) {
       gl.disableVertexAttribArray(2);
@@ -1105,12 +1114,11 @@ function softwareRenderer(ctx) {
   };
 }
 
-// The sky is already there when the first flakes begin to gather.
-// Start each tree point at a fixed place in the sky, so resizing the
-// canvas or changing the framing never produces a second realization.
+// The fourth component is a birth time in seconds. Both the fir and
+// the distant sky start dark, with a stable sequence across resizes.
 const duration = 5.6;
 function makeOrigins() {
-  const seeds=new Float32Array(tree.N*4);
+  const seeds=new Float32Array(tree.capacity*4);
   let seed=1138;
   const random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
   for(let i=0;i<tree.N;++i) {
@@ -1119,8 +1127,10 @@ function makeOrigins() {
     seeds[j+1]=random()-.5;
     seeds[j+2]=random()*2-1;
     // A slight upward progression, broken up by eddies of early and late points.
-    seeds[j+3]=random()*.74+.18*clamp(tree.y[i]*.001)+.08*tree.flex[i];
+    const order=random()*.74+.18*clamp(tree.y[i]*.001)+.08*tree.flex[i];
+    seeds[j+3]=.09+2.62*clamp(order);
   }
+  for(let i=tree.N;i<tree.capacity;++i) seeds[i*4+3]=.22+3.87*random();
   return seeds;
 }
 
@@ -1132,19 +1142,24 @@ function gather(view,origins,output) {
   const wind=sin(intro*.83)*62, lift=sin(intro*.66)*38;
   for(let i=0;i<tree.N;++i) {
     const j=i*3,k=i*4;
-    const arc=origins[k+2], wait=origins[k+3];
-    const start=wait*1.66;
-    const u=smooth(start,3.24+wait*1.91+arc*.44,intro);
+    const arc=origins[k+2], start=origins[k+3];
+    if(intro<=start) { output[j+2]=0; continue }
+    const u=smooth(start,2.09+start*1.14+arc*.35,intro);
     const x=positions[j],y=positions[j+1];
     const ox=origins[k]*w+midX-x+wind*(1+arc);
     const oy=origins[k+1]*h+midY-y+lift*arc;
     const sweep=u*(.36+.89*arc);
     output[j]=x+(1-u)*(ox-sweep*oy);
     output[j+1]=y+(1-u)*(oy+sweep*ox);
-    const glow=.046+.82*smooth(.84,1,abs(arc));
-    output[j+2]=mix(glow,positions[j+2],smooth(.08,.96,u));
+    const glow=.038+.64*smooth(.84,1,abs(arc));
+    output[j+2]=smooth(start,start+1.08,intro)*mix(glow,positions[j+2],smooth(.08,.96,u));
   }
-  output.set(positions.subarray(tree.N*3,view.count*3),tree.N*3);
+  for(let i=tree.N;i<view.count;++i) {
+    const j=i*3, start=origins[i*4+3];
+    output[j]=positions[j];
+    output[j+1]=positions[j+1];
+    output[j+2]=positions[j+2]*smooth(start,start+1.08,intro);
+  }
   return output;
 }
 
@@ -1163,12 +1178,12 @@ function revealLetters() {
       letter.textContent=char;
       line.append(letter);
       if(char===' ') continue;
-      const blur=3+Math.random()*10;
-      const start=310+row*195+Math.random()*1470;
+      const blur=.65+Math.random()*2.85;
+      const start=620+row*195+Math.random()*1320;
       const length=1550+Math.random()*1760;
       const player=letter.animate([
         { opacity:0,filter:'blur('+blur+'px)' },
-        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.36)+'px)',offset:.42 },
+        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.22)+'px)',offset:.42 },
         { opacity:1,filter:'blur(0px)' }
       ],{ delay:start,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' });
       players.push(player);
@@ -1222,7 +1237,7 @@ function particleLetters() {
     dots=[];
     let seed=20261220;
     const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
-    const step=clamp(size*.039,.62,.82);
+    const step=clamp(size*.039,.51,.82);
     for(let y=pad-2;y<h-pad+3;y+=step) for(let x=pad-2;x<w-pad+3;x+=step) {
       const px=x+step*rand(),py=y+step*rand();
       const coverage=alpha[4*(floor(py*resolution)*mask.width+floor(px*resolution))+3];
@@ -1549,6 +1564,7 @@ canvas.addEventListener('webglcontextrestored',()=>{
 });
 resize();
 if(!media.matches) letters=revealLetters();
+document.querySelector('.invitation')?.classList.remove('entering');
 sync();
 })();
 </script>

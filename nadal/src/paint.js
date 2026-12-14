@@ -19,13 +19,23 @@ function gpuRenderer(gl) {
     out float intensity;
     void main() {
       vec3 point=position;
-      if(elapsed < ${duration.toFixed(1)} && gl_VertexID < ${tree.N}) {
-        float arc=origin.z, delay=origin.w;
-        float u=smoothstep(delay*1.66,3.24+delay*1.91+arc*.44,elapsed);
-        vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
-        point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
-        float glow=.046+.82*smoothstep(.84,1.,abs(arc));
-        point.z=mix(glow,point.z,smoothstep(.08,.96,u));
+      if(elapsed < ${duration.toFixed(1)}) {
+        float start=origin.w;
+        if(elapsed<=start) {
+          gl_Position=vec4(2.,2.,0.,1.);
+          gl_PointSize=1.;
+          intensity=0.;
+          return;
+        }
+        if(gl_VertexID < ${tree.N}) {
+          float arc=origin.z;
+          float u=smoothstep(start,2.09+start*1.14+arc*.35,elapsed);
+          vec2 offset=origin.xy*drift.xy+camera.xy-position.xy+drift.zw*vec2(1.+arc,arc);
+          point.xy+=(1.-u)*(offset+vec2(-offset.y,offset.x)*u*(.36+.89*arc));
+          float glow=.038+.64*smoothstep(.84,1.,abs(arc));
+          point.z=mix(glow,point.z,smoothstep(.08,.96,u));
+        }
+        point.z*=smoothstep(start,start+1.08,elapsed);
       }
       float r=paint.y*pixels.x;
       float variance=r*r+.072;
@@ -75,11 +85,7 @@ function gpuRenderer(gl) {
     gl.uniform2f(pixels,radius,power);
     gl.uniform1f(elapsed,intro);
     if(intro<duration) {
-      if(!seeds) {
-        // Each active attribute needs space for the background points too.
-        seeds=bind(2,4,tree.capacity*16,gl.STATIC_DRAW);
-        gl.bufferSubData(gl.ARRAY_BUFFER,0,makeOrigins());
-      }
+      if(!seeds) seeds=bind(2,4,makeOrigins(),gl.STATIC_DRAW);
       gl.uniform4f(drift,width/unit+340,height/unit+340,sin(intro*.83)*62,sin(intro*.66)*38);
     } else if(seeds) {
       gl.disableVertexAttribArray(2);
