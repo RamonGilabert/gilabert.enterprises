@@ -13,60 +13,12 @@
     attribute vec2 a_position;
     void main() { gl_Position = vec4(a_position, 0.0, 1.0); }
   `;
-  const fieldSource = `
-    precision highp float;
-    uniform vec2 u_resolution;
-    uniform vec2 u_texel;
-    uniform float u_time;
-    uniform float u_delta;
-    uniform sampler2D u_previous;
-    uniform vec4 u_strokes[4];
-    uniform vec4 u_ink;
-    float readField(vec2 uv) { return dot(texture2D(u_previous, uv).rg, vec2(1.0, 1.0 / 255.0)); }
-    vec2 packField(float value) {
-      vec2 p = fract(clamp(value, 0.0, 0.985) * vec2(1.0, 255.0));
-      p.x -= p.y / 255.0;
-      return p;
-    }
-    void main() {
-      vec2 uv = gl_FragCoord.xy / u_resolution;
-      vec2 metric = vec2(u_resolution.x / u_resolution.y, 1.0);
-      float t = u_time * 0.16;
-      // Low-resolution advection turns a drawn line into a drifting veil.
-      vec2 flow = vec2(
-        sin(uv.y * 8.0 + t) + 0.45 * cos(uv.x * 7.0 - t * 0.7),
-        0.85 + 0.55 * sin(uv.x * 8.0 + t * 0.8)
-      ) * vec2(0.009 / metric.x, 0.010);
-      vec2 back = clamp(uv - flow * u_delta, u_texel, 1.0 - u_texel);
-      float center = readField(back);
-      float neighbours = (readField(back + vec2(u_texel.x, 0.0))
-        + readField(back - vec2(u_texel.x, 0.0))
-        + readField(back + vec2(0.0, u_texel.y))
-        + readField(back - vec2(0.0, u_texel.y))) * 0.25;
-      float field = max(0.0, mix(center, neighbours, min(u_delta * 4.0, 0.25))
-        * exp(-u_delta * 0.54) - u_delta * 0.0007);
-      for (int i = 0; i < 4; i++) {
-        if (u_ink[i] > 0.0) {
-          vec2 a = u_strokes[i].xy * metric;
-          vec2 b = u_strokes[i].zw * metric;
-          vec2 ab = b - a;
-          float along = clamp(dot(uv * metric - a, ab) / max(dot(ab, ab), 0.000001), 0.0, 1.0);
-          vec2 offset = uv * metric - mix(a, b, along);
-          float distance2 = dot(offset, offset);
-          float core = exp(-distance2 / 0.000030) * 0.38;
-          float glow = exp(-distance2 / 0.00055) * 0.12;
-          field += (core + glow) * u_ink[i];
-        }
-      }
-      gl_FragColor = vec4(packField(field), 0.0, 1.0);
-    }
-  `;
   const skySource = `
     precision highp float;
     uniform vec2 u_resolution;
-    uniform vec2 u_trailTexel;
     uniform float u_time;
-    uniform sampler2D u_trail;
+    uniform float u_intro;
+    uniform vec4 u_breeze;
     float hash(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
       p3 += dot(p3, p3.yzx + 33.33);
@@ -79,87 +31,153 @@
         mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
     }
     float fbm(vec2 p) {
-      float f = 0.64 * noise(p);
-      p = mat2(1.68, 1.26, -1.26, 1.68) * p + 2.7;
-      return f + 0.36 * noise(p);
+      return 0.64 * noise(p) + 0.36 * noise(mat2(1.68, 1.26, -1.26, 1.68) * p + 2.7);
     }
     float gaussian(float v) { return exp(-v * v); }
-    float lightAt(vec2 uv) { return dot(texture2D(u_trail, uv).rg, vec2(1.0, 1.0 / 255.0)); }
+
     void main() {
       vec2 uv = gl_FragCoord.xy / u_resolution;
       float aspect = u_resolution.x / u_resolution.y;
-      vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+      vec2 metric = vec2(aspect, 1.0);
+      vec2 p = (uv - 0.5) * metric;
+      vec2 r = (uv - u_breeze.xy) * metric;
+      // Only displace the atmospheric coordinates. The stars have their own fixed positions.
+      p -= u_breeze.zw * exp(-dot(r, r) * 7.5);
+      float x = p.x * mix(1.38, 1.0, smoothstep(0.45, 1.05, aspect));
+      float y = p.y;
       float t = u_time * 0.17;
-      float light = lightAt(uv);
-      vec2 gradient = vec2(lightAt(uv + vec2(u_trailTexel.x * 3.0, 0.0)),
-        lightAt(uv + vec2(0.0, u_trailTexel.y * 3.0))) - light;
-      p += vec2(gradient.y, -gradient.x) * 0.065;
-      p.y -= light * 0.018;
-      float x = p.x, y = p.y;
-
       float large = fbm(vec2(x * 0.70 + t * 0.21, y * 0.68 - t * 0.15));
       float folds = noise(vec2(x * 1.18 - t * 0.24, t * 0.18 + 4.0));
       float center = -0.045 + 0.12 * sin(x * 1.45 + t * 0.65)
         + 0.065 * sin(x * 3.2 - t * 0.40 + 1.2) + (folds - 0.5) * 0.13;
-      float d = y - center;
-      float drift = noise(vec2(x * 1.45 + t * 0.22, y * 1.2 + 7.0));
-      float width = mix(0.055, 0.20, smoothstep(-0.02, 0.10, d)) + 0.018 * drift;
+
+      // The folds share the same lower edge and diffuse upward at different heights.
+      float h = y - center;
+      float strand = x + h * (0.045 + 0.085 * sin(x * 3.0 + t * 0.48))
+        + 0.034 * sin(5.0 * x + t * 0.43) + 0.015 * sin(x * 11.0 - t * 0.74);
+      float group = fbm(vec2(strand * 5.4 + t * 0.37, 6.1 + t * 0.29));
+      float satin = noise(vec2(strand * 18.0 + t * 0.68, 2.5 + t * 0.40 + h * 0.82));
+      float rays = noise(vec2(strand * 61.0 + t * 1.22, 11.0 + t * 0.38 + h * 1.65));
+      float silk = 0.65 * group + 0.25 * satin + 0.10 * rays;
+      float d = h + (group - 0.5) * 0.067 + (satin - 0.5) * 0.010;
+      float width = mix(0.065, 0.135 + 0.15 * silk, smoothstep(-0.04, 0.07, d));
       float veil = gaussian(d / width);
       float halo = gaussian((d - 0.035) / 0.29);
-      float crest = gaussian((d + 0.026) / 0.025);
-      float silk = fbm(vec2(x * 7.2 + 0.75 * large + t * 0.28, y * 1.4 - t * 0.25));
-      float body = 0.50 + 0.70 * silk;
-      float breath = 0.88 + 0.12 * sin(t * 0.92);
+      float crest = gaussian((d + 0.016) / (0.042 + 0.022 * group));
+      float pool = smoothstep(0.32, 0.79, silk);
+      float bloom = smoothstep(0.49, 0.84, 0.71 * group + 0.29 * satin);
+      float curtain = gaussian((d - 0.038) / (0.076 + 0.11 * satin))
+        * smoothstep(-0.056, 0.021, d) * (0.25 + 0.75 * pool);
+      float breath = 0.90 + 0.10 * sin(t * 0.92);
       float hue = 0.5 + 0.5 * sin(x * 1.65 - 0.65 + large * 0.9 + t * 0.24);
-      vec3 jade = vec3(0.12, 0.37, 0.29);
-      vec3 blue = vec3(0.115, 0.205, 0.37);
-      vec3 violet = vec3(0.28, 0.16, 0.355);
+      float drift = noise(vec2(x * 1.45 + t * 0.22, y * 1.2 + 7.0));
+      vec3 jade = vec3(0.104, 0.370, 0.284);
+      vec3 blue = vec3(0.105, 0.205, 0.37);
+      vec3 violet = vec3(0.27, 0.158, 0.36);
       vec3 tint = mix(jade, blue, smoothstep(0.22, 0.90, hue));
       tint = mix(tint, violet, smoothstep(0.52, 0.95, drift) * 0.55);
-      vec3 color = mix(vec3(0.018, 0.029, 0.050), vec3(0.030, 0.046, 0.070), 1.0 - uv.y);
-      color += vec3(0.016, 0.028, 0.036) * (large - 0.2);
-      color += tint * veil * body * 0.66 * breath;
-      color += mix(jade, blue, 0.3) * halo * 0.11;
-      color += mix(jade, violet, hue) * crest * 0.12;
-
-      // Independently travelling ribbons keep the sky alive without input.
-      for (int i = 0; i < 3; i++) {
-        float k = float(i);
-        float path = -0.21 + k * 0.17
-          + 0.11 * sin(x * (1.6 + k * 0.32) + t * (0.75 - k * 0.12) + k * 2.2)
-          + 0.035 * sin(x * 4.1 - t * 0.64 + k * 1.7);
-        float phase = 0.5 + 0.5 * sin(x * 2.0 - t * (1.25 + k * 0.2) + k * 2.5);
-        float pulse = phase * phase * phase;
-        float spread = 0.012 + 0.006 * sin(x * 2.6 + t * 0.5 + k);
-        float ribbon = gaussian((y - path) / spread);
-        float aura = gaussian((y - path - 0.016) / 0.070);
-        vec3 ribbonTint = mix(jade, violet, 0.5 + 0.5 * sin(k * 2.1 + t * 0.19 + x));
-        color += ribbonTint * (ribbon * 0.19 + aura * 0.17) * (0.13 + pulse * 0.87);
-      }
-
-      vec3 gestureTint = mix(vec3(0.30, 0.80, 0.65), vec3(0.47, 0.43, 0.83),
-        0.5 + 0.5 * sin(x * 2.2 + t * 0.23));
-      color += gestureTint * light * 1.05;
+      vec3 mint = mix(vec3(0.072, 0.53, 0.32), vec3(0.078, 0.29, 0.35), hue * hue);
+      vec3 zenith = mix(vec3(0.021, 0.035, 0.066), vec3(0.035, 0.055, 0.092), large);
+      vec3 night = mix(vec3(0.014, 0.023, 0.046), zenith, smoothstep(-0.5, 0.34, y));
+      float skyIn = smoothstep(0.0, 0.44, u_intro);
+      float veilIn = smoothstep(0.13, 0.83, u_intro);
+      float foldsIn = smoothstep(0.24 + 0.16 * (1.0 - group), 0.98, u_intro);
+      vec3 color = mix(vec3(0.021, 0.034, 0.063), night, skyIn);
+      color += mix(jade, blue, 0.3) * halo * 0.135 * skyIn;
+      color += tint * veil * (0.25 + 0.49 * silk) * breath * veilIn;
+      color += mix(jade, violet, hue) * crest * 0.067 * veilIn;
+      color += mint * (curtain * (0.12 + 0.17 * satin + 0.088 * rays)
+        + crest * pool * 0.19) * breath * foldsIn;
+      color += vec3(0.022, 0.275, 0.135) * bloom * bloom
+        * (0.75 * crest + 0.53 * curtain) * foldsIn;
       float vignette = 1.0 - 0.29 * smoothstep(0.25, 0.85, length((uv - 0.5) * vec2(1.1, 1.0)));
-      color *= vignette;
-      color = 1.0 - exp(-color * 1.08);
-      color += (hash(gl_FragCoord.xy + 13.7) - 0.5) / 255.0;
+      color = 1.0 - exp(-color * vignette * 1.08);
+      color += (hash(gl_FragCoord.xy + 13.7) - 0.5) * (1.40 / 255.0);
       gl_FragColor = vec4(color, 1.0);
     }
   `;
 
-  let skyProgram, fieldProgram, skyUniforms, fieldUniforms, vertexBuffer;
-  let targets = [], targetIndex = 0, fieldWidth = 0, fieldHeight = 0;
-  let frame = 0, lastTick = 0, lastDraw = 0, accumulator = 0, time = 12;
-  let paused = false, lost = false, inView = true, trailRemaining = 0;
+  const starVertex = `
+    attribute vec4 a_star;
+    uniform float u_intro, u_time, u_scale;
+    uniform vec4 u_meteor;
+    uniform float u_meteorAlpha;
+    varying mediump vec3 v_color;
+    varying mediump float v_core;
+    void main() {
+      vec2 pos = a_star.xy;
+      float strength = a_star.z;
+      float seed = a_star.w;
+      if (strength < 0.0) {
+        float f = a_star.x;
+        pos = u_meteor.xy - f * u_meteor.zw;
+        float taper = 1.0 - f;
+        float glow = (f == 0.0) ? 0.47 : (0.13 * taper * taper);
+        v_color = vec3(0.77, 0.91, 1.0) * u_meteorAlpha * glow;
+        v_core = f == 0.0 ? 12.0 : 29.0;
+        gl_PointSize = max(3.0, 5.0 * u_scale);
+      } else {
+        float first = 0.052 + 0.32 * seed;
+        float rise = smoothstep(first, first + 0.33, u_intro);
+        float flicker = 0.91 + 0.09 * sin(u_time * (0.42 + seed) + 67.0 * seed);
+        float intensity = (0.092 + 0.64 * strength) * flicker * rise;
+        intensity *= 0.54 + 0.46 * smoothstep(0.04, 0.53, pos.y);
+        v_color = mix(vec3(0.72, 0.85, 1.0), vec3(1.0, 0.96, 0.84), seed * seed) * intensity;
+        v_core = mix(34.0, 12.0, strength);
+        gl_PointSize = max(3.0, 5.0 * u_scale);
+      }
+      gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+    }
+  `;
+  const starFragment = `
+    precision mediump float;
+    varying mediump vec3 v_color;
+    varying mediump float v_core;
+    void main() {
+      vec2 d = gl_PointCoord - 0.5;
+      float r2 = dot(d, d);
+      float shape = exp(-r2 * v_core * 3.5) + 0.047 * exp(-r2 * 16.0);
+      gl_FragColor = vec4(v_color * shape, 0.0);
+    }
+  `;
+
+  // One fixed sky full of points. The last vertices describe a single, tapered meteor.
+  const meteorPoints = 192;
+  function starsFor(width, height) {
+    let seed = 1907336;
+    function random() {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    const count = Math.max(150, Math.min(1900, Math.round(width * height / 1120)));
+    const data = new Float32Array((count + meteorPoints) * 4);
+    for (let i = 0; i < count; ++i) {
+      const j = i * 4;
+      data[j] = random();
+      data[j + 1] = random();
+      data[j + 2] = Math.pow(random(), 4.3);
+      data[j + 3] = random();
+    }
+    for (let i = 0; i < meteorPoints; ++i) {
+      const j = (count + i) * 4;
+      data[j] = i / (meteorPoints - 1);
+      data[j + 2] = -1;
+    }
+    return data;
+  }
+
+  let sky, stars, skyBuffer, starBuffer, count = 0, scale = 1;
+  let frame = 0, lastTick = 0, lastDraw = 0, accumulator = 0;
+  const introDuration = 3.35;
+  const initialTime = reducedMotion.matches ? 12 : 12 - introDuration;
+  let time = initialTime, intro = reducedMotion.matches ? 1 : 0;
+  let paused = false, lost = false, inView = true;
   let quality = 1, frameAverage = 16.7, slowFrames = 0;
-  let pointCount = 0, pointerReady = false, anchorX = 0.5, anchorY = 0.5;
-  let pointerX = 0.5, pointerY = 0.5;
-  const points = new Float32Array(256);
-  const strokes = new Float32Array(16);
-  const ink = new Float32Array(4);
-  const bounds = { width: 1, height: 1 };
-  const frameInterval = 1 / 60;
+  let width = 0, height = 0, left = 0, top = 0;
+  const interval = 1 / 60;
+  const breeze = {x: 0.5, y: 0.5, dx: 0, dy: 0, pushX: 0, pushY: 0};
+  let pointerReady = false, pointerX = 0.5, pointerY = 0.5;
+  const meteor = {start: initialTime + 6, duration: 1.19, x: 0.75, y: 0.87, dx: -0.35, dy: -0.18};
 
   function compile(type, source) {
     const shader = gl.createShader(type);
@@ -171,148 +189,171 @@
     }
     return shader;
   }
-  function link(source) {
+  function link(vertex, fragment, attribute, names) {
     const program = gl.createProgram();
-    const vs = compile(gl.VERTEX_SHADER, vertexSource), fs = compile(gl.FRAGMENT_SHADER, source);
+    const vs = compile(gl.VERTEX_SHADER, vertex), fs = compile(gl.FRAGMENT_SHADER, fragment);
     gl.attachShader(program, vs); gl.attachShader(program, fs);
-    gl.bindAttribLocation(program, 0, 'a_position'); gl.linkProgram(program);
+    gl.bindAttribLocation(program, 0, attribute); gl.linkProgram(program);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
-    return program;
-  }
-  function locations(program, names) {
-    const result = {};
+    const result = {program};
     for (const name of names) result[name] = gl.getUniformLocation(program, name);
     return result;
   }
   function initialize() {
-    skyProgram = link(skySource); fieldProgram = link(fieldSource);
-    skyUniforms = locations(skyProgram, ['u_resolution', 'u_time', 'u_trail', 'u_trailTexel']);
-    fieldUniforms = locations(fieldProgram, ['u_resolution', 'u_texel', 'u_time', 'u_delta', 'u_previous', 'u_strokes[0]', 'u_ink']);
-    vertexBuffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    sky = link(vertexSource, skySource, 'a_position', ['u_resolution','u_time','u_breeze','u_intro']);
+    stars = link(starVertex, starFragment, 'a_star', ['u_scale','u_time','u_intro','u_meteor','u_meteorAlpha']);
+    skyBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.DITHER);
-    gl.activeTexture(gl.TEXTURE0); gl.clearColor(0, 0, 0, 0);
-  }
-  function makeTarget(width, height) {
-    const texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    const framebuffer = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Trail framebuffer unavailable');
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    return {texture, framebuffer};
-  }
-  function resetTargets(width, height) {
-    for (const target of targets) { gl.deleteTexture(target.texture); gl.deleteFramebuffer(target.framebuffer); }
-    targets = [makeTarget(width, height), makeTarget(width, height)];
-    fieldWidth = width; fieldHeight = height; targetIndex = 0;
-    trailRemaining = 0; pointCount = 0; pointerReady = false;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    starBuffer = gl.createBuffer();
+    count = 0;
+    gl.enableVertexAttribArray(0);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.DITHER);
+    gl.blendFunc(gl.ONE, gl.ONE);
   }
   function resize() {
     if (lost) return;
     const rect = canvas.getBoundingClientRect();
-    bounds.width = Math.max(1, rect.width); bounds.height = Math.max(1, rect.height);
+    left = rect.left; top = rect.top;
+    const changed = rect.width !== width || rect.height !== height;
+    width = Math.max(1, rect.width); height = Math.max(1, rect.height);
     const budget = coarsePointer.matches ? 520000 : 950000;
-    const ratio = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(budget / (bounds.width * bounds.height))) * quality;
-    const width = Math.max(1, Math.round(bounds.width * ratio));
-    const height = Math.max(1, Math.round(bounds.height * ratio));
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-    // A 512px field preserves long-lived strokes with a fraction of the fill cost.
-    const fieldScale = Math.min(1, 512 / Math.max(bounds.width, bounds.height));
-    const fw = Math.max(1, Math.round(bounds.width * fieldScale)), fh = Math.max(1, Math.round(bounds.height * fieldScale));
-    if (fw !== fieldWidth || fh !== fieldHeight || targets.length !== 2) resetTargets(fw, fh);
+    scale = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(budget / (width * height))) * quality;
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    if (changed || !count) {
+      const points = starsFor(width, height);
+      count = points.length / 4 - meteorPoints;
+      gl.bindBuffer(gl.ARRAY_BUFFER, starBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, points, gl.STATIC_DRAW);
+      pointerReady = false;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(sky.program);
+    gl.uniform2f(sky.u_resolution, w, h);
+    gl.useProgram(stars.program);
+    gl.uniform1f(stars.u_scale, Math.max(0.83, scale));
     draw();
   }
-  function collectStrokes() {
-    ink.fill(0);
-    if (!pointCount) return false;
-    let deposited = false;
-    const count = Math.min(4, pointCount), aspect = bounds.width / bounds.height;
-    for (let i = 0; i < count; i++) {
-      const end = Math.floor((i + 1) * pointCount / count) - 1;
-      const x = points[end * 2], y = points[end * 2 + 1];
-      const distance = Math.hypot((x - anchorX) * aspect, y - anchorY);
-      const index = i * 4;
-      strokes[index] = anchorX; strokes[index + 1] = anchorY;
-      strokes[index + 2] = x; strokes[index + 3] = y;
-      ink[i] = distance > 0.00015 ? Math.min(0.95, 0.42 + distance * 7) : 0;
-      if (ink[i] > 0) deposited = true;
-      anchorX = x; anchorY = y;
+
+  // Each crossing is brief and independent of pointer motion. Vary the angle and cadence.
+  function crossing() {
+    if (reducedMotion.matches || time < meteor.start) return 0;
+    const u = (time - meteor.start) / meteor.duration;
+    if (u >= 1) {
+      const direction = Math.random() < 0.5 ? -1 : 1;
+      meteor.start = time + 14 + 15 * Math.random();
+      meteor.duration = 0.94 + 0.47 * Math.random();
+      meteor.x = 0.12 + 0.34 * Math.random() + (direction < 0 ? 0.42 : 0);
+      meteor.y = 0.72 + 0.23 * Math.random();
+      meteor.dx = direction * (0.31 + 0.11 * Math.random());
+      meteor.dy = -(0.12 + 0.11 * Math.random());
+      return 0;
     }
-    pointCount = 0;
-    if (deposited) trailRemaining = 8.5;
-    return deposited;
-  }
-  function updateField(delta) {
-    const source = targets[targetIndex], destination = targets[1 - targetIndex];
-    gl.useProgram(fieldProgram); gl.bindFramebuffer(gl.FRAMEBUFFER, destination.framebuffer);
-    gl.viewport(0, 0, fieldWidth, fieldHeight); gl.bindTexture(gl.TEXTURE_2D, source.texture);
-    gl.uniform1i(fieldUniforms.u_previous, 0);
-    gl.uniform2f(fieldUniforms.u_resolution, fieldWidth, fieldHeight);
-    gl.uniform2f(fieldUniforms.u_texel, 1 / fieldWidth, 1 / fieldHeight);
-    gl.uniform1f(fieldUniforms.u_time, time);
-    gl.uniform1f(fieldUniforms.u_delta, delta);
-    gl.uniform4fv(fieldUniforms['u_strokes[0]'], strokes); gl.uniform4fv(fieldUniforms.u_ink, ink);
-    gl.drawArrays(gl.TRIANGLES, 0, 3); targetIndex = 1 - targetIndex;
-  }
-  function clearField() {
-    for (const target of targets) { gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer); gl.clear(gl.COLOR_BUFFER_BIT); }
+    const dx = meteor.dx * Math.min(1.15, 1.42 * height / width);
+    const dy = meteor.dy * Math.min(1, 1.28 * width / height);
+    const length = Math.max(1, Math.hypot(dx * canvas.width, dy * canvas.height));
+    const tail = Math.min(0.22, 90 / length);
+    const glow = Math.sin(Math.PI * Math.pow(u, 0.82));
+    gl.uniform4f(stars.u_meteor, meteor.x + u * dx, meteor.y + u * dy, tail * dx, tail * dy);
+    gl.uniform1f(stars.u_meteorAlpha, glow * glow * Math.min(1, length * tail / (78 * scale)));
+    return meteorPoints;
   }
   function draw() {
-    if (lost || !targets.length) return;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(skyProgram); gl.bindTexture(gl.TEXTURE_2D, targets[targetIndex].texture);
-    gl.uniform1i(skyUniforms.u_trail, 0); gl.uniform1f(skyUniforms.u_time, time);
-    gl.uniform2f(skyUniforms.u_resolution, canvas.width, canvas.height);
-    gl.uniform2f(skyUniforms.u_trailTexel, 1 / fieldWidth, 1 / fieldHeight);
+    gl.disable(gl.BLEND);
+    gl.useProgram(sky.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(sky.u_time, time);
+    gl.uniform1f(sky.u_intro, intro);
+    gl.uniform4f(sky.u_breeze, breeze.x, breeze.y, breeze.dx, breeze.dy);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.BLEND);
+    gl.useProgram(stars.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, starBuffer);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(stars.u_intro, intro);
+    gl.uniform1f(stars.u_time, time);
+    gl.drawArrays(gl.POINTS, 0, count + crossing());
+  }
+
+  function moving() {
+    return breeze.pushX !== 0 || breeze.pushY !== 0 || breeze.dx !== 0 || breeze.dy !== 0;
+  }
+  function ease(delta) {
+    if (!moving()) return;
+    const response = 1 - Math.exp(-delta / 0.077);
+    const release = Math.exp(-delta / 0.16);
+    breeze.x += (pointerX - breeze.x) * response;
+    breeze.y += (pointerY - breeze.y) * response;
+    breeze.dx += (breeze.pushX - breeze.dx) * response;
+    breeze.dy += (breeze.pushY - breeze.dy) * response;
+    breeze.pushX *= release;
+    breeze.pushY *= release;
+    if (Math.abs(breeze.dx) + Math.abs(breeze.dy) + Math.abs(breeze.pushX) + Math.abs(breeze.pushY) < 0.00002) {
+      breeze.dx = breeze.dy = breeze.pushX = breeze.pushY = 0;
+    }
   }
   function schedule() {
-    if (!frame && !lost && inView && !document.hidden && (!paused || trailRemaining > 0 || pointCount)) frame = requestAnimationFrame(tick);
+    if (!frame && !lost && inView && !document.hidden && (!paused || moving() || intro < 1)) {
+      frame = requestAnimationFrame(tick);
+    }
   }
   function tick(now) {
     frame = 0;
     if (lost || !inView || document.hidden) return;
-    const elapsed = lastTick ? Math.min((now - lastTick) / 1000, 0.05) : frameInterval;
-    lastTick = now; accumulator += elapsed;
-    if (accumulator < frameInterval - 0.0005) { schedule(); return; }
-    const delta = lastDraw ? Math.min((now - lastDraw) / 1000, 0.05) : frameInterval;
+    const elapsed = lastTick ? Math.min((now - lastTick) / 1000, 0.05) : interval;
+    lastTick = now;
+    accumulator += elapsed;
+    if (accumulator < interval - 0.0005) { schedule(); return; }
+    const delta = lastDraw ? Math.min((now - lastDraw) / 1000, 0.05) : interval;
     lastDraw = now;
-    accumulator = Math.max(0, accumulator - frameInterval) % frameInterval;
+    accumulator = Math.max(0, accumulator - interval) % interval;
     if (!paused) time += delta * (reducedMotion.matches ? 0.25 : 1);
-    collectStrokes();
-    if (trailRemaining > 0) {
-      updateField(delta); trailRemaining = Math.max(0, trailRemaining - delta);
-      if (trailRemaining === 0) clearField();
-    }
-    frameAverage = frameAverage * 0.97 + elapsed * 1000 * 0.03;
-    if (frameAverage > 25) slowFrames++; else slowFrames = Math.max(0, slowFrames - 1);
-    if (slowFrames > 90 && quality > 0.65) { quality = Math.max(0.65, quality * 0.85); slowFrames = 0; resize(); }
-    draw(); schedule();
+    intro = reducedMotion.matches ? 1 : Math.min(1, intro + delta / introDuration);
+    ease(delta);
+    frameAverage += (elapsed * 1000 - frameAverage) * 0.03;
+    if (frameAverage > 25) slowFrames++;
+    else slowFrames = Math.max(0, slowFrames - 1);
+    if (slowFrames > 90 && quality > 0.65) {
+      quality = Math.max(0.65, quality * 0.85);
+      slowFrames = 0;
+      resize();
+    } else draw();
+    schedule();
   }
+
   function move(x, y) {
-    if (!pointerReady) { anchorX = x; anchorY = y; pointCount = 0; pointerReady = true; }
+    if (!pointerReady) {
+      pointerReady = true;
+      if (!moving()) { breeze.x = x; breeze.y = y; }
+    } else {
+      const aspect = width / height;
+      const dx = (x - pointerX) * aspect, dy = y - pointerY;
+      const px = breeze.pushX + dx * 0.24;
+      const py = breeze.pushY + dy * 0.24 + dx * 0.065;
+      const limit = Math.min(1, aspect) * (reducedMotion.matches ? 0.005 : 0.017);
+      const amount = limit / Math.max(limit, Math.hypot(px, py));
+      breeze.pushX = px * amount;
+      breeze.pushY = py * amount;
+    }
     pointerX = x; pointerY = y;
-    const i = Math.min(pointCount, 127);
-    points[i * 2] = x; points[i * 2 + 1] = y; pointCount = Math.min(pointCount + 1, 128);
     schedule();
   }
   function onPointer(event) {
     if (!event.isPrimary || (event.pointerType === 'touch' && !canvas.hasPointerCapture(event.pointerId))) return;
-    const rect = canvas.getBoundingClientRect();
-    move(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-      Math.max(0, Math.min(1, 1 - (event.clientY - rect.top) / rect.height)));
+    move(Math.max(0, Math.min(1, (event.clientX - left) / width)),
+      Math.max(0, Math.min(1, 1 - (event.clientY - top) / height)));
   }
   canvas.addEventListener('pointerdown', event => {
     if (!event.isPrimary) return;
-    pointerReady = false; canvas.setPointerCapture(event.pointerId); onPointer(event);
+    pointerReady = false;
+    canvas.setPointerCapture(event.pointerId);
+    onPointer(event);
   });
   canvas.addEventListener('pointermove', onPointer, {passive: true});
   canvas.addEventListener('pointerup', event => {
@@ -321,26 +362,42 @@
   });
   canvas.addEventListener('pointercancel', () => { pointerReady = false; });
   canvas.addEventListener('pointerleave', event => { if (!canvas.hasPointerCapture(event.pointerId)) pointerReady = false; });
-  // Keyboard access stays available without visible controls.
   canvas.addEventListener('keydown', event => {
-    if (event.code === 'Space') { event.preventDefault(); paused = !paused; lastTick = 0; lastDraw = 0; schedule(); }
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (!event.repeat) { paused = !paused; lastTick = lastDraw = 0; schedule(); }
+    }
     const dx = event.key === 'ArrowLeft' ? -0.025 : event.key === 'ArrowRight' ? 0.025 : 0;
     const dy = event.key === 'ArrowDown' ? -0.025 : event.key === 'ArrowUp' ? 0.025 : 0;
     if (dx || dy) {
-      event.preventDefault(); pointerReady = true;
+      event.preventDefault();
+      pointerReady = true;
       move(Math.max(0.02, Math.min(0.98, pointerX + dx)), Math.max(0.02, Math.min(0.98, pointerY + dy)));
     }
   });
-  function suspend() { cancelAnimationFrame(frame); frame = 0; lastTick = 0; lastDraw = 0; accumulator = 0; }
+  function suspend() {
+    cancelAnimationFrame(frame);
+    frame = lastTick = lastDraw = accumulator = 0;
+    pointerReady = false;
+  }
   document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); else schedule(); });
-  new IntersectionObserver(entries => { inView = entries[0].isIntersecting; if (!inView) suspend(); else schedule(); }).observe(canvas);
+  new IntersectionObserver(entries => {
+    inView = entries[0].isIntersecting;
+    if (!inView) suspend(); else schedule();
+  }).observe(canvas);
   canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); lost = true; suspend(); });
   canvas.addEventListener('webglcontextrestored', () => {
-    try { targets = []; fieldWidth = 0; fieldHeight = 0; initialize(); lost = false; resize(); schedule(); }
-    catch (error) { console.error('Unable to restore sky:', error); canvas.hidden = true; }
+    try { initialize(); lost = false; resize(); schedule(); }
+    catch (error) { console.error('Unable to restore sky', error); canvas.hidden = true; }
   });
   try {
-    initialize(); resize(); new ResizeObserver(resize).observe(canvas); schedule();
+    initialize();
+    resize();
+    new ResizeObserver(resize).observe(canvas);
+    schedule();
     canvas.dataset.ready = 'true';
-  } catch (error) { console.error('Unable to render sky:', error); canvas.hidden = true; }
+  } catch (error) {
+    console.error('Unable to render sky', error);
+    canvas.hidden = true;
+  }
 })();

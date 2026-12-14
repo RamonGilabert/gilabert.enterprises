@@ -7,66 +7,134 @@ const source = fs.readFileSync(path.join(__dirname,'sky.js'),'utf8');
 const markup = fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
 assert(!/<(?:button|footer|input)\b/i.test(markup), 'No visible controls');
 
-function boot({reduced=false,coarse=false,width=1200,height=800,hz=60}={}) {
-  let clock=0,id=0,programId=0,program=null,target=null,texture=null;
-  const frames=new Map(), fields=new Map(), values=new Map(), draws=[];
-  const constants=new Map();
-  const gl=new Proxy({
-    getShaderParameter:()=>true,getProgramParameter:()=>true,
-    getShaderPrecisionFormat:()=>({precision:23}),
-    createShader:()=>({}),createProgram:()=>({id:++programId}),createBuffer:()=>({}),
-    createTexture:()=>({}),createFramebuffer:()=>({}),
-    useProgram:p=>program=p,bindFramebuffer:(_,f)=>target=f,
-    bindTexture:(_,t)=>texture=t,framebufferTexture2D:(_a,_b,_c,t)=>fields.set(target,t),
-    checkFramebufferStatus:()=>gl.FRAMEBUFFER_COMPLETE,
-    getUniformLocation:(p,name)=>({id:p.id,name}),
-    uniform1f:(u,v)=>values.set(u.id+u.name,v),
-    uniform1i:()=>{},uniform2f:(u,x,y)=>values.set(u.id+u.name,[x,y]),
-    uniform4fv:(u,a)=>values.set(u.id+u.name,Array.from(a)),
-    drawArrays:()=>{
-      if(target) assert.notEqual(fields.get(target),texture,'No read/write feedback on one texture');
-      draws.push({program:program.id,field:!!target,ink:values.get('2u_ink')?.slice(),time:values.get('1u_time')});
+function boot({reduced = false, coarse = false, width = 1200, height = 800, hz = 60} = {}) {
+  let clock = 0, id = 0, lastDraw = -1, program = null;
+  const frames = new Map(), draws = [], stars = [], constants = new Map();
+  const gl = new Proxy({
+    getShaderParameter: () => true, getProgramParameter: () => true,
+    getShaderPrecisionFormat: () => ({precision: 23}),
+    createShader: () => ({}), createProgram: () => ({}), createBuffer: () => ({}),
+    useProgram: active => program = active, getAttribLocation: () => 0,
+    createTexture: () => assert.fail('No stored light texture'),
+    createFramebuffer: () => assert.fail('No offscreen feedback pass'),
+    getUniformLocation: (_, name) => name,
+    uniform1f: (name, value) => program[name] = value,
+    uniform2f: (name, x, y) => program[name] = [x, y],
+    uniform4f: (name, x, y, dx, dy) => program[name] = [x, y, dx, dy],
+    drawArrays(mode, first, count) {
+      if (mode === gl.POINTS) {
+        assert(count > 0, 'Star draw includes points');
+        stars.push(count);
+        return;
+      }
+      if (mode !== gl.TRIANGLES) return;
+      if (clock) assert.notEqual(lastDraw, clock, 'At most one full-screen sky draw per animation frame');
+      lastDraw = clock;
+      const breeze = program.u_breeze;
+      assert(breeze && breeze.every(Number.isFinite), 'Finite pointer position and displacement');
+      draws.push({time: program.u_time, intro: program.u_intro, amount: Math.hypot(breeze[2], breeze[3])});
     },
-  },{get(t,k){if(k in t)return t[k];if(k.toUpperCase()===k){if(!constants.has(k))constants.set(k,constants.size+1);return constants.get(k);}return ()=>{};}});
-  const listeners={},capture=new Set();
-  const canvas={listeners,dataset:{},hidden:false,
-    addEventListener:(k,f)=>listeners[k]=f,getContext:()=>gl,
-    getBoundingClientRect:()=>({left:0,top:0,width,height}),
-    setPointerCapture:id=>capture.add(id),hasPointerCapture:id=>capture.has(id),releasePointerCapture:id=>capture.delete(id)};
-  const doc={hidden:false,listeners:{},getElementById:id=>id==='sky'?canvas:null,addEventListener(k,f){this.listeners[k]=f;}};
-  const c={console,Math,Float32Array,document:doc,devicePixelRatio:2,
-    matchMedia:q=>({matches:q.includes('reduced')?reduced:coarse}),
-    requestAnimationFrame:f=>{frames.set(++id,f);return id;},cancelAnimationFrame:id=>frames.delete(id),
-    ResizeObserver:class{constructor(f){this.f=f;}observe(){this.f();}},
-    IntersectionObserver:class{constructor(f){this.f=f;}observe(){this.f([{isIntersecting:true}]);}},};
-  vm.runInNewContext(source,c);
-  function step(n=1){for(let i=0;i<n;i++){clock+=1000/hz;const batch=[...frames.values()];frames.clear();batch.forEach(f=>f(clock));}}
-  function event(name,x,y,type='mouse'){listeners[name]({isPrimary:true,pointerId:1,pointerType:type,clientX:x,clientY:y});}
-  function pause(){listeners.keydown({code:'Space',key:' ',preventDefault(){}});}
-  return {canvas,doc,values,draws,frames,step,event,pause};
+  }, {get(target, key) {
+    if (key in target) return target[key];
+    if (key.toUpperCase() !== key) return () => {};
+    if (!constants.has(key)) constants.set(key, constants.size + 1);
+    return constants.get(key);
+  }});
+  const listeners = {}, capture = new Set();
+  const canvas = {
+    dataset: {}, hidden: false, clientWidth: width, clientHeight: height,
+    addEventListener: (key, fn) => listeners[key] = fn, getContext: () => gl,
+    getBoundingClientRect: () => ({left: 0, top: 0, width, height}),
+    setPointerCapture: id => capture.add(id), hasPointerCapture: id => capture.has(id),
+    releasePointerCapture: id => capture.delete(id),
+  };
+  const doc = {
+    hidden: false, listeners: {}, getElementById: id => id === 'sky' ? canvas : null,
+    addEventListener(key, fn) { this.listeners[key] = fn; },
+  };
+  const context = {
+    console, Math, Float32Array, document: doc, devicePixelRatio: 2, performance: {now: () => clock},
+    matchMedia: q => ({matches: q.includes('reduced') ? reduced : coarse, addEventListener() {}}),
+    requestAnimationFrame(fn) { frames.set(++id, fn); return id; },
+    cancelAnimationFrame: id => frames.delete(id),
+    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn(); } },
+    IntersectionObserver: class { constructor(fn) { this.fn = fn; } observe() { this.fn([{isIntersecting: true}]); } },
+  };
+  context.window = context;
+  vm.runInNewContext(source, context);
+  assert(!canvas.hidden && draws.length, 'The first frame renders without input');
+  function step(count = 1) {
+    for (let i = 0; i < count; i++) {
+      clock += 1000 / hz;
+      const batch = [...frames.values()];
+      frames.clear();
+      batch.forEach(fn => fn(clock));
+    }
+  }
+  function event(name, x, y, type = 'mouse') {
+    listeners[name]({isPrimary: true, pointerId: 1, pointerType: type, clientX: x, clientY: y, timeStamp: clock});
+  }
+  function pause() { listeners.keydown({code: 'Space', key: ' ', preventDefault() {}}); }
+  return {canvas, doc, draws, stars, frames, step, event, pause, last: () => draws.at(-1)};
 }
 
-const a=boot();a.step(60);
-assert.equal(a.canvas.dataset.ready,'true');
-assert(a.values.get('1u_time')>12.9 && a.values.get('1u_time')<13.1,'Default animation follows wall time');
-assert(a.draws.every(d=>!d.field),'Idle rendering skips the feedback pass');
-assert(a.canvas.width*a.canvas.height<953000,'Desktop render budget');
-a.event('pointermove',300,450);a.step(2);
-assert(a.draws.every(d=>!d.field),'First hover point does not start an empty trail');
-a.event('pointermove',540,390);a.step(2);
-assert(a.draws.some(d=>d.field && d.ink.some(v=>v>0)),'Mouse movement deposits visible light');
-a.pause();const paused=a.values.get('1u_time');a.step(600);
-assert.equal(a.values.get('1u_time'),paused,'Ambient pause');
-assert.equal(a.frames.size,0,'Settled pause stops rendering');
-a.event('pointerdown',100,600,'touch');a.step(2);a.event('pointermove',420,360,'touch');a.step(1);
-assert(a.draws.at(-2).ink.some(v=>v>0),'Finger drag deposits light');
-a.event('pointerup',420,360,'touch');assert(!a.canvas.hasPointerCapture(1));
-a.doc.hidden=true;a.doc.listeners.visibilitychange();assert.equal(a.frames.size,0);
-a.doc.hidden=false;a.doc.listeners.visibilitychange();a.step();assert(a.frames.size>0);
-const fast=boot({hz:120});fast.step(120);
-assert(fast.draws.length>=58 && fast.draws.length<=64,'High refresh displays stay near 60 draws per second');
-assert(Math.abs(fast.values.get('1u_time')-13)<.04,'High refresh timing remains accurate');
-const slow=boot({reduced:true,coarse:true,width:390,height:844});slow.step(60);
-assert(slow.values.get('1u_time')>12.2 && slow.values.get('1u_time')<12.3,'Reduced-motion setting slows the explicitly requested default animation');
-assert(slow.canvas.width*slow.canvas.height<523000,'Phone render budget');
-console.log('PASS: default animation, timing at 60/120 Hz, no controls, idle pass count, pixel budgets, persistent mouse/touch trails, no framebuffer feedback, pause, visibility, reduced motion.');
+for (const hz of [60, 120]) {
+  const app = boot({hz});
+  const initial = app.last().time, start = app.draws.length;
+  app.step(hz);
+  assert(Math.abs(app.last().time - initial - 1) < 0.04, 'Ambient time follows wall time');
+  assert(Math.abs(app.draws.length - start - 60) <= 2, 'Animation stays near 60 draws per second');
+  assert(app.stars.length >= app.draws.length - start, 'The sky includes stars in motion');
+  assert(app.draws.every(d => d.amount === 0), 'Idle motion has no pointer contribution');
+  assert(app.canvas.width * app.canvas.height < 953000, 'Desktop pixel budget');
+  assert.equal(app.draws[0].intro, 0, 'The first frame starts dark');
+  assert(app.last().intro > 0 && app.last().intro < 0.5, 'The opening spans several seconds');
+  app.step(3 * hz);
+  assert.equal(app.last().intro, 1, 'Opening reaches full light');
+  const baseline = app.stars.at(-1);
+  app.step(Math.round(2.5 * hz));
+  assert(app.stars.at(-1) > baseline, 'A shooting star crosses after the fade');
+  app.step(2 * hz);
+  assert.equal(app.stars.at(-1), baseline, 'The meteor disappears without a residual trail');
+}
+
+for (const type of ['mouse', 'touch']) {
+  const app = boot({coarse: type === 'touch'});
+  app.step(4);
+  app.event(type === 'touch' ? 'pointerdown' : 'pointermove', 180, 480, type);
+  app.step(2);
+  assert.equal(app.last().amount, 0, 'Entering at an arbitrary position does not push the sky');
+  const start = app.draws.length;
+  for (let i = 1; i <= 8; i++) {
+    app.event('pointermove', 180 + i * 60, 480 - i * 30, type);
+    app.step();
+  }
+  const peak = Math.max(...app.draws.slice(start).map(d => d.amount));
+  assert(peak > 0 && peak <= 0.017, type + ' movement makes a small displacement');
+  if (type === 'touch') {
+    app.event('pointerup', 660, 240, type);
+    assert(!app.canvas.hasPointerCapture(1), 'Touch capture is released');
+  }
+  app.pause();
+  const pausedTime = app.last().time;
+  app.step(360);
+  assert.equal(app.last().time, pausedTime, 'Ambient motion stays paused while the displacement relaxes');
+  assert(app.last().amount < peak * 0.01, 'Displacement returns to rest without further input');
+  assert.equal(app.frames.size, 0, 'Settled pause stops rendering');
+  app.pause();
+  app.step();
+  app.doc.hidden = true;
+  app.doc.listeners.visibilitychange();
+  assert.equal(app.frames.size, 0, 'Hidden pages suspend rendering');
+  app.doc.hidden = false;
+  app.doc.listeners.visibilitychange();
+  app.step();
+  assert(app.frames.size > 0, 'Visible pages resume animation');
+}
+const slow = boot({reduced: true, coarse: true, width: 390, height: 844});
+const startTime = slow.last().time;
+assert.equal(slow.last().intro, 1, 'Reduced motion starts at full light');
+slow.step(60);
+assert(slow.last().time - startTime < 0.5, 'Reduced motion limits ambient drift');
+assert(slow.canvas.width * slow.canvas.height < 523000, 'Phone pixel budget');
+console.log('PASS: sky and stars, 60/120 Hz timing, no visible controls, pixel budgets, gentle mouse/touch displacement, settling, pause, visibility, reduced motion.');
