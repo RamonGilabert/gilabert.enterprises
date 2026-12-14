@@ -2,7 +2,7 @@
 
 [gilabert.enterprises/nadal/](https://gilabert.enterprises/nadal/)
 
-The opening starts black. Over 7.2 seconds, points appear near their branches and the surrounding sky fills in. The tree turns 45 degrees between 1.8 and 9 seconds, slowing to a stop after the branches have formed. Most points stay crisp, with a softer edge on a few needles and nearby motes. A touch or click takes over the turn immediately while the points keep forming. The page opens with small CS Abuela Regular lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. There are no visible controls.
+The opening starts black. Over 7.2 seconds, points appear near their branches and the surrounding sky fills in. The tree turns 45 degrees between 1.8 and 9 seconds, slowing to a stop after the branches have formed. Most points stay crisp, with a softer edge on a few needles and nearby motes. A touch or click takes over the turn immediately while the points keep forming. The page opens with small CS Abuela Regular lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. On phone-sized screens the type and tree are 3% larger. The particle canvas extends past the safe area while the lettering stays inside it. There are no visible controls.
 
 ## Play
 

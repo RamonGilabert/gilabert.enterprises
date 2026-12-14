@@ -120,14 +120,13 @@ let mouseX=0,mouseY=0;
 function move(e) {
   if(paused || !view || e.isPrimary===false) return;
   if(turn.id!==null && e.pointerId===turn.id) {
-    const scale=view.width/(canvas.clientWidth*view.unit);
+    const scale=view.px/view.unit;
     const samples=e.getCoalescedEvents?.();
     if(samples) for(const sample of samples) rotateTo(sample,scale);
     rotateTo(e,scale);
   }
   mouseX=e.clientX; mouseY=e.clientY;
-  pointer.tx=(e.clientX-canvas.clientWidth*.5)*view.width/(canvas.clientWidth*view.unit)+view.midX;
-  pointer.ty=(canvas.clientHeight*.5-e.clientY)*view.height/(canvas.clientHeight*view.unit)+view.midY;
+  projectPointer();
   if(!pointer.inside) {
     pointer.x=pointer.tx; pointer.y=pointer.ty;
   }
@@ -135,13 +134,17 @@ function move(e) {
 }
 // Move the camera, never rescale the canvas. The same coordinate transform
 // is used for the pointer, including while the framing is changing.
+function projectPointer() {
+  pointer.tx=(mouseX-view.centerX)*view.px/view.unit+view.midX;
+  pointer.ty=(view.centerY-mouseY)*view.py/view.unit+view.midY;
+}
 function frameTree() {
-  const {width,height}=view;
+  const {frameWidth:width,frameHeight:height}=view;
   const scale=smooth(0,1,zoom);
   // The vertical composition makes room for type by reducing the fir.
   // Preserve the full sky's projection and particle scale.
   const skyUnit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
-  const unit=skyUnit*(1-.225*smooth(0,1,compact));
+  const unit=skyUnit*(1-.225*smooth(0,1,compact))*view.phoneScale;
   view.skyUnit=skyUnit;
   view.skyRadius=skyUnit**.91*.86;
   view.skyPower=1.49*(skyUnit/view.skyRadius)**2;
@@ -149,20 +152,26 @@ function frameTree() {
   view.unit=unit;
   view.radius=unit**.91*.86;
   view.power=1.49*(unit/view.radius)**2;
-  if(pointer.inside) {
-    pointer.tx=(mouseX-canvas.clientWidth*.5)*width/(canvas.clientWidth*unit);
-    pointer.ty=(canvas.clientHeight*.5-mouseY)*height/(canvas.clientHeight*unit)+view.midY;
-  }
+  if(pointer.inside) projectPointer();
 }
 function resize(){
   const w=max(1,canvas.clientWidth),h=max(1,canvas.clientHeight);
   const dpr=min(devicePixelRatio||1,gl?2.5:1.5,sqrt((gl?9600000:2900000)/(w*h)));
   const width=max(1,Math.round(w*dpr)), height=max(1,Math.round(h*dpr));
-  if(view && view.width===width && view.height===height && view.dpr===dpr) return;
+  // Keep the visible framing independent of the extra sky behind the insets.
+  const frame=canvas.parentElement || canvas;
+  const centerX=frame.clientWidth*.5,centerY=frame.clientHeight*.5;
+  const phoneScale=window.getComputedStyle ?
+    parseFloat(getComputedStyle(frame).getPropertyValue('--phone-scale')) || 1 : 1;
+  if(view && view.width===width && view.height===height && view.dpr===dpr &&
+     view.centerX===centerX && view.centerY===centerY && view.phoneScale===phoneScale) return;
   canvas.width=width; canvas.height=height;
-  const unit=min(height*.854,width*1.15)/1000;
+  const px=width/w,py=height/h;
+  const frameWidth=max(1,2*centerX*px),frameHeight=max(1,2*centerY*py);
+  const unit=min(frameHeight*.854,frameWidth*1.15)/1000;
   const count=tree.N+min(airLimit,Math.ceil((width/unit+370)*(height/unit+370)*.00444));
-  view={width,height,count,unit,radius:1,power:1,midX:0,midY:478,dpr,intro};
+  view={width,height,frameWidth,frameHeight,centerX,centerY,px,py,phoneScale,
+        count,unit,radius:1,power:1,midX:0,midY:478,dpr,intro};
   leave();
   frameTree();
   if(dust) dust.sample();
@@ -270,6 +279,11 @@ canvas.addEventListener('lostpointercapture',e=>{
 });
 window.addEventListener('blur',leave);
 window.addEventListener('resize',resize);
+if(window.ResizeObserver) {
+  const observer=new ResizeObserver(resize);
+  observer.observe(canvas.parentElement);
+  observer.observe(canvas);
+}
 document.addEventListener('visibilitychange',sync);
 window.addEventListener('keydown',e=>{
   if(e.repeat || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return;

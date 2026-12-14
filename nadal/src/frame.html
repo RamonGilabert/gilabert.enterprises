@@ -30,9 +30,33 @@
 	}
   * { box-sizing: border-box }
   html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden }
-  main, #fir { display: block; width: 100%; height: 100% }
-  main { user-select: none; -webkit-user-select: none }
-  #fir { cursor: grab; touch-action: none }
+  main {
+    position: fixed;
+    inset: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    --phone-scale: 1;
+  }
+  /* The canvas bleeds equally past opposite edges. The tree, pointer and
+     lettering remain centered on main, including while Safari changes height. */
+  #fir {
+    --bleed-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+    --bleed-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px), var(--toolbar, 0px));
+    position: absolute;
+    display: block;
+    left: calc(0px - var(--bleed-x));
+    top: calc(0px - var(--bleed-y));
+    width: calc(100% + 2 * var(--bleed-x));
+    height: calc(100% + 2 * var(--bleed-y));
+    cursor: grab;
+    touch-action: none;
+  }
+  @supports (height: 100dvh) {
+    #fir { --toolbar: calc(100lvh - 100dvh) }
+  }
+  @media (max-width: 500px), (max-height: 500px) and (pointer: coarse) {
+    main { --phone-scale: 1.03 }
+  }
   #fir:active { cursor: grabbing }
   .lettering { position: fixed; pointer-events: none; opacity: 0; }
   .invitation {
@@ -44,7 +68,7 @@
     bottom: max(calc(var(--inset) - .19em), env(safe-area-inset-bottom));
     color: white;
     margin: 0;
-    font: 400 clamp(.8125rem, 1.25vmin, 1.3rem)/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
+    font: 400 calc(clamp(.8125rem, 1.25vmin, 1.3rem) * var(--phone-scale))/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
     pointer-events: none;
     white-space: pre;
   }
@@ -57,7 +81,7 @@
     inset: 0;
     font-family: 'CS Abuela', serif;
     font-synthesis: none;
-    font-size: clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem);
+    font-size: calc(clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem) * var(--phone-scale));
     line-height: 1.2222;
   }
   .abuela span {
@@ -76,14 +100,14 @@
     stroke-linejoin: round;
   }
   .invitation.centered {
-    font-size: clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem);
+    font-size: calc(clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem) * var(--phone-scale));
   }
   .invitation.corners {
     --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
     --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
     --top: max(clamp(18px, 2.44vmin, 42px), env(safe-area-inset-top));
     --base: max(clamp(18px, 2.245vmin, 40px), env(safe-area-inset-bottom));
-    font-size: clamp(.875rem, 1.5625vmin, 1.5rem);
+    font-size: calc(clamp(.875rem, 1.5625vmin, 1.5rem) * var(--phone-scale));
     line-height: 1;
     white-space: pre;
   }

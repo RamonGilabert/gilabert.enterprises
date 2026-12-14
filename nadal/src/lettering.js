@@ -74,8 +74,8 @@ function particleLine(line) {
   function draw(time,amount) {
     const pixels=raster.data;
     pixels.fill(0);
-    const mx=(pointer.x-view.midX)*view.unit/view.dpr+canvas.clientWidth*.5-x0;
-    const my=(view.midY-pointer.y)*view.unit/view.dpr+canvas.clientHeight*.5-y0;
+    const mx=(pointer.x-view.midX)*view.unit/view.px+view.centerX-x0;
+    const my=(view.midY-pointer.y)*view.unit/view.py+view.centerY-y0;
     const breeze=motionAllowed() ? 1 : 0;
     const wave=sin(1.3*time)*breeze;
     for(const p of dots) {
