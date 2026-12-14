@@ -1,4 +1,4 @@
-# Viatge
+# Islàndia
 
 The public page is https://gilabert.enterprises/islandia/. Links to the old /viatge/ address redirect here.
 
