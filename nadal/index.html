@@ -35,7 +35,8 @@
     inset: 0;
     user-select: none;
     -webkit-user-select: none;
-    --phone-scale: 1;
+    --tree-scale: 1;
+    --type-scale: 1;
   }
   /* The canvas bleeds equally past opposite edges. The tree, pointer and
      lettering remain centered on main, including while Safari changes height. */
@@ -55,7 +56,34 @@
     #fir { --toolbar: calc(100lvh - 100dvh) }
   }
   @media (max-width: 500px), (max-height: 500px) and (pointer: coarse) {
-    main { --phone-scale: 1.03 }
+    main { --tree-scale: 1.09; --type-scale: 1.045 }
+    @supports (height: 100dvh) {
+      /* Safari can extend a solid color across the controls when a fixed
+         layer touches an edge. Give the document real sky on both sides
+         of the opening frame, with no fixed or sticky overlays. */
+      html {
+        --sky-margin: max(112px, 100lvh - 100svh,
+                          env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+        overflow-y: auto;
+        overscroll-behavior: none;
+        scrollbar-width: none;
+        scroll-snap-type: y mandatory;
+      }
+      html::-webkit-scrollbar { display: none }
+      body {
+        height: auto;
+        padding-block: var(--sky-margin);
+        overflow: visible;
+      }
+      main {
+        position: relative;
+        inset: auto;
+        height: 100dvh;
+        scroll-snap-align: start;
+      }
+      #fir { --bleed-y: var(--sky-margin) }
+      main .invitation, main .lettering { position: absolute }
+    }
   }
   #fir:active { cursor: grabbing }
   .lettering { position: fixed; pointer-events: none; opacity: 0; }
@@ -68,7 +96,7 @@
     bottom: max(calc(var(--inset) - .19em), env(safe-area-inset-bottom));
     color: white;
     margin: 0;
-    font: 400 calc(clamp(.8125rem, 1.25vmin, 1.3rem) * var(--phone-scale))/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
+    font: 400 calc(clamp(.8125rem, 1.25vmin, 1.3rem) * var(--type-scale))/1.19 'Graphik Condensed Web', 'Arial Narrow', sans-serif;
     pointer-events: none;
     white-space: pre;
   }
@@ -81,7 +109,7 @@
     inset: 0;
     font-family: 'CS Abuela', serif;
     font-synthesis: none;
-    font-size: calc(clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem) * var(--phone-scale));
+    font-size: calc(clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem) * var(--type-scale));
     line-height: 1.2222;
   }
   .abuela span {
@@ -100,14 +128,14 @@
     stroke-linejoin: round;
   }
   .invitation.centered {
-    font-size: calc(clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem) * var(--phone-scale));
+    font-size: calc(clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem) * var(--type-scale));
   }
   .invitation.corners {
     --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
     --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
     --top: max(clamp(18px, 2.44vmin, 42px), env(safe-area-inset-top));
     --base: max(clamp(18px, 2.245vmin, 40px), env(safe-area-inset-bottom));
-    font-size: calc(clamp(.875rem, 1.5625vmin, 1.5rem) * var(--phone-scale));
+    font-size: calc(clamp(.875rem, 1.5625vmin, 1.5rem) * var(--type-scale));
     line-height: 1;
     white-space: pre;
   }
@@ -1473,9 +1501,10 @@ function particleLine(line) {
   const dots=[];
   const pad=22;
   const bounds=line.getBoundingClientRect();
+  const frame=invitation.parentElement.getBoundingClientRect();
   const size=parseFloat(getComputedStyle(line).fontSize);
   const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
-  const x0=bounds.x-pad, y0=bounds.y-pad;
+  const x0=bounds.x-frame.x-pad, y0=bounds.y-frame.y-pad;
   const scale=clamp(devicePixelRatio,2,3);
   const width=layer.width=Math.round(w*scale);
   const height=layer.height=Math.round(h*scale);
@@ -1502,7 +1531,7 @@ function particleLine(line) {
     const marker=document.createElement('b');
     marker.style.display='inline-block';
     line.append(marker);
-    const baseline=marker.getBoundingClientRect().top-y0;
+    const baseline=marker.getBoundingClientRect().top-frame.y-y0;
     marker.remove();
     ink.fillText(line.textContent,pad,baseline);
   }
@@ -1696,7 +1725,10 @@ function frameTree() {
   // The vertical composition makes room for type by reducing the fir.
   // Preserve the full sky's projection and particle scale.
   const skyUnit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
-  const unit=skyUnit*(1-.225*smooth(0,1,compact))*view.phoneScale;
+  const composition=smooth(0,1,compact);
+  // Short landscape screens need to keep space for the title and date.
+  const factor=width>height ? min(1.03,view.phoneScale) : view.phoneScale;
+  const unit=skyUnit*(1-.225*composition)*factor;
   view.skyUnit=skyUnit;
   view.skyRadius=skyUnit**.91*.86;
   view.skyPower=1.49*(skyUnit/view.skyRadius)**2;
@@ -1706,7 +1738,14 @@ function frameTree() {
   view.power=1.49*(unit/view.radius)**2;
   if(pointer.inside) projectPointer();
 }
+function centerDocument() {
+  const page=document.scrollingElement;
+  const frame=canvas.parentElement;
+  if(!page || !frame || !frame.offsetTop) return;
+  if(abs(page.scrollTop-frame.offsetTop)>1) page.scrollTop=frame.offsetTop;
+}
 function resize(){
+  centerDocument();
   const w=max(1,canvas.clientWidth),h=max(1,canvas.clientHeight);
   const dpr=min(devicePixelRatio||1,gl?2.5:1.5,sqrt((gl?9600000:2900000)/(w*h)));
   const width=max(1,Math.round(w*dpr)), height=max(1,Math.round(h*dpr));
@@ -1714,7 +1753,7 @@ function resize(){
   const frame=canvas.parentElement || canvas;
   const centerX=frame.clientWidth*.5,centerY=frame.clientHeight*.5;
   const phoneScale=window.getComputedStyle ?
-    parseFloat(getComputedStyle(frame).getPropertyValue('--phone-scale')) || 1 : 1;
+    parseFloat(getComputedStyle(frame).getPropertyValue('--tree-scale')) || 1 : 1;
   if(view && view.width===width && view.height===height && view.dpr===dpr &&
      view.centerX===centerX && view.centerY===centerY && view.phoneScale===phoneScale) return;
   canvas.width=width; canvas.height=height;
@@ -1831,6 +1870,8 @@ canvas.addEventListener('lostpointercapture',e=>{
 });
 window.addEventListener('blur',leave);
 window.addEventListener('resize',resize);
+window.addEventListener('pageshow',centerDocument);
+document.addEventListener('scrollend',centerDocument);
 if(window.ResizeObserver) {
   const observer=new ResizeObserver(resize);
   observer.observe(canvas.parentElement);

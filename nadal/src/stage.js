@@ -144,7 +144,10 @@ function frameTree() {
   // The vertical composition makes room for type by reducing the fir.
   // Preserve the full sky's projection and particle scale.
   const skyUnit=mix(min(height*.854,width*1.15),min(height*.946,width*1.34),scale)/1000;
-  const unit=skyUnit*(1-.225*smooth(0,1,compact))*view.phoneScale;
+  const composition=smooth(0,1,compact);
+  // Short landscape screens need to keep space for the title and date.
+  const factor=width>height ? min(1.03,view.phoneScale) : view.phoneScale;
+  const unit=skyUnit*(1-.225*composition)*factor;
   view.skyUnit=skyUnit;
   view.skyRadius=skyUnit**.91*.86;
   view.skyPower=1.49*(skyUnit/view.skyRadius)**2;
@@ -154,7 +157,14 @@ function frameTree() {
   view.power=1.49*(unit/view.radius)**2;
   if(pointer.inside) projectPointer();
 }
+function centerDocument() {
+  const page=document.scrollingElement;
+  const frame=canvas.parentElement;
+  if(!page || !frame || !frame.offsetTop) return;
+  if(abs(page.scrollTop-frame.offsetTop)>1) page.scrollTop=frame.offsetTop;
+}
 function resize(){
+  centerDocument();
   const w=max(1,canvas.clientWidth),h=max(1,canvas.clientHeight);
   const dpr=min(devicePixelRatio||1,gl?2.5:1.5,sqrt((gl?9600000:2900000)/(w*h)));
   const width=max(1,Math.round(w*dpr)), height=max(1,Math.round(h*dpr));
@@ -162,7 +172,7 @@ function resize(){
   const frame=canvas.parentElement || canvas;
   const centerX=frame.clientWidth*.5,centerY=frame.clientHeight*.5;
   const phoneScale=window.getComputedStyle ?
-    parseFloat(getComputedStyle(frame).getPropertyValue('--phone-scale')) || 1 : 1;
+    parseFloat(getComputedStyle(frame).getPropertyValue('--tree-scale')) || 1 : 1;
   if(view && view.width===width && view.height===height && view.dpr===dpr &&
      view.centerX===centerX && view.centerY===centerY && view.phoneScale===phoneScale) return;
   canvas.width=width; canvas.height=height;
@@ -279,6 +289,8 @@ canvas.addEventListener('lostpointercapture',e=>{
 });
 window.addEventListener('blur',leave);
 window.addEventListener('resize',resize);
+window.addEventListener('pageshow',centerDocument);
+document.addEventListener('scrollend',centerDocument);
 if(window.ResizeObserver) {
   const observer=new ResizeObserver(resize);
   observer.observe(canvas.parentElement);

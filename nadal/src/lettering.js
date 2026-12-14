@@ -26,9 +26,10 @@ function particleLine(line) {
   const dots=[];
   const pad=22;
   const bounds=line.getBoundingClientRect();
+  const frame=invitation.parentElement.getBoundingClientRect();
   const size=parseFloat(getComputedStyle(line).fontSize);
   const w=Math.ceil(bounds.width)+2*pad,h=Math.ceil(bounds.height)+2*pad;
-  const x0=bounds.x-pad, y0=bounds.y-pad;
+  const x0=bounds.x-frame.x-pad, y0=bounds.y-frame.y-pad;
   const scale=clamp(devicePixelRatio,2,3);
   const width=layer.width=Math.round(w*scale);
   const height=layer.height=Math.round(h*scale);
@@ -55,7 +56,7 @@ function particleLine(line) {
     const marker=document.createElement('b');
     marker.style.display='inline-block';
     line.append(marker);
-    const baseline=marker.getBoundingClientRect().top-y0;
+    const baseline=marker.getBoundingClientRect().top-frame.y-y0;
     marker.remove();
     ink.fillText(line.textContent,pad,baseline);
   }
