@@ -88,6 +88,12 @@
       -webkit-user-select: none;
       user-select: none;
     }
+    @media (max-width: 600px), (pointer: coarse) and (max-height: 500px) {
+      #countdown {
+        font-size: .875rem;
+        bottom: max(clamp(1rem, 3.5vh, 2rem), calc(env(safe-area-inset-bottom, 0px) + .625rem));
+      }
+    }
     #countdown span { position: relative; width: .75em; }
     #countdown .colon { width: .44em; }
     #countdown svg {
@@ -109,7 +115,7 @@
     <noscript></noscript>
     <div id="countdown" role="timer" aria-live="off"></div>
   </main>
-  <script defer src="./countdown.js?v=6743e71778ab"></script>
+  <script defer src="./countdown.js?v=43a1f61d1c97"></script>
   <script src="./sky.js?v=6b58437784bb"></script>
 </body>
 </html>

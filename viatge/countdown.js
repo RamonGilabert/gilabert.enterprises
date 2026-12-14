@@ -53,24 +53,25 @@
     return svg;
   }
 
-  // Leave the glyphs on their final baselines throughout the opening.
-  const introLength = 1050;
-  function reveal(slot) {
-    const blur = 0.55 + Math.random() * 2.05;
-    const delay = 35 + Math.random() * 260;
+  // Tie the end of the fade to the first tick. The seconds digit comes
+  // into focus last, whatever fraction of a second the page opened on.
+  const minIntro = 1500;
+  function reveal(slot, untilTick, lastDigit) {
+    const blur = 1.1 + Math.random() * 1.5;
+    const delay = 30 + Math.random() * 400;
+    const finish = untilTick - 80 - (lastDigit ? 0 : 40 + Math.random() * 220);
     slot.animate([
       {opacity: 0, filter: 'blur(' + blur + 'px)'},
-      {opacity: 0.12 + Math.random() * 0.53, filter: 'blur(' + blur * 0.32 + 'px)', offset: 0.42},
       {opacity: 1, filter: 'blur(0px)'}
     ], {
-      delay, duration: introLength - delay - 80 - Math.random() * 140,
-      easing: 'cubic-bezier(.24,.08,.24,1)', fill: 'backwards'
+      delay, duration: finish - delay,
+      easing: 'cubic-bezier(.36,.04,.62,.86)', fill: 'backwards'
     });
   }
 
   // Both layers share one fixed origin. Keep the SVGs mounted and draw the
   // next outline only on the hidden one. Colons never need a second layer.
-  function makeSlot(char, animate) {
+  function makeSlot(char) {
     const slot = document.createElement('span');
     const front = layer();
     const back = char === ':' ? null : layer();
@@ -82,7 +83,6 @@
       slot.append(back);
     } else slot.className = 'colon';
     timer.append(slot);
-    if (animate) reveal(slot);
     return {slot, front, back, char};
   }
 
@@ -132,10 +132,9 @@
     if (document.hidden) return;
     const now = Date.now();
     const motion = canAnimate && !reduced.matches;
-    // Show the value due when every digit is sharp. Schedule the first roll
-    // directly on the following whole second, even across a day rollover.
-    const opening = last === null && motion && departure - now > introLength + 1000;
-    const sample = opening ? now + introLength : now;
+    // Predict the value just before the first whole second after minIntro.
+    const opening = last === null && motion && departure - now > minIntro + 1000;
+    const sample = opening ? now + minIntro : now;
     const total = Math.max(0, Math.ceil((departure - sample) / 1000));
     const boundary = departure - total * 1000;
     const elapsed = now - boundary;
@@ -147,7 +146,11 @@
 
     if (slots.length !== text.length) {
       timer.replaceChildren();
-      slots = Array.from(text, char => makeSlot(char, opening));
+      slots = Array.from(text, makeSlot);
+      if (opening) {
+        const untilTick = boundary + 1000 - now;
+        slots.forEach(({slot}, i) => reveal(slot, untilTick, i === slots.length - 1));
+      }
     } else {
       const animate = motion && !snap && last === total + 1 && elapsed < duration;
       const start = performance.now() - elapsed;

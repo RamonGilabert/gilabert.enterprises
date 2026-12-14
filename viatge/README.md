@@ -4,7 +4,9 @@ Public page: https://gilabert.enterprises/viatge/
 
 The sky, stars and a single ribbon of aurora fade in over 3.35 seconds. One shooting star crosses about six seconds after opening. Each crossing is followed by 14–29 seconds of stillness in the starfield. The sky has roughly one star per 960 square CSS pixels, with 175 to 2,200 stars.
 
-The countdown sits at the bottom center, above the safe area. It targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC). The digits fade into focus in under a second, showing the time expected at 1.05 seconds. Ticking begins on the next whole second. Two persistent layers in each fixed-width Futura Medium digit slot blur in and out as a damped spring moves them vertically. Changes start from the right, 60 ms apart. Reduced motion skips the reveal and shows the current value immediately.
+The countdown sits at the bottom center, above the safe area. The type is 16 px on desktop and 14 px on phones, with less space below it on phones. It targets 29 December 2026 at 08:00 in Barcelona (07:00 UTC).
+
+The digits fade in place until 80 ms before the first tick, which falls on the first whole second after 1.5 seconds of page time. The opening shows the value due just before that tick. Two persistent layers in each fixed-width Futura Medium digit slot blur in and out as a damped spring moves them vertically. Changes start from the right, 60 ms apart. Reduced motion skips the reveal and shows the current value immediately.
 
 ## Rendering
 
