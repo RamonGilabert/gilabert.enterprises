@@ -67,6 +67,9 @@
     font-size: clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem);
     line-height: 1.2222;
   }
+  .invitation.centered {
+    font-size: clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem);
+  }
   .invitation.corners {
     --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
     --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
@@ -119,10 +122,10 @@
 <body>
 <main>
   <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem les tecles de l’1 al 4 per canviar la composició."></canvas>
-  <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
+  <h1 class="invitation abuela centered entering" aria-label="El Soparet de Nadal. Desembre 20 a les 18:00."><span>El Soparet</span><span>de Nadal</span><span>Desembre 20</span><span>a les 18:00</span></h1>
 </main>
 <template id="corners"><span>Desembre 20</span><span>El Soparet</span><span>De Nadal</span><span>A les 18:00</span></template>
-<template id="paired"><span>El Soparet</span><span>de Nadal</span><span>Desembre 20</span><span>a les 18:00</span></template>
+<template id="stack"><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></template>
 <script>
 (() => {
 'use strict';

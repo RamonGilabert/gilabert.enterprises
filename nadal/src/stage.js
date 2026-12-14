@@ -20,11 +20,11 @@ function chooseSurface() {
   return {canvas,gl};
 }
 const invitation=document.querySelector('.invitation');
-const stack=invitation?.innerHTML;
+const paired=invitation?.innerHTML;
 const {canvas,gl,render}=chooseSurface();
 let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
-let layout=1, compact=0;
+let layout=4, compact=1;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
 let guiding=!media.matches;

@@ -67,6 +67,9 @@
     font-size: clamp(1rem, min(1.875vw, 2.637vmin), 2.5rem);
     line-height: 1.2222;
   }
+  .invitation.centered {
+    font-size: clamp(.9375rem, min(1.39vw, 1.953125vmin), 1.75rem);
+  }
   .invitation.corners {
     --start: max(clamp(18px, 2.6vmin, 44px), env(safe-area-inset-left));
     --end: max(clamp(18px, 1.95vmin, 36px), env(safe-area-inset-right));
@@ -119,10 +122,10 @@
 <body>
 <main>
   <canvas id="fir" role="img" aria-label="Un avet fet de partícules. Arrossega per girar-lo. Prem la barra espaiadora per fer una pausa, F per veure’l a pantalla completa i T per plantar-lo i P per convertir les lletres en partícules. Prem les tecles de l’1 al 4 per canviar la composició."></canvas>
-  <h1 class="invitation entering" aria-label="Desembre 20, a les 18:00. Soparet de Nadal."><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></h1>
+  <h1 class="invitation abuela centered entering" aria-label="El Soparet de Nadal. Desembre 20 a les 18:00."><span>El Soparet</span><span>de Nadal</span><span>Desembre 20</span><span>a les 18:00</span></h1>
 </main>
 <template id="corners"><span>Desembre 20</span><span>El Soparet</span><span>De Nadal</span><span>A les 18:00</span></template>
-<template id="paired"><span>El Soparet</span><span>de Nadal</span><span>Desembre 20</span><span>a les 18:00</span></template>
+<template id="stack"><span>Desembre 20</span><span>A les 18:00</span><span>Soparet de Nadal</span></template>
 <script>
 (() => {
 'use strict';
@@ -1232,9 +1235,9 @@ function showLayout(next) {
   invitation.setAttribute('aria-label',next===1
     ? 'Desembre 20, a les 18:00. Soparet de Nadal.'
     : 'El Soparet de Nadal. Desembre 20 a les 18:00.');
-  if(next===1) invitation.innerHTML=stack;
+  if(next>=3) invitation.innerHTML=paired;
   else {
-    const template=document.getElementById(next===2 ? 'corners' : 'paired');
+    const template=document.getElementById(next===2 ? 'corners' : 'stack');
     invitation.replaceChildren(template.content.cloneNode(true));
   }
   if(motionAllowed() && !dotted) letters=revealLetters(true);
@@ -1264,12 +1267,12 @@ function revealLetters(switching=false) {
       if(char!==' ') glyphs.push(letter);
     }
     for(const glyph of glyphs) {
-      const blur=.18+Math.random()*1.02;
+      const blur=.55+Math.random()*2.05;
       const delay=switching ? Math.random()*110 : 620+row*195+Math.random()*1320;
       const length=switching ? 240+Math.random()*155 : 1550+Math.random()*1760;
       players.push(glyph.animate([
         { opacity:0,filter:'blur('+blur+'px)' },
-        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.18)+'px)',offset:.42 },
+        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.32)+'px)',offset:.42 },
         { opacity:1,filter:'blur(0px)' }
       ],{ delay,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' }));
     }
@@ -1402,11 +1405,11 @@ function chooseSurface() {
   return {canvas,gl};
 }
 const invitation=document.querySelector('.invitation');
-const stack=invitation?.innerHTML;
+const paired=invitation?.innerHTML;
 const {canvas,gl,render}=chooseSurface();
 let draw=render || softwareRenderer(canvas.getContext('2d',{alpha:false}));
 const media=matchMedia('(prefers-reduced-motion: reduce)');
-let layout=1, compact=0;
+let layout=4, compact=1;
 let view, t=0, previous=0, raf=0, paused=media.matches, lost=false;
 let intro=media.matches ? duration : 0;
 let guiding=!media.matches;

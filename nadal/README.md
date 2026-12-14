@@ -2,7 +2,7 @@
 
 [gilabert.enterprises/nadal/](https://gilabert.enterprises/nadal/)
 
-The opening starts black. Over 7.2 seconds, points appear near their branches as the tree turns 60 degrees and the surrounding sky fills in. A touch or click takes over the turn immediately while the points keep forming. The three lines of the invitation resolve independently in Graphik Condensed Regular. The page opens in the centered composition, with solid lettering at 90% opacity. There are no visible controls.
+The opening starts black. Over 7.2 seconds, points appear near their branches as the tree turns 60 degrees and the surrounding sky fills in. A touch or click takes over the turn immediately while the points keep forming. The page opens with small lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. There are no visible controls.
 
 ## Play
 
@@ -14,10 +14,10 @@ The opening starts black. Over 7.2 seconds, points appear near their branches as
 | Flick again in the same direction | Add momentum until the branches spread into a swirl |
 | Drag against the spin | Slow or reverse the rotation |
 | Click and release without dragging | Brake the trunk while the particles coast |
-| 1 | Original three-line Graphik Condensed layout (default) |
+| 1 | Original three-line Graphik Condensed layout |
 | 2 | Four corner labels |
 | 3 | Two lines on either side of the fir, paired at the top on narrow screens |
-| 4 | Centered title and date above and below a smaller fir with a full-viewport sky |
+| 4 | Centered title and date above and below a smaller fir with a full-viewport sky (default) |
 | T | Toggle the larger tree with its roots at the bottom of the viewport |
 | P | Toggle moving particle lettering in the current layout |
 | Space | Pause or resume |

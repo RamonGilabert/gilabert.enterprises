@@ -58,9 +58,9 @@ function showLayout(next) {
   invitation.setAttribute('aria-label',next===1
     ? 'Desembre 20, a les 18:00. Soparet de Nadal.'
     : 'El Soparet de Nadal. Desembre 20 a les 18:00.');
-  if(next===1) invitation.innerHTML=stack;
+  if(next>=3) invitation.innerHTML=paired;
   else {
-    const template=document.getElementById(next===2 ? 'corners' : 'paired');
+    const template=document.getElementById(next===2 ? 'corners' : 'stack');
     invitation.replaceChildren(template.content.cloneNode(true));
   }
   if(motionAllowed() && !dotted) letters=revealLetters(true);
@@ -90,12 +90,12 @@ function revealLetters(switching=false) {
       if(char!==' ') glyphs.push(letter);
     }
     for(const glyph of glyphs) {
-      const blur=.18+Math.random()*1.02;
+      const blur=.55+Math.random()*2.05;
       const delay=switching ? Math.random()*110 : 620+row*195+Math.random()*1320;
       const length=switching ? 240+Math.random()*155 : 1550+Math.random()*1760;
       players.push(glyph.animate([
         { opacity:0,filter:'blur('+blur+'px)' },
-        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.18)+'px)',offset:.42 },
+        { opacity:.12+Math.random()*.53,filter:'blur('+(blur*.32)+'px)',offset:.42 },
         { opacity:1,filter:'blur(0px)' }
       ],{ delay,duration:length,easing:'cubic-bezier(.24,.08,.24,1)',fill:'backwards' }));
     }
