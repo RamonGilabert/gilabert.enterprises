@@ -1,6 +1,6 @@
 # Viatge
 
-Public page: https://gilabert.enterprises/viatge/
+The public page is https://gilabert.enterprises/islandia/. Links to the old /viatge/ address redirect here.
 
 The sky, stars and a single ribbon of aurora fade in over 3.35 seconds. One shooting star crosses about six seconds after opening. Each crossing is followed by 14–29 seconds of stillness in the starfield. The sky has roughly one star per 960 square CSS pixels, with 175 to 2,200 stars.
 
@@ -18,10 +18,10 @@ The digits fade in place until 80 ms before the first tick, which falls on the f
 - Reduced motion skips the opening and shooting stars, slows the sky, and reduces the displacement. Space toggles ambient motion and arrow keys nudge the glow when the canvas has focus.
 - If WebGL is unavailable, a still of the shader fills the viewport.
 
-Run `node viatge/verify.cjs` for scheduling, pointer, resource and rendering-budget checks. These use a strict mock GL context; inspect the actual page for GPU/browser verification.
+Run `node islandia/verify.cjs` for scheduling, pointer, resource and rendering-budget checks. These use a strict mock GL context; inspect the actual page for GPU/browser verification.
 
 ## Every visual update
 
-Keep this route and update the existing page. Render the 1200 × 630 sharing image at the end of the opening (u_time = 12, u_intro = 1, zero displacement, no meteor). Use the first 12 characters of the SHA-256 hash of sky.js for `og-viatge-<shader-hash>.jpg` and `sky.js?v=<shader-hash>`. Update all three sharing metadata URLs and the CSS fallback. Commit the source, image and metadata together.
+Keep this route and update the existing page. Render the 1200 × 630 sharing image at the end of the opening (u_time = 12, u_intro = 1, zero displacement, no meteor). Use the first 12 characters of the SHA-256 hash of sky.js for `og-islandia-<shader-hash>.jpg` and `sky.js?v=<shader-hash>`. Update all three sharing metadata URLs and the CSS fallback. Commit the source, image and metadata together.
 
 The sharing image contains only the shader, with no typography or interface elements.

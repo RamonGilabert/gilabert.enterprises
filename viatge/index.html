@@ -2,120 +2,16 @@
 <html lang="ca">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#060a12">
-  <meta name="color-scheme" content="dark">
   <title>Viatge</title>
-  <meta name="description" content="La llum del nord sota un cel estrellat.">
-  <link rel="canonical" href="https://gilabert.enterprises/viatge/">
-  <link rel="icon" type="image/svg+xml" href="/viatge/favicon.svg">
-  <meta property="og:type" content="website">
-  <meta property="og:locale" content="ca_ES">
-  <meta property="og:site_name" content="Gilabert Enterprises">
+  <link rel="canonical" href="https://gilabert.enterprises/islandia/">
   <meta property="og:title" content="Viatge">
-  <meta property="og:description" content="La llum del nord sota un cel estrellat.">
-  <meta property="og:url" content="https://gilabert.enterprises/viatge/">
-  <meta property="og:image" content="https://gilabert.enterprises/viatge/og-viatge-6b58437784bb.jpg">
-  <meta property="og:image:secure_url" content="https://gilabert.enterprises/viatge/og-viatge-6b58437784bb.jpg">
-  <meta property="og:image:type" content="image/jpeg">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Una aurora verda i blava entre estrelles.">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Viatge">
-  <meta name="twitter:description" content="La llum del nord sota un cel estrellat.">
-  <meta name="twitter:image" content="https://gilabert.enterprises/viatge/og-viatge-6b58437784bb.jpg">
-  <style>
-    :root { color-scheme: dark; background: #060a12; }
-    * { box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; margin: 0; overscroll-behavior: none; }
-    html { overflow: hidden; }
-    #view {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      /* The display already includes the notch. Keep the extra side pixels
-         from widening the page when the phone rotates. */
-      overflow-x: clip;
-      --extra-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
-      --extra-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
-    }
-    /* Extend only the artwork. The middle of #view stays at the visible center. */
-    #sky, canvas[hidden] + .still, noscript {
-      position: absolute;
-      left: calc(0px - var(--extra-x));
-      top: calc(0px - var(--extra-y));
-      width: calc(100% + 2 * var(--extra-x));
-      height: calc(100% + 2 * var(--extra-y));
-    }
-    canvas { display: block; touch-action: none; outline-offset: -6px; }
-    canvas:focus:not(:focus-visible) { outline: none; }
-    canvas[hidden] { display: none; }
-    canvas[hidden] + .still, noscript { background: #060a12 url(./og-viatge-6b58437784bb.jpg) center / cover no-repeat; }
-    @media (pointer: coarse), (max-width: 500px) {
-      @supports (height: 100dvh) {
-        /* Real document content above and below the frame lets Safari reveal
-           the same continuous sky beneath its translucent controls. */
-        html {
-          --sky-margin: max(112px, env(safe-area-inset-top, 0px),
-            100lvh - 100svh + env(safe-area-inset-bottom, 0px));
-          overflow-y: auto;
-          scroll-snap-type: y mandatory;
-          scrollbar-width: none;
-        }
-        html::-webkit-scrollbar { display: none; }
-        body { height: auto; padding-block: var(--sky-margin); }
-        #view {
-          height: 100dvh;
-          --extra-y: var(--sky-margin);
-          scroll-snap-align: start;
-        }
-      }
-    }
-    #countdown {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: max(clamp(1.5rem, 5vh, 3.5rem), calc(env(safe-area-inset-bottom, 0px) + 1.25rem));
-      margin: 0 auto;
-      display: flex;
-      width: max-content;
-      height: 1em;
-      color: #e5e5e5;
-      font-size: 1rem;
-      pointer-events: none;
-      -webkit-user-select: none;
-      user-select: none;
-    }
-    @media (max-width: 600px), (pointer: coarse) and (max-height: 500px) {
-      #countdown {
-        font-size: .875rem;
-        bottom: max(clamp(1rem, 3.5vh, 2rem), calc(env(safe-area-inset-bottom, 0px) + .625rem));
-      }
-    }
-    #countdown span { position: relative; width: .75em; }
-    #countdown .colon { width: .44em; }
-    #countdown svg {
-      position: absolute;
-      top: 0;
-      left: calc(50% - .5em);
-      width: 1em;
-      height: 1em;
-      fill: currentColor;
-      transform: translate3d(0, 0, 0);
-      will-change: transform;
-    }
-  </style>
+  <meta property="og:url" content="https://gilabert.enterprises/islandia/">
+  <meta property="og:image" content="https://gilabert.enterprises/islandia/og-islandia-6b58437784bb.jpg">
+  <style>html { background: #060a12; color-scheme: dark; }</style>
+  <script>location.replace('/islandia/' + location.search + location.hash);</script>
+  <meta http-equiv="refresh" content="0; url=/islandia/">
 </head>
-<body>
-  <main id="view">
-    <canvas id="sky" tabindex="0" aria-label="Aurora sota un cel estrellat. Mou el ratolí, arrossega un dit o prem les fletxes per desplaçar suaument la llum. La barra espaiadora pausa el moviment."></canvas>
-    <div class="still" aria-hidden="true"></div>
-    <noscript></noscript>
-    <div id="countdown" role="timer" aria-live="off"></div>
-  </main>
-  <script defer src="./countdown.js?v=43a1f61d1c97"></script>
-  <script src="./sky.js?v=6b58437784bb"></script>
-</body>
+<body><noscript><a href="/islandia/">Viatge</a></noscript></body>
 </html>
