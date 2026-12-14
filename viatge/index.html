@@ -35,6 +35,9 @@
       position: relative;
       width: 100%;
       height: 100%;
+      /* The display already includes the notch. Keep the extra side pixels
+         from widening the page when the phone rotates. */
+      overflow-x: clip;
       --extra-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
       --extra-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
     }
