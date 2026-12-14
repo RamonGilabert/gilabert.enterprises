@@ -4,6 +4,8 @@
 
 The opening starts black. Over 7.2 seconds, points appear near their branches and the surrounding sky fills in. The tree turns 45 degrees between 1.8 and 9 seconds, slowing to a stop after the branches have formed. Most points stay crisp, with a softer edge on a few needles and nearby motes. A touch or click takes over the turn immediately while the points keep forming. The page opens with small CS Abuela Regular lettering above and below the tree. Each letter comes into focus independently. Solid lettering settles at 90% opacity. Phone layouts use a 9% larger tree and 4.5% larger lettering than the base design. On short screens the tree scale is capped to protect the title and date. The mobile document includes extra moving sky above and below the frame so translucent controls can sit over it. The browser determines which parts of the page are visible behind its controls. There are no visible controls.
 
+The [sharing image](og-nadal.png) is a 1200 × 630 render of the particle tree. The title and event time are in the page metadata so the art can be cropped to a square. The [touch icon](apple-touch-icon.png) uses a separate 180 × 180 render.
+
 ## Play
 
 | Gesture | Effect |
