@@ -269,14 +269,16 @@ float smoothMax(float a,float b,float k) {
 }
 float smoothMin(float a,float b,float k) { return -smoothMax(-a,-b,k); }
 vec4 volumeNoise(vec3 p) { return textureLod(uCloud,p,0.)-.5; }
-`,
-"finish": String.raw`vec3 film(vec3 x) {
-    return (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
-}
+// Optical depth of the loose sand in front of the storm. Use the same
+// extinction for light from a grain and for light from the background.
 vec2 densityOf(vec4 v){
     float gust=uSquall.y;
     vec2 strength=vec2(.71,1.05)*(.54+.86*gust)*uSquall.w;
     return strength*(.074+v.rg*v.rg*(1.13+1.54*v.rg)+1.33*v.ba);
+}
+`,
+"finish": String.raw`vec3 film(vec3 x) {
+    return (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
 }
 vec3 blowingSand(vec3 base,vec3 dir) {
     vec2 at=veilUV(uv);
@@ -347,12 +349,16 @@ void main() {
 `,
 "grain": String.raw`out vec2 footprint;
 flat out vec4 pigment;
-flat out float stretch;
-void main(){
+flat out vec4 shape;
+flat out vec4 lighting;
+flat out vec3 facet;
+
+void main() {
     int nx=textureSize(uGrains,0).x;
     ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
     vec3 seed=particleSeed(index);
     vec3 rand=hash3(vec3(index,117));
+    vec3 rock=hash3(vec3(index,308));
     vec4 state=texelFetch(uGrains,index,0);
     vec2 pos=state.xy;
     float z=state.z;
@@ -361,61 +367,114 @@ void main(){
     vec4 a=grainsAt(q),b=gritAt(q,a);
     float concentration=packetLoad(a,b);
     vec2 velocity=trajectory(index,state)*uSize;
-    float speed=max(.00001,length(velocity));
+    float speed=length(velocity);
     vec2 axis=speed<.00002?vec2(1.,0.):velocity/speed;
-    float defocus=1.-smoothstep(.074,.218,z);
-    // A few coarser grains and a much larger population of fine sand.
-    // The shutter spans part of an exposure. Grains near the eye go soft.
+    vec2 across=perp(axis);
+    vec2 ray=frame(pos);
+    vec3 view=normalize(vec3(ray,1.));
+    vec3 key=sun();
+
+    // Turn a mineral fragment about its own fixed oblique axis. Its age
+    // advances with the wind, so a pause also freezes the turning facets.
     float coarse=pow(seed.y,5.);
+    float phase=TAU*rand.y+state.w*(13.+33.*seed.x)*(1.-.33*coarse)+.38*energy;
+    float inclination=1.72*rock.x-.86;
+    vec2 pole=vec2(cos(TAU*rock.y),sin(TAU*rock.y));
+    vec3 edge=vec3(pole*inclination,sqrt(1.-sq(inclination)));
+    vec3 normal=cos(phase)*edge+sin(phase)*vec3(perp(pole),0.);
+    vec3 tangent=cos(phase)*vec3(perp(pole),0.)-sin(phase)*edge;
+    vec2 projected=normal.xy-ray*normal.z;
+    projected*=inversesqrt(.08+dot(projected,projected));
+    vec2 face=vec2(dot(projected,axis),dot(projected,across));
+
+    // Project an unequal pair of radii. Convolve the footprint with the
+    // pixel filter and the circle of confusion before the shutter sweep.
     float aperture=uSize.y/1030.;
-    float size=(.066+.233*coarse+.171*pow(seed.y,24.))/max(.081,z)*aperture;
-    float radius=.653+size+defocus*(1.36+1.75*seed.z)*aperture;
-    float shutter=mix(.0048,.0123,rand.y)*pow(uWind,.70);
-    float lengthPx=min(.037*uSize.y,.5*speed*shutter);
-    stretch=lengthPx/radius;
-    float e=visibleFraction(state);
+    float size=(.086+.051*rand.z+.225*coarse+.235*pow(seed.y,24.))*aperture/max(.074,z);
+    float blur=max(0.,.416/max(.065,z)-1.81)*aperture;
+    // The quartic kernel covers almost the same area at every subpixel
+    // location at this minimum radius, preventing flicker in the distance.
+    float filter2=sq(1.024)+blur*blur;
+    float base2=sq(1.27*size);
+    float resolved=base2/(base2+filter2);
+    float elongation=.37+1.26*rock.z;
+    vec2 variance=vec2(filter2)+base2*(.81+elongation*face*face);
+    float skew=base2*elongation*face.x*face.y;
+    float shear=skew/variance.y;
+    vec2 radii=sqrt(vec2(variance.x-skew*shear,variance.y));
+    float shutter=mix(.0038,.0084,rand.y)*pow(uWind,.70);
+    float sweep=.5*speed*shutter;
+    float lengthPx=sweep*inversesqrt(1.+sq(sweep/(.029*uSize.y)));
+    float stretch=max(.015,lengthPx/radii.x);
+    float opacity=visibleFraction(state)*(.31+.49*rand.x+.34*coarse)
+                 *(.95+.53*energy)*min(1.,.92*size/radii.y+.292);
+    opacity*=mix(1.035,.956,smoothstep(.07,.55,resolved));
+    opacity*=1.-.63*blur*blur/(base2+filter2);
+
+    // Keep the grain inside its strand and fade it behind intervening dust.
     vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
-    // Emphasize particles embedded in the front of each sunlit fold.
-    // A small population still passes very close to the lens.
-    // Extinction-weighted depth describes a soft front. Allow grains
-    // inside the illuminated outer fold to remain visible.
     float visibility=smoothstep(-.245,.095,light.w-z);
-    float depthFraction=z/max(.36,light.w+.086);
-    float fold=smoothstep(.37,.96,depthFraction);
+    float fold=smoothstep(.37,.96,z/max(.36,light.w+.086));
     float forward=1.-.58*smoothstep(.42,1.48,z);
-    float opacity=e*visibility*(.31+.49*rand.x+.34*coarse)
-                 *(.95+.53*energy)*min(1.,.80*size/radius+.19);
-    opacity*=forward*(1.-.45*defocus);
-    opacity*=1./sqrt(1.+.097*stretch);
     vec4 fog=textureLod(uVeil,veilUV(pos),0.);
-    vec4 medium=atPoint(uShadow,vec3(frame(pos),1.)*(z/frontScale));
+    vec4 medium=atPoint(uShadow,vec3(ray,1.)*(z/frontScale));
     float dust=mix(fog.r+.52*fog.b,fog.g+.52*fog.a,smoothstep(airDepth.x,airDepth.y,z));
     dust=mix(dust,smoothstep(-.244,.084,medium.b),.77*smoothstep(.38*frontScale,.93*frontScale,z));
     float cloud=sat(.39*concentration+1.20*dust+.17*energy+.14*fold);
-    float illuminated=exp(-.128*medium.r);
-    // Dense strands carry many visible grains while adjacent air can clear.
     float gather=smoothstep(.12,.8,.77*concentration+.79*dust);
-    float gust=uSquall.x;
-    opacity*=(.12+1.46*cloud*sqrt(cloud))*(.36+1.03*gather)*(.89+.3*gust+.12*uSquall.z);
-    opacity*=exp(-.91*dust*sat(z*1.7)*(.72+uSquall.y));
-    float shine=smoothstep(.495,.964,seed.z);
-    float glint=pow(rand.z,7.)*(.83+.34*sin(8.*uTime+rand.y*TAU));
-    vec3 reflected=vec3(.53,.23,.075)*(.076+.77*illuminated);
-    vec3 scatter=reflected+.87*light.rgb+vec3(.611,.28,.1)*glint*(.18+.92*illuminated);
-    vec3 c=mix(vec3(.007,.0034,.0017)+.065*light.rgb+.097*reflected,scatter,shine);
-    c=mix(c,light.rgb,.27*fold);
-    pigment=vec4(c,min(.85,opacity*uGrain));
+    opacity*=(.12+1.46*cloud*sqrt(cloud))*(.36+1.03*gather)*(.89+.3*uSquall.x+.12*uSquall.z);
+    vec2 through=smoothstep(airDepth-vec2(.136,.156),airDepth+vec2(.136,.156),vec2(z));
+    float haze=dot(densityOf(fog),through);
+    opacity*=visibility*forward*exp(-.47*haze-.53*dust*sat(z*1.7)*(.72+uSquall.y));
+
+    // Transmitted light through pale quartz, diffuse light on the rough
+    // faces and a small directional reflection where a facet lines up.
+    float clear=smoothstep(.414,.974,seed.z);
+    float facing=abs(dot(view,normal));
+    float sunward=abs(dot(key,normal));
+    float exposed=exp(-.124*medium.r-.078*medium.g);
+    vec3 halfVec=(key-view)*inversesqrt(.00001+dot(key-view,key-view));
+    float gloss=pow(abs(dot(halfVec,normal)),28.)+.51*pow(abs(dot(halfVec,tangent)),48.);
+    float sky=.052+.948*exposed;
+    vec3 mineral=mix(vec3(.466,.182,.051),vec3(.607,.354,.162),rock.x);
+    vec3 transmitted=light.rgb*(.081+.733*clear);
+    float diffuse=.032+.070*sunward;
+    vec3 body=vec3(.006,.0026,.0013)+transmitted+
+              mineral*sky*(diffuse+clear*(.487+.407*facing));
+    vec3 glint=vec3(.924,.623,.302)*exposed*gloss*(.12+.92*sq(rand.z))*(.29+.71*clear);
+    body=mix(body+glint,light.rgb,.215*fold);
+    // Retain a readable glint on the longest sweeps. Compute this once
+    // per vertex instead of raising a power at each covered pixel.
+    float exposure=pow(1.+2.35*stretch*stretch,.316);
+    pigment=vec4(body,min(.87,opacity*uGrain)*exposure);
+
+    // Rotate the sun and a chipped edge into the frame of the actual path.
+    vec2 toward=key.xy-ray*key.z;
+    toward*=inversesqrt(.0001+dot(toward,toward));
+    vec2 dir=vec2(dot(toward,axis),dot(toward,across));
+    float detail=sqrt(resolved);
+    // A rough light-facing shoulder is visible even on dark grit.
+    facet=mineral*sky*(.229+.58*clear)*detail+glint;
+    lighting=vec4(dir,detail,dot(face,dir));
+    shape=vec4(stretch,resolved,face.x,face.y);
     vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
-    vec2 halfExtent=vec2(lengthPx+1.52*radius,1.52*radius);
-    vec2 shift=corner*halfExtent;
-    footprint=shift/radius;
-    pos+=(axis*shift.x+perp(axis)*shift.y)/uSize;
+    vec2 offset=corner*vec2(lengthPx+radii.x,radii.y);
+    footprint=offset/radii;
+    offset.x+=shear*offset.y;
+    pos+=(axis*offset.x+across*offset.y)/uSize;
     gl_Position=vec4(pos*2.-1.,0.,1.);
 }
 `,
 "integrate": String.raw`// Each grain has a position in the camera frustum and an age. Advance depth
 // first, then project onto the new ray. Re-seed departures in the volume to
 // avoid build-up along the edges when the wind is aimed directly at the eye.
+// Convert the local perspective derivative back into world velocity,
+// advance in space, then project. The denominator shrinks on approach.
+vec3 advance(vec3 start,vec3 at,vec3 velocity,float dt){
+    vec2 lateral=velocity.xy*max(.055,at.z)/focal()+frame(at.xy)*velocity.z;
+    vec3 p=vec3(frame(start.xy),1.)*start.z+dt*vec3(lateral,velocity.z);
+    return vec3(project(p),p.z);
+}
 void main(){
     ivec2 index=ivec2(gl_FragCoord.xy);
     vec3 seed=particleSeed(index);
@@ -427,6 +486,16 @@ void main(){
         vec3 a=hash3(vec3(index,3.+mod(uFrame,1048576.)));
         vec3 b=hash3(vec3(index,211.+mod(uFrame,1048576.)));
         last=vec4(a.xy*1.096-.048,.135+1.385*pow(a.z,.794),0.);
+        // Replace some departures with particles entering from deeper in
+        // the storm. Their full route through the focus plane is visible.
+        // Favor the central rays slightly when coming straight at the eye.
+        float axial=1.-smoothstep(.025,.24,length(uVelocity.xy-lensShift()*uVelocity.z));
+        if(uOptions.y<.5 && b.z<.395*axial) {
+            float launch=.763+.629*a.z;
+            float radius=length(last.xy-.5);
+            float spread=.57+.31*smoothstep(.06,.71,radius);
+            last.xyz=vec3(.5+(last.xy-.5)*spread,launch);
+        }
         if(outside && uOptions.y<.5 && uVelocity.z>-.192){
             if(abs(uVelocity.x)>abs(uVelocity.y))last.x=uVelocity.x>0.?-.037:1.037;
             else last.y=uVelocity.y>0.?-.037:1.037;
@@ -437,9 +506,9 @@ void main(){
     vec3 v=carrier(last.xy,last.z,flow);
     // Midpoint integration keeps the path inside small, rapidly turning
     // vortices, even when presentation frames are far apart.
-    vec3 mid=last.xyz+v*(.5*uDt)/vec3(uAspect,1.,1.);
+    vec3 mid=advance(last.xyz,last.xyz,v,.5*uDt);
     vec3 speed=carrier(mid.xy,mid.z,airAt(mid.xy,mid.z));
-    vec3 p=last.xyz+speed*uDt/vec3(uAspect,1.,1.);
+    vec3 p=advance(last.xyz,mid,speed,uDt);
     if(uStir>0. && flow.w>.001 && uDt>0.){
         // Reconcile the forward trajectory with the actual displacement of
         // the material map. This includes wake decay and numerical diffusion.
@@ -721,7 +790,7 @@ uniform vec4 uMouse, uMotion, uOptions;
 // pointer coordinates are in world units. Move the dense suspended
 // sand closer without changing the speed or sizes of the grains.
 const float frontScale=.697;
-const vec2 airDepth=vec2(.222,.447);
+const vec2 airDepth=vec2(.244,.475);
 vec3 frontTravel(){return uTravel/frontScale;}
 const float PI = 3.141592654;
 const float TAU = 6.283185307;
@@ -777,17 +846,16 @@ vec3 rollField(vec3 material, bool derivative) {
     float c=cos(a),s=sin(a);
     vec3 p=v.bag;
     vec3 q=vec3(v.g,v.a,-v.b);
-    float amplitude=.186*uStrength;
+    float amplitude=.127*uStrength;
     vec3 roll=amplitude*(derivative?1.316*(c*p-s*q):(s*p+c*q));
-    // Two nearly horizontal transverse waves sweep through the same
-    // material. Their tangent velocities shear the incoming wind and
-    // prevent a fixed radial pattern, even in a head-on storm.
+    // Retain the small rolls that break up the radial streaks without
+    // letting a passing wave drag the center of expansion sideways.
     vec3 phase=vec3(dot(material,vec3(.28,6.97,1.8)),
                     dot(material,vec3(-1.04,15.72,3.1)),
                     dot(material,vec3(6.6,1.24,-.94)));
     vec3 rate=vec3(2.33,-2.85,2.14);
     phase+=rate*uTime+vec3(.19,2.21,1.3)+1.48*v.bga;
-    vec3 wave=(derivative?rate*cos(phase):sin(phase))*vec3(.048,.019,.024)*uStrength;
+    vec3 wave=(derivative?rate*cos(phase):sin(phase))*vec3(.023,.010,.016)*uStrength;
     return roll+vec3(wave.x+wave.y,wave.z+.073*wave.y,-.27*wave.x+.4*wave.z);
 }
 vec3 sun() {
@@ -837,13 +905,41 @@ const ivec3 X=ivec3(1,0,0), Y=ivec3(0,1,0), Z=ivec3(0,0,1);
 precision highp float;
 in vec2 footprint;
 flat in vec4 pigment;
-flat in float stretch;
+flat in vec4 shape;
+flat in vec4 lighting;
+flat in vec3 facet;
 out vec4 result;
-void main(){
-    vec2 delta=vec2(max(0.,abs(footprint.x)-stretch),footprint.y);
-    float u=footprint.x/(1.+stretch);
-    float a=pigment.a*exp(-2.35*dot(delta,delta)-.81*u*u)*(.94+.24*u);
-    result=vec4(pigment.rgb*a,a);
+
+void main() {
+    // Integrate a softened grain over the fraction of the shutter during
+    // which it covers this pixel. The moments avoid sampling a row of dots.
+    float y=footprint.y;
+    float h=shape.x, sharp=shape.y;
+    float r2=max(0.,1.-y*y);
+    float r=sqrt(r2);
+    float bevel=sharp*.48;
+    float lo=min(0.,-r+bevel*max(0.,r-.51+shape.z*y));
+    float hi=max(0., r-bevel*max(0.,r-.67-shape.w*y));
+    vec2 range=clamp(footprint.x+vec2(-h,h),lo,hi);
+    float width=range.y-range.x;
+    float x=.5*(range.y+range.x);
+    float w2=width*width;
+    float m2=x*x+w2/12.;
+    float m4=x*x*(x*x+.5*w2)+w2*w2/80.;
+    float k=mix(r2*r2-2.*r2*m2+m4,r2-m2,.81*sharp);
+    float coverage=.5*width/h;
+    // A softly opening shutter puts the exposure near the actual grain,
+    // fading at both ends. Wide near-lens blur takes precedence over edges.
+    float t=(footprint.x-x)/(h+.38);
+    float pulse=max(0.,1.-t*t);
+    float shutter=mix(1.,pulse*(1.21+.29*shape.z*t),h/(h+.59));
+    float a=min(.92,pigment.a*max(0.,k)*coverage*shutter);
+    float side=dot(vec2(x,y),lighting.xy)+.12*t*shape.w;
+    float ridge=smoothstep(.055,.71,side+.23*lighting.w);
+    float face=dot(vec2(x,y),shape.zw);
+    float tone=.82*side+.12*smoothstep(-.13,.13,face)-.153;
+    vec3 color=pigment.rgb*max(.24,1.+lighting.z*tone)+facet*ridge;
+    result=vec4(color*a,a);
 }
 `,
 "temporal": String.raw`#ifdef PHONE
@@ -891,7 +987,9 @@ void main() {
         return;
     }
     vec4 air=airAt(uv,z);
-    vec2 delta=carrier(uv,z,air).xy*uDt/vec2(uAspect,1.);
+    vec3 movement=carrier(uv,z,air);
+    float dt=uDt*z/max(.25*frontScale,z-movement.z*uDt);
+    vec2 delta=movement.xy*dt/vec2(uAspect,1.);
     vec4 last=texture(uPrev,uv-delta);
     vec2 e=1./uSize;
     vec3 m=vec3(0.),m2=vec3(0.);
@@ -904,13 +1002,13 @@ void main() {
     vec3 r=1.76*sigma+vec3(.004,.0018,.0008);
     vec3 prior=clamp(last.rgb,m-r,m+r);
     float high=sat(air.w*1.16+length(air.xyz)*1.7);
-    float mismatch=smoothstep(.08,.65,abs(last.w-z)/z);
+    float mismatch=smoothstep(.08,.65,abs(last.w+movement.z*uDt-z)/z);
     float keep=mix(.857,.44,high)-mismatch*.18;
     float residual=smoothstep(.042,.26,sigma.r/(.039+m.r));
     vec3 color=mix(cur.rgb,m,.32+.10*high+.461*residual);
     vec2 inside=min(uv-delta,1.-uv+delta)*vec2(uAspect,1.);
     float prev=smoothstep(.001,.024,min(inside.x,inside.y));
-    result=vec4(mix(color,prior,min(keep,uOptions.x)*prev),mix(cur.w,last.w,.45*prev));
+    result=vec4(mix(color,prior,min(keep,uOptions.x)*prev),mix(cur.w,last.w+movement.z*uDt,.45*prev));
 }
 
 #endif
@@ -957,31 +1055,30 @@ const int taps=5;
 vec2 sheet(float depth, float spanZ, bool front) {
     vec2 v=fromVeil(uv);
     vec4 flow=airAt(v,depth);
-    vec2 velocity=carrier(v,depth,flow).xy;
+    vec3 speed=carrier(v,depth,flow);
+    vec2 velocity=speed.xy;
     vec2 material=vec2(0.);
-    // Anchor the stratified offsets in the moving material. Large,
-    // independently jittered depth samples shimmer when quickly moving
-    // sand reveals a new region before the old frame can be reused.
+    // Keep the depth lattice continuous as a bank crosses the lens.
     vec3 q=materialAt(v,depth);
     vec4 a=grainsAt(q),b=gritAt(q,a);
-    vec2 jitter=clamp(.47*a.ba+.16*b.ba,vec2(-.21),vec2(.21));
+    // Each depth sample moves toward the eye with the material. It fades
+    // to zero weight at both ends, so wrapping the interval stays continuous.
+    float stride=spanZ/float(taps);
+    float phase=fract(uTravel.z/stride+.337*a.b+.193*a.a)-.5;
     float weight=0.;
     for(int j=0;j<taps;j++){
-        // Stagger samples within the interval to avoid parallel echoes
-        // in a steep density gradient. Feather the ends of both regions.
-        float offset=(float(j)+.5+jitter.x)/float(taps)-.5;
-        jitter=vec2(jitter.y,-jitter.x);
+        float offset=(float(j)+.5+phase)/float(taps)-.5;
         float z=depth+spanZ*offset;
-        float w=1.-2.37*offset*offset;
+        float w=1.-smoothstep(.18,.5,abs(offset));
         weight+=w;
         vec3 here=materialAt(v,z);
         vec4 grains=grainsAt(here);
         vec3 p=here+.102*vec3(grains.ga,grains.b);
-        p.y+=.102*p.x+.052*p.z+.033*grains.r;
-        vec4 bank=volumeNoise(p*vec3(.526,2.72,.691)+vec3(.641,.886,.137));
+        p.y+=.102*p.x+.052*p.z+.053*grains.r-.049*grains.a;
+        vec4 bank=volumeNoise(p*vec3(.809,2.26,.886)+vec3(.641,.886,.137));
         vec3 r=here+.083*vec3(bank.ba,grains.a)+.065*vec3(grains.ba,grains.g);
-        r.y+=.066*r.x+.024*r.z;
-        vec4 edge=volumeNoise(r*vec3(1.61,7.4,2.19));
+        r.y+=.066*r.x+.024*r.z+.055*bank.a;
+        vec4 edge=volumeNoise(r*vec3(2.27,6.42,2.56));
         float band=.311+.67*grains.r+.42*grains.b+1.13*bank.r+.56*bank.g;
         float ridge=band+.66*edge.r+.35*edge.g;
         material+=w*vec2(smoothstep(-.008,.835,ridge),sat(.37+bank.b+1.3*edge.r+.62*grains.g));
@@ -995,7 +1092,7 @@ vec2 sheet(float depth, float spanZ, bool front) {
     // Smaller strings of moving grains catch light along the rolled edge.
     vec3 thread=q+.057*vec3(a.gb,a.r)+.018*vec3(b.ba,b.r);
     thread.y+=.065*thread.x+.052*thread.z;
-    vec4 stringer=volumeNoise(thread*vec3(1.83,10.65,2.23)+.62);
+    vec4 stringer=volumeNoise(thread*vec3(2.48,9.15,2.63)+.62);
     float band=smoothstep(-.31,.42,.73*a.r+.43*a.b+1.53*stringer.r+.75*stringer.g+.16*grit);
     float mass=material.x*(.66+.36*band+.25*grit+.49*flow.w);
     float strands=(.14+.86*grit)*(.71*material.y+.38*band);
@@ -1007,7 +1104,10 @@ vec2 sheet(float depth, float spanZ, bool front) {
     strands+=powder*(.21+.31*flow.w)+.19*flow.w;
     // Transport the accumulated grains through this interval. The dust
     // changes faster when air passes through the interval head-on.
-    vec2 departure=uv-velocity*uDt/veilSpan();
+    // Follow the previous position at its previous depth. The incoming
+    // material was farther from the eye and closer to the center.
+    float dt=uDt*depth/max(.065,depth-speed.z*uDt);
+    vec2 departure=uv-velocity*dt/veilSpan();
     vec2 extent=velocity*min(.009,uDt*.26)/veilSpan();
     vec4 trail=.62*textureLod(uVeil,departure,0.)
                +.19*textureLod(uVeil,departure-extent,0.)
@@ -1016,7 +1116,7 @@ vec2 sheet(float depth, float spanZ, bool front) {
     vec2 inbound=mix(1.-departure,departure,greaterThan(velocity,vec2(0.)));
     inbound*=veilSpan();
     float keep=smoothstep(.001,.024,min(inbound.x,inbound.y))*(1.-uOptions.y);
-    vec2 rate=vec2(6.76,5.21)+abs(uVelocity.z)*vec2(8.77,6.6);
+    vec2 rate=vec2(6.76,5.21)+abs(uVelocity.z)*vec2(4.54,3.87);
     return mix(vec2(mass,strands),old,keep*exp(-uDt*rate));
 }
 void main(){
@@ -1090,9 +1190,9 @@ class Sandstorm {
     this.programs={};this.textures={};
     this.time=0;this.frame=0;this.mode=0;this.wind=1;this.glow=1;this.strength=1;this.grain=1;
     this.squall=[0, 0, 0, 0];
-    // Start with wind coming out of the light past the left of the lens.
-    // Steering to the middle gives a straight, head-on wind.
-    this.target=[mobile ? -.355 : -.432,-.044];this.aim=this.target.slice();
+    // Travel through the storm along the ray at the middle of the view.
+    // Steering tilts this relative velocity, preserving existing particles.
+    this.target=[0,0];this.aim=this.target.slice();
     this.travel=[0,0,0];this.velocity=[0,0,-.326];this.traced=0;
     this.jitter=[0,0];this.options=[0,0,0,0];this.mouse=[-1,-1,-1,-1];this.motion=[0,0,0,0];
     this.grid=[128,96,12,8];this.dt=0;
@@ -1271,7 +1371,10 @@ class Sandstorm {
     const g=(.84+.54*gust+.039*s(6.65*t)+.022*s(13.71*t));
     this.squall=[gust,load,intensity,1+.246*intensity];
     const speed=.341*Math.sin(angle)*g/Math.max(1e-8,r);
-    const z=-.554*Math.cos(angle)*g;
+    // A steady forward component carries us through lulls between gusts.
+    // The asymmetric portrait framing needs its principal ray offset in XY.
+    const forward=Math.cos(angle);
+    const z=-forward*(.576*g+.203*forward*forward);
     this.velocity=[a[0]*speed+this.lens[1]*z,a[1]*speed+this.lens[2]*z,z];
     const elapsed=this.time-this.traced;
     this.traced=this.time;
