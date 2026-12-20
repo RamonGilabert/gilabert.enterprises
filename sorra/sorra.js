@@ -1035,9 +1035,10 @@ class Sandstorm {
       return h;
     };
     const program=g.createProgram();
-    if(this.mobile)defines="#define PHONE 1\n"+defines;
-    const source=[GLSL.shared,defines,...includes.map(k=>GLSL[k]),GLSL[name]].join("\n");
-    const vertexSource=vertex?[GLSL.shared.replace("in vec2 uv;","").replace("layout(location=0) out vec4 result;",""),defines,...includes.map(k=>GLSL[k]),GLSL[vertex]].join("\n"):GLSL.triangle;
+    // The shared lens helpers and the material code need the same defines.
+    const common=this.mobile ? GLSL.shared.replace("#version 300 es","#version 300 es\n#define PHONE 1") : GLSL.shared;
+    const source=[common,defines,...includes.map(k=>GLSL[k]),GLSL[name]].join("\n");
+    const vertexSource=vertex?[common.replace("in vec2 uv;","").replace("layout(location=0) out vec4 result;",""),defines,...includes.map(k=>GLSL[k]),GLSL[vertex]].join("\n"):GLSL.triangle;
     const vs=compile(g.VERTEX_SHADER,vertexSource),fs=compile(g.FRAGMENT_SHADER,vertex?GLSL[name]:source);
     g.attachShader(program,vs); g.attachShader(program,fs);
     g.linkProgram(program);g.deleteShader(vs);g.deleteShader(fs);
