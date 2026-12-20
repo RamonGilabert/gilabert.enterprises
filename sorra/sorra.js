@@ -38,7 +38,7 @@ void main() {
             float dp=min(.095,length(stroke));
             vec2 direction=uMotion.xy/max(.08,speed);
             float spin=sin(a+.85)*.49+1.32+.85*n.b;
-            vec3 axis=normalize(vec3(uVelocity.xy-lensShift()*uVelocity.z,uVelocity.z));
+            vec3 axis=normalize(vec3(toView(uVelocity.xy-sight()*uVelocity.z),uVelocity.z));
             vec3 arm=vec3(x,.36*cos(1.31*a));
             vec3 twist=-cross(axis,arm)*spin;
             twist.z*=.106;
@@ -93,10 +93,173 @@ void main() {
     result=vec4(r,g,u,v);
 }
 `,
+"chip": String.raw`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+in vec2 local;
+flat in vec3 randoms;
+flat in vec4 chip;
+flat in vec3 key;
+flat in vec3 back;
+uniform sampler2D uColor,uNoise;
+uniform vec2 uSize;
+out vec4 result;
+const float turn=6.2831853;
+float sat(float x){return clamp(x,0.,1.);}
+vec2 unit(float a){return vec2(cos(a),sin(a));}
+vec2 perp(vec2 p){return vec2(-p.y,p.x);}
+float noise(float id){return fract(13.741*fract(11.789*randoms.z+id*.618035)*fract(21.936*randoms.x+id*.743869));}
+void add(inout vec4 dst,vec3 color,float a){
+    dst=mix(dst,vec4(color,1.),sat(a));
+}
+void main(){
+    vec2 q=local;
+    float pixel=chip.x,energy=chip.y,t=chip.z;
+    float r=length(q);
+    if(r>(t<.26?7.95:6.9))discard;
+    vec2 n=q*inversesqrt(.001+dot(q,q));
+    vec2 axis=unit(randoms.x*turn);
+    vec2 v=vec2(dot(q,axis),dot(q,perp(axis)));
+    vec4 grit=textureLod(uNoise,(q*4.9+randoms.xy*212.)/256.,0.);
+    vec4 face=textureLod(uNoise,(q*1.72+randoms.yz*163.)/256.,0.);
+    vec3 background=sqrt(back/(.41+back));
+    float light=sat(.49+.53*background.r+.16*background.g);
+    vec3 shadow=vec3(.026,.023,.021)+.101*background;
+    vec3 glint=mix(vec3(.89,.903,.95),vec3(1.,.964,.862),background.r)*light;
+    float flash=exp(-28.*t);
+    vec4 color=vec4(0.);
+    float growth=1.-exp(-42.*(t+.008));
+    // A little mineral powder is shed in the direction of the impact.
+    // It clears in a fraction of a second and only touches this chip.
+    float released=1.-exp(-14.*t);
+    float life=1.-smoothstep(.026,.254,t);
+    vec2 incident=unit(chip.w*turn);
+    if(t<.254){
+        vec2 spread=q-incident*released*2.17;
+        float dust=length(spread)/(1.+released*4.47);
+        float scatter=.5*face.r+.31*grit.r+.19*face.b;
+        float amount=life*(1.-smoothstep(.21,1.09,dust+scatter*.25));
+        add(color,mix(background,glint,.69),amount*scatter*(.31+.36*energy));
+    }
+    // Short internal splits emerge at a few weak edges of the crushed glass.
+    // Give each its own slope changes. Many of the pits have no splits.
+    int rays=energy>.8?2+int(1.27*randoms.y):int(smoothstep(.36,.48,energy));
+    for(int i=0;i<3;i++){
+        if(i>=rays)break;
+        float k=float(i);
+        float fraction=noise(k+2.);
+        float a=turn*randoms.x+2.46+k*2.32+1.8*(fraction-.5);
+        vec2 d=unit(a),across=perp(d);
+        float s=dot(q,d);
+        float span=(1.64+energy*energy*(.82+4.1*noise(k+23.)))*growth;
+        if(s<.19-pixel||s>span+pixel)continue;
+        float along=sat(s/span);
+        float bend=.12+.37*noise(k+24.);
+        float z=dot(q,across)-(fraction-.5)*s*(.47-.32*along);
+        z+=bend*(max(0.,s-.36*span)-1.73*max(0.,s-.61*span));
+        z+=.101*(face.r-.5)+.072*(grit.y-.5);
+        float thick=(.045+.11*noise(k+77.))*(1.-.72*along);
+        // Two subpixel reflections meet at the thin tapered end.
+        float cut=sat(.5+(thick-abs(z))/pixel);
+        float shine=sat(.5+(.57*thick-abs(z-.93*thick-.5*pixel))/pixel);
+        float fade=smoothstep(.32,1.1,s)*(1.-smoothstep(.54,1.,along));
+        float facet=smoothstep(-.65,.83,dot(across,key.xy)+.52*cos(6.*along+k)+face.y-.5);
+        add(color,shadow,fade*cut*(.48+.36*face.a));
+        add(color,glint,fade*shine*(.28+.63*facet));
+    }
+    if(r<2.74+pixel){
+        // An off-axis shell has a reflecting lip only through part of its
+        // arc. At grazing angles it sees a different part of the storm.
+        vec2 shell=(v-vec2(.30,.14-randoms.y*.41))*vec2(.82+.29*randoms.z,1.04+.45*randoms.y);
+        float side=dot(n,key.xy);
+        float aspect=dot(axis,n);
+        float radius=length(shell)+.182*(face.r-.5)+.104*(grit.y-.5);
+        float edge=.91+energy*.56+.17*randoms.y;
+        float arc=radius-edge;
+        float depth=(.18+.49*energy)*smoothstep(-.44,.68,aspect+.19*face.g);
+        float occlusion=smoothstep(-.5,.19,aspect+.44*(face.z-.5));
+        float crescent=sat(.47+(depth*.51-abs(arc+.5*depth))/pixel);
+        float lip=sat(.53+(.055-abs(arc-.26*pixel))/pixel);
+        vec2 uv=gl_FragCoord.xy/uSize;
+        vec3 reflectance=textureLod(uColor,clamp(uv+n*vec2(.33,.26),.005,.995),0.).rgb;
+        reflectance=sqrt(reflectance/(.28+reflectance));
+        vec3 silver=mix(reflectance*vec3(.77,.882,.941),glint,sat(.43+.59*side));
+        add(color,mix(shadow,reflectance,.26*face.r),crescent*occlusion*(.48+.5*grit.b));
+        add(color,silver,lip*occlusion*(.36+.62*grit.a));
+        // The contact itself is an angular, frosted flake. The rough
+        // boundary and the inner facets are stationary relative to the glass.
+        vec2 core=(v+vec2(.105,-.06))*vec2(.91,1.34);
+        float theta=atan(core.y,core.x);
+        float ridges=.097*sin(3.*theta+randoms.x*turn)+.106*cos(5.*theta+randoms.z*4.);
+        float rim=length(core)-(.713+.091*energy+ridges+.46*(face.y-.5)+.30*(grit.x-.5));
+        float pit=sat(.5-rim/pixel);
+        float frost=sat(.37+.46*side+.93*(face.g-.35)+.93*(grit.g-.46));
+        vec3 body=mix(.59*reflectance,glint,frost)+.114*face.r;
+        add(color,body,pit*(.67+.33*grit.a));
+        float ridge=sat(.52+(.071-abs(rim))/pixel);
+        add(color,mix(shadow,glint,smoothstep(-.51,.32,side+.95*(face.b-.5))),ridge*(.51+.36*face.y));
+        add(color,vec3(1.,.97,.91),pit*(.54*flash+.73*smoothstep(.51,.866,grit.z)));
+        // A few tiny glints on the shoulders of the break, never a halo.
+        float dust=smoothstep(.73,.962,grit.x)*smoothstep(.44,.71,face.z);
+        add(color,glint,.73*dust*(1.-smoothstep(1.17,2.65,r)));
+    }
+    if(t<.254){
+        // Fragments spring out along the glass. The incoming grain
+        // disappears from the moving sand during the next integration.
+        for(int i=0;i<8;i++){
+            float k=float(i)+27.;
+            vec2 d=unit(noise(k)*turn);
+            float travel=released*(1.71+3.31*noise(k+5.));
+            vec2 p=q-d*travel-incident*released*2.23;
+            float fleck=sat(.6+((.12+.19*noise(k+18.))*life-length(p))/pixel);
+            add(color,mix(shadow,glint,noise(k+17.)),life*fleck);
+        }
+    }
+    result=color;
+}
+`,
+"chipQuad": String.raw`uniform vec4 uImpact;
+uniform sampler2D uGlass;
+out vec2 local;
+flat out vec3 randoms;
+flat out vec4 chip;
+flat out vec3 key;
+flat out vec3 back;
+void main(){
+    int i=gl_InstanceID;
+    vec4 record=texelFetch(uGlass,ivec2(i,0),0);
+    randoms=hash3(vec3(record.zw,133.+uImpact.w+float(i)));
+    // Aim the broken lip roughly downrange, preserving the angle of
+    // incidence even as the camera banks or the wind changes heading.
+    randoms.x=fract(fract(record.z)+.372*(randoms.x-.5));
+    vec3 form=hash3(vec3(record.wz,77.+float(i)));
+    // Most contacts only take a tiny flake out of the cover. A few larger
+    // stones leave short internal splits around the conical pit.
+    bool coarse=i==0 || (i>2 && (i%7==4 || form.x>.951));
+    float stone=hash3(vec3(record.zw,197.)).y;
+    float radius=coarse?3.84+1.49*form.z:1.47+1.67*form.z;
+    radius*=.85+.21*stone;
+#ifdef PHONE
+    radius*=1.16;
+#endif
+    float strength=coarse?.84+.16*form.y:.13+.56*form.y;
+    radius*=max(.68,min(uSize.x,uSize.y)/835.);
+    float age=i==int(uImpact.x)-1?uImpact.z:1.;
+    chip=vec4(1./radius,strength,age,fract(record.z));
+    vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
+    local=corner*(coarse||age<.26?8.:5.);
+    vec2 pos=record.xy+local*radius/uSize;
+    gl_Position=vec4(pos*2.-1.,0.,1.);
+    vec2 sunRay=toView(vec2(.363,.179)-frame(record.xy));
+    key=vec3(sunRay*inversesqrt(dot(sunRay,sunRay)+.001),length(sunRay));
+    back=textureLod(uColor,record.xy,0.).rgb;
+}
+`,
 "density": String.raw`void main(){
     vec3 pos=worldAtCell(gl_FragCoord.xy);
 #ifdef PHONE
-    vec2 leftBottom=pos.z*(lensShift()-.5*vec2(uAspect,1.)/focal())-pos.xy;
+    vec2 leftBottom=toView(sight()*pos.z-pos.xy)-pos.z*.5*vec2(uAspect,1.)/focal();
     if(max(leftBottom.x,leftBottom.y)>.17||pos.z<.16){
         result=vec4(-.5,0.,0.,0.);
         return;
@@ -325,16 +488,14 @@ vec2 densityOf(vec4 v){
     return strength*(.074+v.rg*v.rg*(1.13+1.54*v.rg)+1.33*v.ba);
 }
 `,
-"finish": String.raw`uniform sampler2D uGlass;
-uniform vec4 uImpact;
-vec3 film(vec3 x) {
+"finish": String.raw`vec3 film(vec3 x) {
     return (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
 }
-vec3 blowingSand(vec3 base,vec3 dir,vec2 screen) {
-    vec2 at=veilUV(screen);
+vec3 blowingSand(vec3 base,vec3 dir) {
+    vec2 at=veilUV(uv);
     vec4 veil=texture(uVeil,at);
     vec2 thickness=densityOf(veil);
-    vec2 offset=normalize(sun().xy)/veilSpan();
+    vec2 offset=normalize(toView(sun().xy))/veilSpan();
     vec2 shadow=.43*densityOf(texture(uVeil,at+.019*offset));
     shadow+=.34*densityOf(texture(uVeil,at+.062*offset));
     shadow+=.23*densityOf(texture(uVeil,at+.128*offset));
@@ -356,48 +517,32 @@ vec3 blowingSand(vec3 base,vec3 dir,vec2 screen) {
     return base;
 }
 void main() {
-    vec2 screen=uv;
-    vec3 glass=vec3(0.);
-    float glint=0.;
-    if(uImpact.z>=0.){
-        float unit=min(uSize.x,uSize.y);
-        vec2 delta=(uv-uImpact.xy)*uSize/unit;
-        float age=uImpact.z;
-        float radius=length(delta);
-        float front=.015+age*(2.87+age*7.5);
-        float reach=front-radius+.11*delta.x-.063*delta.y;
-        float spread=age>=.75?1.:smoothstep(-.018,.032,reach);
-        glass=(texture(uGlass,vec2(uv.x,1.-uv.y)).rgb*255.-128.)*(spread/127.);
-        glint=1.-smoothstep(.0,.175,abs(reach));
-        // Bend all three scales together, from distant banks to stray grains.
-        screen+=glass.rg*(.026*unit/uSize);
-    }
     vec2 px=1./vec2(textureSize(uColor,0));
-    vec3 rgb=texture(uColor,screen).rgb;
+    vec3 rgb=texture(uColor,uv).rgb;
     // Recover local contrast at the scales softened by temporal filtering.
-    vec3 fine=texture(uColor,screen+px*vec2(1.43,.74)).rgb;
-    fine+=texture(uColor,screen+px*vec2(-.74,1.43)).rgb;
-    fine+=texture(uColor,screen+px*vec2(-1.43,-.74)).rgb;
-    fine+=texture(uColor,screen+px*vec2(.74,-1.43)).rgb;
+    vec3 fine=texture(uColor,uv+px*vec2(1.43,.74)).rgb;
+    fine+=texture(uColor,uv+px*vec2(-.74,1.43)).rgb;
+    fine+=texture(uColor,uv+px*vec2(-1.43,-.74)).rgb;
+    fine+=texture(uColor,uv+px*vec2(.74,-1.43)).rgb;
 #ifdef PHONE
     float high=rgb.r-.25*fine.r;
     rgb*=clamp(1.+.79*high/(.06+rgb.r),.78,1.31);
 #else
     float width=.009;
     vec2 s=vec2(width/uAspect,width);
-    float mean=texture(uColor,screen+s*vec2(.32,.97)).r
-              +texture(uColor,screen+s*vec2(-.97,.32)).r
-              +texture(uColor,screen-s*vec2(.32,.97)).r
-              +texture(uColor,screen-s*vec2(-.97,.32)).r;
+    float mean=texture(uColor,uv+s*vec2(.32,.97)).r
+              +texture(uColor,uv+s*vec2(-.97,.32)).r
+              +texture(uColor,uv-s*vec2(.32,.97)).r
+              +texture(uColor,uv-s*vec2(-.97,.32)).r;
     float high=rgb.r-.25*fine.r;
     float low=rgb.r-.25*mean;
     rgb*=clamp(1.+(.59*high+.21*low)/(.06+rgb.r),.76,1.33);
 #endif
-    rgb=blowingSand(rgb,vec3(frame(screen),1.),screen);
-    vec4 grit=texture(uSpecks,screen);
+    rgb=blowingSand(rgb,vec3(frame(uv),1.));
+    vec4 grit=texture(uSpecks,uv);
     rgb=rgb*(1.-grit.a)+grit.rgb;
-    float vignette=dot(screen-.5,screen-.5);
-    float sunFalloff=dot(frame(screen)-vec2(.36,.18),frame(screen)-vec2(.36,.18));
+    float vignette=dot(uv-.5,uv-.5);
+    float sunFalloff=dot(frame(uv)-vec2(.36,.18),frame(uv)-vec2(.36,.18));
     rgb*=uGlow*(1.-.58*vignette)*mix(1.11,.81,smoothstep(.16,.93,sunFalloff));
     rgb*=1.-.156*uSquall.y;
     // Lift the toe off black and let the hottest dust roll into pale straw.
@@ -407,12 +552,6 @@ void main() {
     rgb+=vec3(.00083,.0028,.0041);
     vec3 col=pow(clamp(film(rgb),0.,1.),vec3(1./2.2));
     col=mix(col,vec3(dot(col,vec3(.296,.624,.08))),.053);
-    if(uImpact.z>=0.){
-        float lip=max(0.,glass.b),cut=max(0.,-glass.b);
-        col*=1.+dot(glass.rg,vec2(.091,.154));
-        col=mix(col,vec3(.064,.037,.024),.96*pow(cut,.79));
-        col=mix(col,vec3(1.,.971,.903),min(1.,pow(lip,.73)*(1.095+glint*.94)));
-    }
     vec2 f=gl_FragCoord.xy;
     vec2 jitter=texture(uNoise,(f+floor(217.*fract(uFrame*vec2(.543,.256))))/256.).ba;
     col+=(jitter.x+jitter.y-1.)*.014;
@@ -455,7 +594,7 @@ void main() {
     vec3 edge=vec3(pole*inclination,sqrt(1.-sq(inclination)));
     vec3 normal=cos(phase)*edge+sin(phase)*vec3(perp(pole),0.);
     vec3 tangent=cos(phase)*vec3(perp(pole),0.)-sin(phase)*edge;
-    vec2 projected=normal.xy-ray*normal.z;
+    vec2 projected=toView(normal.xy-ray*normal.z);
     projected*=inversesqrt(.08+dot(projected,projected));
     vec2 face=vec2(dot(projected,axis),dot(projected,across));
 
@@ -521,7 +660,7 @@ void main() {
     pigment=vec4(body,min(.87,opacity*uGrain)*exposure);
 
     // Rotate the sun and a chipped edge into the frame of the actual path.
-    vec2 toward=key.xy-ray*key.z;
+    vec2 toward=toView(key.xy-ray*key.z);
     toward*=inversesqrt(.0001+dot(toward,toward));
     vec2 dir=vec2(dot(toward,axis),dot(toward,across));
     float detail=sqrt(resolved);
@@ -542,8 +681,9 @@ void main() {
 // avoid build-up along the edges when the wind is aimed directly at the eye.
 // Convert the local perspective derivative back into world velocity,
 // advance in space, then project. The denominator shrinks on approach.
+uniform sampler2D uContact;
 vec3 advance(vec3 start,vec3 at,vec3 velocity,float dt){
-    vec2 lateral=velocity.xy*max(.055,at.z)/focal()+frame(at.xy)*velocity.z;
+    vec2 lateral=toWorld(velocity.xy)*max(.055,at.z)/focal()+frame(at.xy)*velocity.z;
     vec3 p=vec3(frame(start.xy),1.)*start.z+dt*vec3(lateral,velocity.z);
     return vec3(project(p),p.z);
 }
@@ -554,6 +694,8 @@ void main(){
     float age=last.a+uDt*(.16+.201*seed.z);
     bool outside=any(greaterThan(abs(last.xy-.5),vec2(.565)));
     bool spawn=uOptions.y>.5 || age>=1. || last.z<.037 || last.z>1.73 || outside;
+    // The grain that hit the cover stops here, leaving the pit behind.
+    if(uOptions.z>.5)spawn=spawn||all(equal(ivec2(texelFetch(uContact,ivec2(0),0).zw),index));
     if(spawn){
         vec3 a=hash3(vec3(index,3.+mod(uFrame,1048576.)));
         vec3 b=hash3(vec3(index,211.+mod(uFrame,1048576.)));
@@ -589,7 +731,8 @@ void main(){
         vec3 a=airSample(uBefore,vec3(last.xy,sliceAt(last.z))).xyz;
         vec3 b=airSample(uWarp,vec3(p.xy,sliceAt(p.z))).xyz;
         vec3 eddy=rollField((oldP+newP)*.5-uTravel,true);
-        vec3 error=oldP-newP+uDt*(uVelocity+eddy)+b-a;
+        vec2 turn=uTurn.xy+uTurn.z*perp(frame(last.xy)-sight());
+        vec3 error=oldP-newP+uDt*(uVelocity+eddy-vec3(turn*last.z,0.))+b-a;
         float correction=.74*sat(flow.w*2.5);
         correction*=min(1.,.29*uDt/(length(error)+.000001));
         newP+=correction*error;
@@ -602,7 +745,7 @@ void main(){
     vec3 p=worldAtCell(gl_FragCoord.xy);
     // Only integrate sunlight at locations reachable by a camera ray or
     // its short forward lighting probe. Offscreen dust can still cast shadows.
-    vec2 dist=abs(p.xy-p.z*lensShift())-.5*vec2(uAspect,1.)*p.z/focal();
+    vec2 dist=abs(toView(p.xy-p.z*sight()))-.5*vec2(uAspect,1.)*p.z/focal();
     if(max(dist.x,dist.y)>.10+.14*smoothstep(1.2,2.3,p.z)||p.z>3.28) {
         result=vec4(0.);
         return;
@@ -886,8 +1029,15 @@ vec2 lensShift(){
     return vec2(.206,.039)*(1.-smoothstep(.44,1.5,uAspect));
 }
 #endif
+// Camera roll and displacement of the principal ray. The pressure grid
+// remains in screen coordinates while the material lives in world space.
+uniform vec4 uHead;
+uniform vec3 uTurn;
+vec2 toWorld(vec2 p){return p*uHead.x+perp(p)*uHead.y;}
+vec2 toView(vec2 p){return p*uHead.x-perp(p)*uHead.y;}
+vec2 sight(){return lensShift()+uHead.zw;}
 vec2 frame(vec2 v) {
-    return (v-.5)*vec2(uAspect,1.)/focal()+lensShift();
+    return toWorld((v-.5)*vec2(uAspect,1.)/focal())+sight();
 }
 // Trace the near air beyond the frame. Its farthest light probe
 // reaches .128 picture heights toward the sun. Without this border a
@@ -896,12 +1046,13 @@ vec2 veilSpan(){return vec2(uAspect,1.)+vec2(.154,.096);}
 vec2 veilUV(vec2 screen){return (screen*vec2(uAspect,1.)+.017)/veilSpan();}
 vec2 fromVeil(vec2 p){return (p*veilSpan()-.017)/vec2(uAspect,1.);}
 vec2 project(vec3 p) {
-    return (p.xy/max(p.z,.025)-lensShift())*focal()/vec2(uAspect,1.)+.5;
+    return toView(p.xy/max(p.z,.025)-sight())*focal()/vec2(uAspect,1.)+.5;
 }
 // Perspective derivative for a parcel carried by wind in world space.
 // With a negative z velocity, grains on opposite sides of the lens separate.
 vec2 projectedSpeed(vec2 v,float depth,vec3 velocity){
-    return (velocity.xy-frame(v)*velocity.z)*focal()/max(.055,depth);
+    vec2 linear=(velocity.xy-frame(v)*velocity.z)/max(.055,depth);
+    return toView(linear-uTurn.xy)*focal()-uTurn.z*perp((v-.5)*vec2(uAspect,1.));
 }
 // A small, zero-mean turnover field modifies the material coordinates.
 // Its time derivative is shared with the grain and filament integrators.
@@ -1007,6 +1158,52 @@ void main() {
     result=vec4(color*a,a);
 }
 `,
+"strike": String.raw`// Resolve a small, irregular sample of the live grains on the GPU.
+// Pick a visible coarse one near the cover, away from existing dimples.
+uniform vec4 uImpact;
+uniform sampler2D uGlass;
+void main(){
+    int count=int(uCount), stride=textureSize(uGrains,0).x;
+    vec3 draw=hash3(vec3(uFrame+298.,uImpact.x,uImpact.w));
+    vec2 scale=vec2(uAspect,1.)/min(1.,uAspect);
+    float best=1.e5;
+    vec4 impact=vec4(0.);
+    for(int i=0;i<768;i++){
+        // Random offsets avoid repeatedly hitting the same subset when
+        // the active particle count is a multiple of a fixed stride.
+        float offset=hash3(vec3(i,draw.xy*65536.)).x;
+        int k=min(count-1,int(offset*float(count)));
+        ivec2 index=ivec2(k%stride,k/stride);
+        vec4 grain=texelFetch(uGrains,index,0);
+        vec2 p=grain.xy;
+        vec2 margin=min(p,1.-p)*scale;
+        float center=length((p-.5)*scale);
+        float depth=abs(grain.z-.109);
+        if(depth>=best)continue;
+        float loss=depth+.133*(1.-hash3(vec3(index,197.)).y);
+        loss+=.145*(1.-smoothstep(.014,.045,grain.w))+.12*smoothstep(.85,.97,grain.w);
+        if(min(margin.x,margin.y)<.069||center<.149)loss+=4.;
+        if(grain.z<.073||grain.w>.963)loss+=1.;
+        if(uImpact.x<.5)loss+=.16*abs(center-.368);
+        if(loss>=best)continue;
+        for(int j=0;j<int(uImpact.x);j++){
+            vec2 distance=(p-texelFetch(uGlass,ivec2(j,0),0).xy)*scale;
+            if(dot(distance,distance)<.0081)loss+=.61;
+        }
+        if(loss<best){best=loss;impact=vec4(p,vec2(index));}
+    }
+    // The grain texture is 256 columns wide. Each column's integer ID
+    // and three additional bits for the incident direction are exactly
+    // representable in a half float. The integrator only reads the ID.
+    vec4 last=texelFetch(uLastGrains,ivec2(impact.zw),0);
+    vec2 v=(impact.xy-last.xy)*scale;
+    if(last.z<=.035||dot(v,v)<1.e-11)
+        v=projectedSpeed(impact.xy,.109,uVelocity);
+    float angle=dot(v,v)>1.e-10?atan(v.y,v.x):TAU*draw.z;
+    impact.z+=.125*floor(8.*fract(angle/TAU+.0625));
+    result=impact;
+}
+`,
 "temporal": String.raw`#ifdef PHONE
 // Reconstruct on a stable, finer grid. The ray origin is jittered so the
 // current sample and its history must agree on the same camera ray.
@@ -1088,7 +1285,7 @@ void main() {
     vec4 old=airSample(uWarp,back);
     float root=.30+1.50*c.z;
     float vz=flow.z*3.*root/.55;
-    vec3 local=vec3(flow.xy*(root*root/focal())+frame(c.xy)*vz,vz);
+    vec3 local=vec3(toWorld(flow.xy)*(root*root/focal())+frame(c.xy)*vz,vz);
     local+=uVelocity*(.47*flow.w);
     float travel=length((back.xy-c.xy)*domain().xy)/min(1.,uAspect);
     vec3 moved=old.xyz*exp(-uDt*5.73-5.67*travel)+uDt*local;
@@ -1239,153 +1436,6 @@ vec4 displace(vec3 p,vec2 v) {
 `
 });
 
-// Encode glass slope in RG and the light/dark lips of each break in B.
-// This plate belongs to the camera, not the moving volume. It is drawn once
-// per impact or resolution change. Its geometry stays fixed as the sky moves.
-function fractureChart(w,h,x,y,seed) {
-  const canvas=document.createElement("canvas");
-  canvas.width=w; canvas.height=h;
-  const g=canvas.getContext("2d",{alpha:false});
-  const scale=Math.min(w,h)/1000;
-  const reach=Math.hypot(w*Math.max(x,1-x),h*Math.max(y,1-y))/scale;
-  const paint=(a,b,c)=>"rgb("+Math.round(128+a)+","+Math.round(128+b)+","+Math.round(c)+")";
-  g.fillStyle=paint(0,0,128);
-  g.fillRect(0,0,w,h);
-  g.translate(x*w,(1-y)*h);
-  g.scale(scale,scale);
-  g.lineCap="round";
-  g.lineJoin="bevel";
-  let state=Math.imul(seed,0x9e3779b1)^0x1ec04d27;
-  const rnd=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
-  const vary=r=>r*(2*rnd()-1);
-  const point=(a,r,origin=[0,0])=>[origin[0]+r*Math.cos(a),origin[1]+r*Math.sin(a)];
-  const path=points=>{
-    g.beginPath();
-    g.moveTo(...points[0]);
-    for(let i=1;i<points.length;i++)g.lineTo(...points[i]);
-  };
-  const pane=(points,tilt)=>{
-    path(points);
-    g.fillStyle=paint(vary(tilt),vary(tilt),128);
-    g.fill();
-  };
-  // Shared edges keep the refracting triangles sealed at every junction.
-  function line(a,b,bend=.102) {
-    const points=[a];
-    function section(p,q,amp) {
-      const dx=q[0]-p[0],dy=q[1]-p[1];
-      if(dx*dx+dy*dy>42){
-        const k=.5+vary(.20), m=vary(amp);
-        const v=[p[0]+k*dx-m*dy,p[1]+k*dy+m*dx];
-        section(p,v,amp*.86);
-        section(v,q,amp*.86);
-      }else points.push(q);
-    }
-    section(a,b,bend);
-    return points;
-  }
-  const edges=[],rays=[];
-  const count=13,step=2*Math.PI/count,turn=.2+vary(.15);
-  const radii=[0,9,16,27,43,69,112,181,296,480,777,1255,2030];
-  while(radii.at(-1)<reach*1.47)radii.push(radii.at(-1)*1.618);
-  for(let i=0;i<count;i++){
-    const base=turn+step*(i+vary(.31));
-    const trace=[[0,0]],end=[1],weight=.71+rnd()*.73;
-    let angle=base;
-    for(let j=1;j<radii.length;j++){
-      angle+=(base-angle)*.47+vary(.077);
-      const next=point(angle,radii[j]*(1+vary(.172)));
-      const fracture=line(trace.at(-1),next,.063+rnd()*.088);
-      trace.push(...fracture.slice(1));
-      end.push(trace.length);
-      edges.push([fracture,weight*(.74+2.25/(1+j)),.8+rnd()*.2]);
-    }
-    rays.push({trace,end});
-  }
-  for(let i=0;i<count;i++){
-    const a=rays[i],b=rays[(i+1)%count];
-    const side=(r,j)=>r.trace.slice(0,r.end[j]);
-    pane([...a.trace,...b.trace.slice().reverse()],36);
-    // Local spall arrests some fractures. Leave most of the outer pane intact.
-    let limit=10;
-    for(let j=9;j>0;j--){
-      if(rnd()>.134+1.05*Math.exp(-radii[j]/92))continue;
-      const k=Math.min(limit,Math.max(1,j+Math.round(vary(.8))));
-      const start=side(a,j),finish=side(b,k);
-      const link=line(start.at(-1),finish.at(-1),.158);
-      pane([...start,...link,...finish.reverse()],42+52/(1+radii[j]*.014));
-      edges.push([link,.42+rnd()*.97,.74+rnd()*.26]);
-      limit=k;
-    }
-  }
-  // Feathered dead ends split off the long, continuous radial fractures.
-  function fork(origin,heading,length,width) {
-    let p=origin,a=heading;
-    for(let j=0;j<4;j++){
-      a+=vary(.32);
-      const q=point(a,length*(.25+vary(.11)),p);
-      edges.push([line(p,q,.117),width*(1-j*.185),.85-.14*j]);
-      if(j===1&&length>65&&rnd()<.53)
-        fork(q,a+(rnd()<.5?-1:1)*(.28+.54*rnd()),length*.4,width*.71);
-      p=q;
-    }
-  }
-  for(const ray of rays) {
-    for(let i=0;i<10;i++){
-      const rank=Math.floor(1+rnd()**1.65*(ray.end[10]-2));
-      const p=ray.trace[rank],a=Math.atan2(p[1],p[0]);
-      fork(p,a+(rnd()<.5?-1:1)*(.19+.84*rnd()),12+148*rnd()**2,.41+.75*rnd());
-    }
-  }
-  for(let i=0;i<42;i++){
-    const dir=rnd()*Math.PI*2;
-    const origin=point(dir,3+33*rnd()**2);
-    fork(origin,dir+vary(.75),9+58*rnd()**2,.69+rnd()*.97);
-  }
-  const px=1/scale;
-  for(const [points,width,opacity] of edges) {
-    const a=points[0],b=points.at(-1);
-    const angle=Math.atan2(b[1]-a[1],b[0]-a[0])+Math.PI*.5;
-    const n=point(angle,1),s=n[1]-.54*n[0]>0?1:-1;
-    const lip=Math.max(.71*px,width*.82);
-    const intensity=opacity*Math.min(1,width*scale*1.41);
-    path(points);
-    g.globalAlpha=intensity;
-    g.lineWidth=lip*2.33;
-    g.strokeStyle=paint(n[0]*91,n[1]*91,4);
-    g.stroke();
-    const amount=-s*lip*1.21;
-    g.save();
-    g.translate(n[0]*amount,n[1]*amount);
-    path(points);
-    g.globalAlpha=intensity*(.78+.22*rnd());
-    g.lineWidth=lip*(.918+.81*rnd());
-    g.strokeStyle=paint(-n[0]*105,-n[1]*105,255);
-    g.stroke();
-    g.restore();
-    // Slender flakes catch the light intermittently along the fault.
-    if(points.length>=4 && rnd()<.43){
-      const start=points[Math.floor(points.length*.27)];
-      const end=points[Math.floor(points.length*.83)];
-      const mid=points[Math.floor(points.length*.5)];
-      path([start,[mid[0]+amount*n[0]*2.91,mid[1]+amount*n[1]*2.91],end,mid]);
-      g.globalAlpha=.19+.46*rnd();
-      g.fillStyle=paint(vary(103),vary(103),rnd()>.24?245:14);
-      g.fill();
-    }
-  }
-  // Crushed glass and tiny splinters around the impact.
-  for(let i=0;i<245;i++){
-    const a=6.2832*rnd(),r=51*rnd()**2.67;
-    const p=point(a,r),d=(1.5+12*rnd()**2)/(1+r*.051);
-    path([p,point(a+.29,d,p),point(a-.27,d*.78,p)]);
-    g.globalAlpha=.46+.54*rnd();
-    g.fillStyle=paint(vary(114),vary(114),rnd()<.43?3:255);
-    g.fill();
-  }
-  return canvas;
-}
-
 /** Self-contained WebGL2 volumetric sandstorm. No remote assets or libraries. */
 class Sandstorm {
   constructor(canvas, mobile = false) {
@@ -1402,11 +1452,17 @@ class Sandstorm {
     this.programs={};this.textures={};
     this.time=0;this.frame=0;this.mode=0;this.wind=1;this.glow=1;this.strength=1;this.grain=1;
     this.squall=[0, 0, 0, 0];
-    this.impact=[0,0,-1,0];
+    // Occupied slots, chip limit, time since the last strike (-1 for
+    // clear glass) and sequence number for the next run.
+    this.impact=[0,24,-1,0];
+    this.nextHit=0;this.retireGrain=false;
     // Travel through the storm along the ray at the middle of the view.
     // Steering tilts this relative velocity, preserving existing particles.
     this.target=[0,0];this.aim=this.target.slice();
     this.track=[0,0,0];
+    this.drift=[0,0];this.ride=[0,0];this.lean=0;
+    this.head=[1,0,0,0];this.turn=[0,0,0];
+    this.buffet=1;
     this.travel=[0,0,0];this.velocity=[0,0,-.326];this.traced=0;
     this.jitter=[0,0];this.options=[0,0,0,0];this.mouse=[-1,-1,-1,-1];this.motion=[0,0,0,0];
     this.grid=[128,96,12,8];this.dt=0;
@@ -1418,6 +1474,8 @@ class Sandstorm {
     this.shader("integrate",["volume","sand"]);
     this.shader("packet",["volume","sand"],"","packet","deposit");
     this.shader("speck",["volume","sand","field"],"","speck","grain");
+    this.shader("strike");
+    this.shader("chip",[],"","chip","chipQuad");
     this.stir=0;
     for(const k of ["advect","differential","pressure","project","transport"])this.shader(k,["volume","solver"]);
 
@@ -1490,12 +1548,14 @@ class Sandstorm {
       if(v===undefined)throw new Error("Missing uniform "+key);
       g[fn](loc,v);
     }
-    if(tag==="speck"||tag==="packet"){
-      g.clearColor(0,0,0,0);
-      g.clear(g.COLOR_BUFFER_BIT);
+    if(tag==="speck"||tag==="packet"||tag==="chip"){
+      if(tag!=="chip"){
+        g.clearColor(0,0,0,0);
+        g.clear(g.COLOR_BUFFER_BIT);
+      }
       g.enable(g.BLEND);
       g.blendFunc(g.ONE,tag==="packet"?g.ONE:g.ONE_MINUS_SRC_ALPHA);
-      g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,this.count);
+      g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,tag==="chip"?this.impact[0]:this.count);
       g.disable(g.BLEND);
     }else g.drawArrays(g.TRIANGLES,0,3);
   }
@@ -1566,8 +1626,59 @@ class Sandstorm {
     this.target=[x/k,y/k];
     if(instant)this.aim=this.target.slice();
   }
+  // A continuous gust field, with independent channels for each axis.
+  // The derivative of the cubic is continuous through cell boundaries.
+  gustAt(x,channel) {
+    const i=Math.floor(x),u=x-i;
+    const sample=j=>{
+      let a=(j+channel*213347)|0;
+      a=Math.imul(a^(a>>>16),0x7feb352d);
+      a=Math.imul(a^(a>>>15),0x846ca68b);
+      return ((a^(a>>>16))|0)/2147483648;
+    };
+    const a=sample(i-1),b=sample(i),c=sample(i+1),d=sample(i+2);
+    return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*b-3*c+d-a)));
+  }
+  // Move the eye inside the volume. Nearby particles see a much larger
+  // parallax shift than the distant front. Banking follows with inertia.
+  fly(dt,forward,load) {
+    if(dt<=0)return;
+    // Start near the center of a bend with low lateral acceleration.
+    const t=this.time+879.89, n=(rate,ch)=>this.gustAt(rate*t+.287*ch,ch);
+    const gust=.57+.65*load;
+    const sail=n(.62,1),rise=n(.76,2);
+    const shove=n(1.61,3),heave=n(1.91,4);
+    const fine=n(4.16,5),lift=n(4.72,6);
+    const width=Math.min(1,.61+.31*this.aspect);
+    const force=this.buffet*forward*forward;
+    const dx=width*force*(.154*sail+gust*(.061*shove+.015*fine));
+    const dy=force*(.097*rise+gust*(.053*heave+.014*lift));
+    const target=[dx,dy];
+    let smooth=1-Math.exp(-dt*9);
+    // A sudden steering change must not snap the eye back to the axis.
+    const changeSpeed=smooth*Math.hypot(dx-this.ride[0],dy-this.ride[1])/dt;
+    smooth/=Math.pow(1+(changeSpeed/.327)**4,.25);
+    for(let i=0;i<2;i++){
+      const delta=(target[i]-this.ride[i])*smooth;
+      this.ride[i]+=delta;
+      this.velocity[i]+=delta/dt;
+    }
+    const damp=1-Math.exp(-dt*5.73);
+    const bank=force*(.045*shove+.026*sail+.011*gust*fine);
+    const change=(bank-this.lean)*damp;
+    this.lean+=change;
+    const yaw=.027*force*(.78*sail+.54*shove+.16*fine);
+    const pitch=.022*force*(.74*rise+.52*heave+.19*lift);
+    const ax=(yaw-this.head[2])*damp,ay=(pitch-this.head[3])*damp;
+    this.head=[Math.cos(this.lean),Math.sin(this.lean),this.head[2]+ax,this.head[3]+ay];
+    this.turn=[ax/dt,ay/dt,change/dt];
+  }
   updateWind(dt) {
-    if(!this.time){this.travel=[0,0,0];this.track=[0,0,0];this.traced=0;}
+    if(!this.time){
+      this.travel=[0,0,0];this.track=[0,0,0];this.traced=0;
+      this.drift=[0,0];this.ride=[0,0];this.lean=0;
+      this.head=[1,0,0,0];this.turn=[0,0,0];
+    }
     const blend=1-Math.exp(-Math.min(.1,dt/Math.max(.001,this.wind))*7.8);
     const a=this.aim;
     for(let i=0;i<2;i++){
@@ -1588,16 +1699,20 @@ class Sandstorm {
     // A steady forward component carries us through lulls between gusts.
     // The asymmetric portrait framing needs its principal ray offset in XY.
     const forward=Math.cos(angle);
-    const z=-forward*(.576*g+.203*forward*forward);
+    const z=-forward*(.576*g+.203*forward*forward+.066*this.buffet*this.gustAt(1.916*t,7));
     this.velocity=[a[0]*speed+this.lens[1]*z,a[1]*speed+this.lens[2]*z,z];
     const elapsed=this.time-this.traced;
     this.traced=this.time;
+    this.fly(elapsed,forward,load);
     for(let i=0;i<3;i++)this.travel[i]+=this.velocity[i]*elapsed;
     // Local cross-track drift for the bank silhouettes. Keep the material's
     // path continuous through long crosswinds and portrait lens changes.
     const fall=.74+1.63*forward*forward;
     const gain=1-Math.exp(-elapsed*fall);
-    for(let i=0;i<2;i++)this.track[i]+=gain*(a[i]*speed/fall-this.track[i]);
+    for(let i=0;i<2;i++){
+      this.drift[i]+=gain*(a[i]*speed/fall-this.drift[i]);
+      this.track[i]=this.drift[i]+this.ride[i];
+    }
     const cross=Math.max(0,Math.min(1,(r-.31)/.53));
     this.track[2]+=(1-Math.exp(-elapsed*2.64))*(cross*cross*(3-2*cross)-this.track[2]);
   }
@@ -1656,7 +1771,9 @@ class Sandstorm {
     }
     // Extend the outer tiles to the actual far corners, including the
     // shear of the light-aligned atlas. Keep the high-resolution core.
-    const sx=.5*this.aspect/this.lens[0],sy=.5/this.lens[0];
+    // Account for both sides of the bank angle at the far corners.
+    const sx=(.5*this.aspect+.045)/this.lens[0]+.032;
+    const sy=(.5+.045*this.aspect)/this.lens[0]+.026;
     const left=this.lens[1]-sx,right=this.lens[1]+sx;
     this.boxMin[0]=Math.min(this.boxMin[0],3.08*left-.057);
     this.boxMin[1]=Math.min(this.boxMin[1],3.08*(this.lens[2]-sy)-.053);
@@ -1755,7 +1872,9 @@ class Sandstorm {
         }
         this.advanceAir(tick,part);
         if(tick>0||!fn){
-          this.draw("integrate","newGrains",{before:"moved"},{options:[0,fn||j?0:1,0,0]});
+          this.draw("integrate","newGrains",{before:"moved",contact:this.retireGrain?"contact":"noise"},
+            {options:[0,fn||j?0:1,this.retireGrain?1:0,0]});
+          this.retireGrain=false;
           this.swap("grains","newGrains");
         }
       }
@@ -1778,36 +1897,95 @@ class Sandstorm {
     this.draw("temporal","history");
     this.draw("speck","specks",{color:"history",lastGrains:"newGrains"},{dt:tick});
     this.swap("history","prev");
-    if(this.impact[2]>=0)this.impact[2]=Math.min(1,this.impact[2]+dt/Math.max(.001,this.wind));
+    if(this.impact[2]>=0){
+      const seconds=dt/Math.max(.001,this.wind);
+      this.impact[2]=Math.min(1,this.impact[2]+seconds);
+      // Strong gusts make impacts more likely, but even at 3x speed leave
+      // several seconds of quiet travel between individual bits of grit.
+      this.nextHit-=seconds*(.8+.46*this.squall[0])*Math.pow(this.wind,.26);
+    }
     this.present();
   }
   setGlass(on,instant=false) {
     if(on===(this.impact[2]>=0))return;
+    this.retireGrain=false;
     if(on){
-      const n=this.impact[3]+1;
-      this.impact=[n%2 ? .614 : .369,n%3 ? .576 : .412,instant?1:0,n];
+      this.impact=[0,this.impact[1],instant?1:0,this.impact[3]+1];
+      this.nextHit=0;
     }else{
+      this.impact[0]=0;
       this.impact[2]=-1;
-      const old=this.textures.glass;
-      if(old){
-        this.gl.deleteTexture(old.tex);
-        this.gl.deleteFramebuffer(old.fb);
-        delete this.textures.glass;
+      for(const key of ["glass","contact"]){
+        const old=this.textures[key];
+        if(old){
+          this.gl.deleteTexture(old.tex);
+          this.gl.deleteFramebuffer(old.fb);
+          delete this.textures[key];
+        }
       }
     }
   }
-  present() {
-    const [w,h]=this.view,[x,y,age,seed]=this.impact;
-    const map=this.textures.glass,g=this.gl;
-    if(age>=0&&(!map||map.w!==w||map.h!==h)){
-      const plate=fractureChart(w,h,x,y,seed);
-      this.alloc("glass",w,h,g.RGBA8);
-      g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL,g.NONE);
-      g.texSubImage2D(g.TEXTURE_2D,0,0,0,g.RGBA,g.UNSIGNED_BYTE,plate);
-      g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL,g.BROWSER_DEFAULT_WEBGL);
-      plate.width=plate.height=1;
+  allocateGlass(saved) {
+    const g=this.gl;
+    // One record per real contact. No full-size image to store or filter.
+    this.alloc("contact",1,1);
+    const glass=this.alloc("glass",this.impact[1],1);
+    this.impact[0]=saved ? saved.length/4 : 0;
+    if(saved){
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,this.impact[0],1,g.RGBA,g.FLOAT,saved);
+      glass.saved=saved;
     }
-    this.draw("finish",null,{color:"prev",glass:age>=0?"glass":"noise"});
+  }
+  saveGlass() {
+    // Mobile browsers can reclaim the context in the background. Copy at
+    // most 384 bytes per strike, without waiting on the GPU in the draw loop.
+    if(!this.fullPrecision)return;
+    const g=this.gl,glass=this.textures.glass,n=this.impact[0];
+    const buffer=g.createBuffer();
+    g.bindFramebuffer(g.FRAMEBUFFER,glass.fb);
+    g.bindBuffer(g.PIXEL_PACK_BUFFER,buffer);
+    g.bufferData(g.PIXEL_PACK_BUFFER,16*n,g.STREAM_READ);
+    g.readPixels(0,0,n,1,g.RGBA,g.FLOAT,0);
+    g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
+    const fence=g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE,0);
+    const collect=()=>{
+      if(g.isContextLost()||!g.isSync(fence))return;
+      if(this.textures.glass===glass&&n===this.impact[0]){
+        const status=g.clientWaitSync(fence,0,0);
+        if(status===g.TIMEOUT_EXPIRED){requestAnimationFrame(collect);return;}
+        if(status!==g.WAIT_FAILED){
+          const saved=new Float32Array(4*n);
+          g.bindBuffer(g.PIXEL_PACK_BUFFER,buffer);
+          g.getBufferSubData(g.PIXEL_PACK_BUFFER,0,saved);
+          g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
+          glass.saved=saved;
+        }
+      }
+      g.deleteSync(fence);
+      g.deleteBuffer(buffer);
+    };
+    requestAnimationFrame(collect);
+  }
+  strike() {
+    const g=this.gl;
+    if(!this.textures.glass)this.allocateGlass();
+    if(this.impact[0]>=this.textures.glass.w)return;
+    this.draw("strike","contact",{lastGrains:"newGrains"});
+    g.bindTexture(g.TEXTURE_2D,this.textures.glass.tex);
+    g.copyTexSubImage2D(g.TEXTURE_2D,0,this.impact[0],0,0,0,1,1);
+    if(this.impact[0]>0)this.impact[2]=0;
+    this.retireGrain=true;
+    this.impact[0]++;
+    this.saveGlass();
+    const n=this.impact[0];
+    const gap=Math.sin(n*19.753+this.impact[3]*31.327)*7643.47;
+    this.nextHit=n===this.textures.glass.w ? Infinity :
+      3.75+3.52*(gap-Math.floor(gap))+Math.min(n,16)*.21;
+  }
+  present() {
+    if(this.impact[2]>=0&&(this.nextHit<=0||!this.textures.glass))this.strike();
+    this.draw("finish",null,{color:"prev"});
+    if(this.impact[2]>=0)this.draw("chip",null,{color:"prev"});
   }
   dispose() {
     const g=this.gl;
@@ -2109,10 +2287,11 @@ function init() {
   try {
     storm = new Sandstorm(canvas, mobile);
     if (restoreView) {
-      storm.setDirection(...restoreView.target, true);
-      storm.wind = speedTarget;
-      storm.impact = restoreView.impact;
-      if (storm.impact[2] >= 0) storm.impact[2] = 1;
+      Object.assign(storm,restoreView.flight);
+      if (storm.impact[2] >= 0) {
+        storm.impact[2] = 1;
+        if (restoreView.chips) storm.allocateGlass(restoreView.chips);
+      }
       restoreView = null;
     }
     sizeScene();
@@ -2182,7 +2361,16 @@ document.addEventListener("visibilitychange", () => {
 reduce.addEventListener("change", e => { if (e.matches) play(false); });
 canvas.addEventListener("webglcontextlost", e => {
   e.preventDefault();
-  if (storm) restoreView = {target:storm.target.slice(), impact:storm.impact.slice()};
+  if (storm) {
+    // Only retain the motion state and completed chip records. All GPU
+    // objects, including the particle and fluid fields, will be rebuilt.
+    const flight = {};
+    for (const key of ["time","traced","target","aim","drift","ride","lean","head",
+                       "travel","velocity","track","wind","squall","impact","nextHit"]) {
+      flight[key] = storm[key];
+    }
+    restoreView = {flight, chips:storm.textures.glass?.saved};
+  }
   releaseInput();
   cancelAnimationFrame(raf);
   raf = 0;
