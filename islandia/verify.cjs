@@ -8,12 +8,12 @@ const markup = fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
 assert(!/<(?:button|footer|input)\b/i.test(markup), 'No visible controls');
 
 function boot({reduced = false, coarse = false, width = 1200, height = 800,
-  extraX = 0, extraY = 0, hz = 60, dpr = 2, complete = true} = {}) {
+  extraX = 0, extraY = 0, hz = 60, dpr = 2, complete = true, vertexUnits = 8, historyComplete = true} = {}) {
   let clock = 0, id = 0, lastDraw = -1, program = null;
   let texture = null, framebuffer = null, viewport = [];
   let buffer, map, cleared = false, extra = 0, curve = null;
   let unit = 0, samples;
-  const captures = [];
+  const captures = [], probes = [];
   const textures = new Set(), framebuffers = new Set();
   const frames = new Map(), draws = [], stars = [], constants = new Map();
   const cssWidth = width + 2 * extraX, cssHeight = height + 2 * extraY;
@@ -29,26 +29,33 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
   }
   const gl = new Proxy({
     getShaderParameter: () => true, getProgramParameter: () => true,
+    getParameter: name => name === gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS ? vertexUnits : 0,
     getShaderPrecisionFormat: () => ({precision: 23}),
     createShader: () => ({}), createProgram: () => ({}), createBuffer: () => ({}),
     useProgram: active => program = active, getAttribLocation: () => 0,
     bindAttribLocation(p, slot, name) {
       if (slot === 0) p.attribute = name;
+      else if (slot === 1 && p.attribute === 'a_probe') assert.equal(name, 'a_interval');
       else assert.equal(name, slot === 1 ? 'a_span' : 'a_life');
     },
     enableVertexAttribArray(slot) { if (slot > 0) extra |= 1 << slot; },
     disableVertexAttribArray(slot) { if (slot > 0) extra &= ~(1 << slot); },
     bindBuffer: (_, b) => buffer = b,
     bufferData(target, values, usage) {
+      if (usage === gl.STREAM_DRAW) {
+        assert(values.length <= 960 * 5 && values.every(Number.isFinite));
+        buffer.probes = values.slice();
+        return;
+      }
       if (usage !== gl.DYNAMIC_DRAW) return;
       assert(values.every(Number.isFinite), 'Every point in the uploaded path is finite');
-      assert(values.length <= 960 * 60, 'The path buffer is bounded');
+      assert(values.length <= 960 * 72, 'The path buffer is bounded');
       buffer.path = values.slice();
     },
     clear() { cleared = true; },
     viewport: (x, y, w, h) => viewport = [w, h],
     createTexture() {
-      assert(textures.size < 3, 'One field map, tap sampler and sky texture at most');
+      assert(textures.size < 4, 'Only the field, contacts, tap sampler and sky need textures');
       const t = {};
       textures.add(t);
       return t;
@@ -65,7 +72,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     texImage2D(target, level, format, w, h) {
       (unit === 1 ? samples : texture).size = [w,h];
     },
-    readPixels() { assert.fail('Tap classification may not stall the CPU'); },
+    readPixels() { assert.fail('Light sampling may not stall the CPU'); },
     copyTexSubImage2D(target, level, col, row, x, y, w, h) {
       assert.equal(unit, 1);
       assert.deepEqual(samples.size, [12,2]);
@@ -79,7 +86,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       captures.push({col, x, y, w, h, draw});
     },
     createFramebuffer() {
-      assert(framebuffers.size < 2, 'At most one field and one sky framebuffer');
+      assert(framebuffers.size < 3, 'Only the field, contacts and sky need framebuffers');
       const f = {};
       framebuffers.add(f);
       return f;
@@ -87,13 +94,35 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     deleteFramebuffer: f => framebuffers.delete(f),
     bindFramebuffer: (_, f) => framebuffer = f,
     framebufferTexture2D(target, attachment, type, t) { framebuffer.color = t; },
-    checkFramebufferStatus: () => complete ? gl.FRAMEBUFFER_COMPLETE : gl.FRAMEBUFFER_UNSUPPORTED,
+    checkFramebufferStatus() {
+      const supported = complete && (historyComplete || framebuffer.color.size[0] !== 64);
+      return supported ? gl.FRAMEBUFFER_COMPLETE : gl.FRAMEBUFFER_UNSUPPORTED;
+    },
     getUniformLocation: (_, name) => name,
     uniform1f: (name, value) => program[name] = value,
     uniform2f: (name, x, y) => program[name] = [x, y],
     uniform4f: (name, x, y, dx, dy) => program[name] = [x, y, dx, dy],
     drawArrays(mode, first, count) {
       assert.equal(unit, 0, 'Main texture unit restored for rendering');
+      if (program.attribute === 'a_probe') {
+        assert(!reduced && vertexUnits && extra === 2);
+        assert.equal(mode, gl.POINTS);
+        assert.equal(first, 0);
+        assert.equal(count, buffer.probes.length / 5);
+        assert.deepEqual(viewport, [64, 16]);
+        assert.deepEqual(framebuffer.color.size, viewport);
+        assert.notEqual(framebuffer.color, texture);
+        assert.equal(program.u_drawing, curve ? 1 : 0, 'Only older strokes can supply light');
+        if (curve) assert.equal(texture, map);
+        for (let i = 0; i < count * 5; i += 5) {
+          const [x,y,slot,length,dt] = buffer.probes.subarray(i, i + 5);
+          assert(x >= 0 && x <= 1 && y >= 0 && y <= 1);
+          assert(Number.isInteger(slot) && slot >= 0 && slot < 1024);
+          assert(length > 0 && length <= .009001 && dt >= 0);
+        }
+        probes.push({points: buffer.probes, count, previous: curve?.count ?? 0});
+        return;
+      }
       if (mode === gl.POINTS) {
         checkScreen();
         assert(count > 0, 'Star draw includes points');
@@ -116,8 +145,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       }
       assert.equal(mode, gl.TRIANGLES);
       if (program.attribute === 'a_knot') {
-        assert(extra === 6 && cleared, 'Every active path rebuilds the field on a clean target');
-        assert(!curve, 'All curves draw in one batch');
+        assert(extra === 6 && (curve ? !cleared : cleared), 'Clear once before the first segment');
         assert(framebuffers.has(framebuffer), 'The path is rendered offscreen');
         assert.notEqual(texture, framebuffer.color, 'Never sample the active field target');
         assert.deepEqual(viewport, framebuffer.color.size);
@@ -125,9 +153,17 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
         assert.equal(program.u_still, reduced ? 1 : 0);
         assert.deepEqual(program.u_frame, [width, height], 'Drawing uses the visible viewport');
         assert(count >= 6 && count % 6 === 0 && first % 6 === 0, 'One quad per sample');
-        assert((first+count) * 10 <= buffer.path.length);
-        map = framebuffer.color;
-        curve = {points: buffer.path, first: first * 10, count: count / 6};
+        assert((first+count) * 12 <= buffer.path.length);
+        if (curve) {
+          assert.equal(framebuffer.color, map);
+          assert.equal(probes.at(-1).previous, curve.count);
+          assert.equal(first * 12, curve.first + curve.count * 72, 'Draw each segment exactly once');
+          assert.equal(buffer.path, curve.points);
+          curve.count += count / 6;
+        } else {
+          map = framebuffer.color;
+          curve = {points: buffer.path, first: first * 12, count: count / 6};
+        }
         cleared = false;
         return;
       }
@@ -236,7 +272,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
   }
   function key(code, name = 'keydown') { listeners[name]({code, key: code === 'Space' ? ' ' : code, preventDefault() {}}); }
   function pause() { key('Space'); }
-  return {canvas, doc, draws, captures, stars, frames, step, event, pause, key, preferReduced, last: () => draws.at(-1)};
+  return {canvas, doc, draws, captures, probes, stars, frames, step, event, pause, key, preferReduced, last: () => draws.at(-1)};
 }
 
 function quiet(draw) { return draw.gain === 0; }
@@ -372,6 +408,7 @@ for (const type of ['mouse', 'touch']) {
   checkLight(app.last(), 320 / 1200, 1 - 460 / 800);
   checkSeed(app.last(), 320 / 1200, 1 - 460 / 800, startTime);
   assert(!app.last().curve, 'A tap never leaves a drawn stroke');
+  assert.equal(app.probes.length, 0, 'A tap never charges the next stroke');
   app.step(300);
   assert(quiet(app.last()), 'A tap fades on its own');
   checkSeed(app.last(), 320 / 1200, 1 - 460 / 800, startTime);
@@ -452,9 +489,10 @@ for (const type of ['mouse', 'touch']) {
 function pointsOf(draw) {
   const {points, first, count} = draw.curve;
   return Array.from({length: count}, (_, i) => {
-    const j = first + i * 60;
+    const j = first + i * 72;
     return {x: points[j], y: points[j+1], birth: points[j+2], arc: points[j+3],
-      dx: points[j+6], dy: points[j+7], release: points[j+8], phase: points[j+9]};
+      dx: points[j+6], dy: points[j+7], release: points[j+8], phase: points[j+9],
+      slot: points[j+10], history: points[j+11]};
   });
 }
 
@@ -472,6 +510,11 @@ for (const type of ['touch', 'mouse']) {
   const first = pointsOf(app.last());
   assert(first.every(p => p.release === -1), 'Creation does not start the release clock');
   assert.equal(app.captures.length, 0, 'A drag never requests a tap sample');
+  assert.equal(app.probes.length, 1, 'Only new contacts sample the sky');
+  const samples = first.filter(p => p.history);
+  assert(first[0].history === 0 && samples.length === app.probes[0].count, 'The leading taper collects no light');
+  assert(samples.every((p,i) => p.slot === i && p.history === Math.min(i+1,48)));
+  assert.equal(app.probes[0].previous, 0);
   assert(first.some(p => Math.abs(p.x - 350/800) < .04 && Math.abs(p.y - .28) < .04),
     'Coalesced intermediate events preserve the curve through a corner');
   stroke('move', 490, 270);
@@ -501,6 +544,8 @@ for (const type of ['touch', 'mouse']) {
   stroke('up', 719, 320);
   app.step(1);
   const next = pointsOf(app.last());
+  assert.equal(app.probes.at(-1).previous, points.length, 'Sampling sees the previous drawing');
+  assert.equal(next.slice(points.length).find(p => p.history).history, 1, 'Each stroke starts a new history');
   assert(next.length > points.length, 'A second stroke can fit between frames');
   assert(next.slice(points.length).every(p => p.x > .75), 'The gap between two strokes is left empty');
   assert(next.slice(0,points.length).every(p => Math.abs(p.release-lifted) < .001));
@@ -518,9 +563,30 @@ for (const type of ['touch', 'mouse']) {
   stroke('cancel', 42, 412);
   app.step(2);
   assert.equal(app.last().curve.count, 960);
+  const full = pointsOf(app.last());
+  assert.equal(app.probes.at(-1).count, 960);
+  assert(full.every((p,i) => p.history === Math.min(48,i+1) && p.slot === (full[0].slot+i)%1024),
+    'Even a single long frame only uses the retained contact history');
   assert.equal(app.last().seeds.length, 0);
   app.step(18 * 60 + 10);
   assert(!app.last().curve && quiet(app.last()), 'An interrupted curve fades and stops');
+}
+
+// Two complete gestures between frames use separate histories.
+for (const [vertexUnits, historyComplete] of [[0,true], [8,false], [8,true]]) {
+  const app = boot({vertexUnits, historyComplete});
+  const pickup = vertexUnits && historyComplete;
+  app.step(211);
+  for (const x of [80,630]) {
+    app.event('pointerdown',x,310);
+    app.event('pointerup',x+340,250);
+  }
+  app.step(3);
+  const points = pointsOf(app.last());
+  assert.equal(new Set(points.map(p => p.phase)).size, 2);
+  assert.equal(app.probes.length, pickup ? 1 : 0);
+  assert.equal(points.filter(p => p.history === 1).length, pickup ? 2 : 0);
+  if (!pickup) assert(points.every(p => p.history === 0), 'Drawing works without a light history');
 }
 
 // Releasing at the tip never moves an already drawn knot, even after
@@ -535,13 +601,15 @@ for (const type of ['touch', 'mouse']) {
   }
   app.step(70);
   const shape = draw => pointsOf(draw).map(({release, ...point}) => point);
-  const active = shape(app.last());
+  const active = shape(app.last()), contacts = app.probes.length;
   app.event('pointerup', 515, 273, type);
   app.step(2);
   const lifted = shape(app.last());
   assert(lifted.length > active.length, 'The tip is exposed on release');
+  assert(lifted.slice(active.length).every(p => !p.history), 'The taper cannot replay a crossing');
   assert.deepEqual(lifted.slice(0,active.length), active, 'No jump when the tip lights up');
   app.step(230);
+  assert.equal(app.probes.length, contacts, 'The lifted tip does not sample the sky');
   assert.deepEqual(shape(app.last()), lifted, 'Only the shader advances the released light');
 }
 
@@ -573,6 +641,7 @@ stillPen.event('pointermove', 510, 430);
 stillPen.event('pointerup', 510, 430);
 stillPen.step(3);
 assert(stillPen.last().curve, 'Drawing is available with reduced motion');
+assert.equal(stillPen.probes.length, 0, 'Reduced motion skips travelling light');
 stillPen.step(306);
 assert(!stillPen.last().curve, 'Reduced-motion strokes clear after five seconds');
 
@@ -679,4 +748,4 @@ for (const geometry of [
   app.step(300 - 10);
   checkFirstMeteor(app);
 }
-console.log('PASS: stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');
+console.log('PASS: bounded light history, isolated crossings, stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');

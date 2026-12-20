@@ -20,6 +20,11 @@
   });
   if (!gl) { canvas.hidden = true; return; }
 
+  // One history texel per real contact. The extra row keeps the oldest
+  // retained knot's lookback inside the ring when it wraps.
+  const capacity = 960, stepSize = .009, lookback = 48;
+  const columns = 64, rows = Math.ceil((capacity + lookback) / columns);
+
   // The same projection locates each pixel, the brush and the birth of
   // a new sheet. Contact coordinates are constant across the triangle,
   // so only the vertex stage needs to project them.
@@ -45,6 +50,10 @@
         mix(hash(i + vec2(0.0, 1.0)), hash(i + 1.0), f.x), f.y);
     }
 
+    vec2 lightUV(float slot) {
+      const vec2 size = vec2(${columns}.,${rows}.);
+      return (mod(vec2(slot,floor(slot/size.x)),size)+.5)/size;
+    }
     vec2 sheetUV(vec2 field) {
       float span = clamp(.65+.206*u_frame.x/u_frame.y,.807,1.28);
       return .5+(field-vec2(0.,.5))*vec2(.645/span,.54);
@@ -141,10 +150,39 @@
     uniform float u_still;
     attribute vec4 a_knot;   // position, time of contact, distance along curve
     attribute vec4 a_span;   // corner of quad, step along curve
-    attribute vec2 a_life;   // release time and phase
+    attribute vec4 a_life;   // release, phase, slot and length of light history
     varying vec2 v_local;
     varying vec4 v_mass;
     varying vec2 v_rise;
+    varying vec3 v_fold;
+
+    // Read backwards in the order the hand laid down the stroke.
+    // Stop at the start of this stroke even if another line crosses it.
+    // Each texel stores emission, colour, segment length and elapsed time.
+    #ifdef PICKUP
+    uniform highp sampler2D u_light;
+    vec3 carried(float age) {
+      float distance = 0., seconds = 0.;
+      vec3 sum = vec3(0.);
+      for (int i = 0; i < ${lookback}; ++i) {
+        if (float(i) >= a_life.w || distance >= .34 || seconds >= 2.85) break;
+        vec4 source = texture2D(u_light, lightUV(a_life.z-float(i)));
+        float lengthHere = ${stepSize}*source.b;
+        float d = distance + .5*lengthHere;
+        float since = age + seconds;
+        // A fast swipe leaves a small delay before the taller rays arrive.
+        float arrival = smoothstep(-.07,.26,since-1.48*d);
+        float front = gaussian((since-.245-3.88*d)/.53);
+        float reach = exp(-3.78*d-.48*seconds)*(1.-smoothstep(.21,.34,d))
+                    * (1.-smoothstep(1.68,2.85,seconds));
+        float energy = smoothstep(.115,.61,source.r)*lengthHere*reach;
+        sum += vec3(1.,source.g,front)*energy*arrival;
+        seconds += 3.2*source.a*source.a;
+        distance += lengthHere;
+      }
+      return vec3(1.-exp(-28.*sum.x),sum.y/max(.0001,sum.x),1.-exp(-55.*sum.z));
+    }
+    #endif
 
     // Measure how much of this stroke already lies in a luminous sheet.
     // This controls the lifetime of its rim, never its position.
@@ -165,13 +203,24 @@
       float bank = noise(vec2(4.6*s+t*.73, .41*t+2.));
       float wisp = noise(vec2(13.8*s-t*.83, t*.59));
       float life = .67*bank + .33*wisp;
+      vec3 pickup = vec3(0.);
+      #ifdef PICKUP
+      if (a_life.w > 0. && age < 7.6) pickup = carried(age);
+      #endif
+      // The captured light lifts successive pleats, then dissipates.
+      float light = pickup.x*(1.-smoothstep(2.3,7.6,age));
+      float crest = pickup.z;
+      float plume = noise(vec2(8.6*s-.57*t,a_life.y+.42*t));
+      float crown = smoothstep(.24,.83,.69*plume+.31*bank);
+      float pleat = sin(20.*s+.59*t+1.8*plume+bank);
       float joined = 0.;
       if (u_still < .5) {
         // Ridges form as the rays come up. Once free, the light coasts
         // in the same field as the older curtains. There is no return force.
         float unfurl = smoothstep(.08,1.72,age);
-        point.y += (.024+.021*unfurl)*(bank-.5)+.010*(wisp-.5)
-                 + (.005+.006*unfurl)*sin(15.*s+.46*t+bank);
+        point.y += (.044+.028*unfurl)*(bank-.5)+.021*(wisp-.5)
+                 + (.010+.010*unfurl)*sin(13.*s+.46*t+bank)
+                 + .011*pleat+.025*(plume-.5);
         float elapsed = released - 2.7*(1.-exp(-released/2.7));
         // The wind varies in space. Each section inherits its direction
         // once, so small currents can shear a veil without tugging it back.
@@ -189,8 +238,8 @@
       vec2 stepUV = a_span.zw;
       float steep = abs(stepUV.y)/max(.00001,length(stepUV));
       float crosswind = (.30-.56*smoothstep(-.16,.15,point.x))*pow(steep,4.);
-      float width = .0116 + .0013*steep + .0025*settle + .001*joined;
-      float height = .47 + .64*life + .065*settle;
+      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light;
+      float height = .43+.43*life+.35*crown+.065*settle+.13*light;
       vec2 offset = vec2(a_span.x*6.8*width, (.205+.575*a_span.y)*height);
       v_local = vec2(offset.x/width, offset.y/height);
       offset.x += crosswind*offset.y;
@@ -198,11 +247,12 @@
       vec4 up = (stepUV.y/height) / vec4(.049,.166,.241,.397);
       vec4 mass = sqrt(across*across + up*up);
 
-      // A faint edge answers the hand. The full veil builds in patches,
-      // then the rim dissolves while the neighbouring rays stay lit.
-      float wait = .046+.26*(1.-life);
-      float rise = smoothstep(0.,.19+wait*.60,age);
-      float grow = smoothstep(wait,1.26+wait+.34*(1.-bank),age);
+      // Veils are visible before the lower lip forms. Patches gather
+      // independently, so the contact never draws a uniform bright line.
+      float wait = .024+.16*(1.-life);
+      float rise = smoothstep(.0,.142+wait*.63,age);
+      float gather = smoothstep(wait,.94+wait+.44*(1.-plume),age);
+      float grow = smoothstep(.02,.76+.74*(1.-bank),age);
       float lived = released + min(1.8,max(0.,age-released)*.28);
       float late = 1.95*bank + .94*wisp;
       vec4 fade = 1.-smoothstep(vec4(3.83,4.55,5.6,8.1)+late,
@@ -215,12 +265,28 @@
                         (1.-.14*settle-.45*joined)*(1.-.51*shed),
                         (1.-.08*settle-.23*joined)*(1.-.29*shed),
                          .15+.59*settle+.25*joined+.44*shed);
-      v_mass = mass * fade * share * (.225+.91*life)
-             * vec4(.32*rise+.68*grow, .24*rise+.76*grow, grow, .10*rise+.90*grow);
+      // The inner light follows the bend of the sheet. After a crossing
+      // the crest reaches one fold at a time and rises through its rays.
+      float beads = smoothstep(.18,.85,.58*wisp+.42*plume);
+      float fluting = noise(vec2(8.55*s-t*.64-.85*(1.-exp(-age)),a_life.y*.45+t*.35));
+      float flare = smoothstep(.24,.73,.66*fluting+.34*wisp);
+      vec4 form = vec4((.17*rise+.83*grow)*(.19+.57*beads+.59*flare),
+                       .55*rise+.45*gather, .27*rise+.73*gather, .22*rise+.78*grow);
+      // Captured mint light gathers near the folds first. Bluer light
+      // lifts into the tips, where it lingers after the crest passes.
+      vec4 energy = vec4(.36,.66,.82,.74)*light + vec4(1.21,.88,.60,.46)*crest;
+      energy.rb *= vec2(1.28-.55*pickup.y,.78+.70*pickup.y);
+      vec4 emission = form * (.196+.81*life);
+      emission.r *= .69+.53*flare;
+      emission += energy*mix(form, vec4(rise), vec4(.91,.74,.49,.45));
+      v_mass = mass * fade * share * emission;
       v_rise = vec2(age,wait);
+      float lift = .013 + (.040+.016*gather)*crown+.035*pleat;
+      v_fold = vec3(lift, .58*flare+.42*crown, crest);
       if (u_still > .5) {
         v_mass = mass*vec4(.53,.53,.53,.22)*(1.-smoothstep(.45,1.25,age));
         v_rise = vec2(3.,0.);
+        v_fold = vec3(.08,.22,0.);
       }
       gl_Position = vec4(2.*sheetUV(point+offset)-1.,0.,1.);
     }
@@ -230,21 +296,35 @@
     varying vec2 v_local;
     varying vec4 v_mass;
     varying vec2 v_rise;
+    varying vec3 v_fold;
     void main() {
       float x = v_local.x, y = v_local.y;
       vec4 dx = x / vec4(1.,1.13,1.24,3.25);
-      vec4 dy = (y-vec4(.0,.049,.157,.051)) / vec4(.028,.135,.183,.271);
+      vec4 dy = (y-vec4(.0,.066,.152,.051)) / vec4(.023,.148,.211,.271);
       vec4 density = exp(-dx*dx-dy*dy);
-      density.g *= smoothstep(-.062,.023,y);
-      density.b *= smoothstep(-.018,.22,y);
-      float delay = v_rise.y + max(0.,y)*1.32;
-      density.gb *= .18+.82*smoothstep(delay,delay+.97,v_rise.x);
+      density.g *= smoothstep(-.070,.024,y);
+      density.b *= smoothstep(-.024,.18,y);
+      // A quieter fold rises inside a few banks. Keep its leading edge
+      // soft and let the taller rays fill in behind it.
+      float lip = (y-v_fold.x)/(.022+.011*(1.-v_fold.y));
+      float silk = exp(-.91*x*x-lip*lip);
+      float fold = clamp(.08+.65*v_fold.y+.37*v_fold.z,0.,1.);
+      density.r = mix(density.r,1.14*silk,fold);
+      density.g += .33*silk*fold;
+      float delay = v_rise.y + max(0.,y)*(.89-.3*v_fold.z);
+      density.gb *= .57+.43*smoothstep(delay,delay+.79,v_rise.x);
       density.a *= smoothstep(-.37,-.12,y);
-      gl_FragColor = v_mass * density;
+      // Leave headroom for overlapping rays in the 8-bit map.
+      gl_FragColor = v_mass * density * vec4(.50,.77,1.,1.);
     }
   `;
   const vertexSource = fieldSource + `
+    #ifdef PROBE
+    attribute vec4 a_probe;
+    attribute float a_interval;
+    #else
     attribute vec2 a_position;
+    #endif
     uniform vec4 u_history;
     uniform vec4 u_seed0, u_seed1, u_seed2;
     uniform vec4 u_seed3, u_seed4, u_seed5;
@@ -254,18 +334,26 @@
       return vec4(project(seed.xy,skyTime(u_time-seed.z),air),seed.zw);
     }
     void main() {
+      #ifdef PROBE
+      // One texel per new contact. Reuse the otherwise idle hover varyings.
+      v_touch = a_probe.xy;
+      v_history = vec4(a_probe.w/${stepSize},sqrt(clamp(a_interval/3.2,0.,1.)),0.,0.);
+      gl_Position = vec4(2.*lightUV(a_probe.z)-1.,0.,1.);
+      gl_PointSize = 1.;
+      #else
       vec4 air;
       float t = skyTime(u_time);
       v_touch = project(u_touch.xy,t,air);
       v_history.xy = project(u_history.xy,t,air);
       v_history.zw = project(u_history.zw,t,air);
+      gl_Position = vec4(a_position, 0.0, 1.0);
+      #endif
       v_seed0 = seedAtBirth(u_seed0);
       v_seed1 = seedAtBirth(u_seed1);
       v_seed2 = seedAtBirth(u_seed2);
       v_seed3 = seedAtBirth(u_seed3);
       v_seed4 = seedAtBirth(u_seed4);
       v_seed5 = seedAtBirth(u_seed5);
-      gl_Position = vec4(a_position, 0.0, 1.0);
     }
   `;
   const skySource = fieldSource + `
@@ -385,19 +473,20 @@
       float mist = noise(vec2(arc*43.+t*.41, y*5.3+pool));
       float strands = noise(vec2(arc*139.+t*.71, y*6.4+veil*.72));
       float fine = hair(arc,y,veil,t);
-      vec2 uv = sheetUV(field + vec2(.004*(veil-.5),.022*(veil-.5)+.009*(mist-.5)));
-      vec4 layer = texture2D(u_sheet,uv);
+      vec2 uv = sheetUV(field + vec2(.005*(veil-.5),.035*(veil-.5)+.012*(mist-.5)));
+      vec4 layer = texture2D(u_sheet,uv)*vec4(2.,1.30,1.,1.);
       float light = .50*pool+.32*veil+.18*mist;
-      float detail = threads(strands,mist,fine,veil);
+      float detail = threads(strands,mist,fine,veil)*(.64+.30*veil);
       float overlap = 1.-exp(-4.8*max(0.,resident.g-.024));
-      vec3 edge = vec3(.33,1.02,.46)*layer.r*(.28+1.45*light*light+.22*mist+.27*detail);
-      vec3 body = vec3(.064,1.05,.465)*layer.g*(.26+1.18*light*light)*(1.+.88*detail);
-      vec3 rays = vec3(.036,.39,.385)*layer.b*(.20+.72*light*light)*(1.+.58*detail);
-      vec3 haze = vec3(.021,.099,.092)*(.11*layer.a+.46*layer.b)*(.37+light);
+      float fan = smoothstep(.16,.85,.52*veil+.32*mist+.16*strands);
+      vec3 edge = vec3(.475,1.42,.703)*layer.r*(.41+1.24*light*light+.21*mist+.34*detail);
+      vec3 body = vec3(.058,1.09,.49)*layer.g*(.158+1.20*light*light+.115*fan)*(1.+.98*detail);
+      vec3 rays = vec3(.040,.50,.48)*layer.b*(.13+.79*light*light+.09*fan)*(1.+.68*detail);
+      vec3 haze = vec3(.021,.108,.10)*(.17*layer.a+.41*layer.b)*(.37+light);
       float charge = response(strands,mist,veil);
-      vec3 fresh = (edge*(1.-.62*overlap) + body + rays + haze)*(1.+warmth*(.78+.37*strands));
+      vec3 fresh = (edge*(1.+.52*overlap) + body + rays + haze)*(1.+warmth*(.78+.37*strands));
       fresh += vec3(.22,1.,.55)*charge*(layer.g+.4*layer.b)*max(0.,.6+detail);
-      fresh *= (1.-.90*overlap)/(1.+.34*fresh.g);
+      fresh *= (1.-.81*overlap)/(1.+.34*fresh.g);
 
       // Follow the neighbouring rays beyond the painted edge. The fourth
       // channel dissipates last, so the final light belongs to the sky.
@@ -440,7 +529,11 @@
     }
 
     void main() {
+      #ifdef PROBE
+      vec2 uv = v_touch;
+      #else
       vec2 uv = (gl_FragCoord.xy - .5*u_resolution)/u_frame + .5;
+      #endif
       float y = uv.y;
       float t = skyTime(u_time);
       vec4 air;
@@ -448,7 +541,11 @@
       float x = air.x, longWave = air.y, eddy = air.z, twist = air.w;
       float u = field.x, v = field.y;
       float lightOn = current(field,t,eddy);
+      #ifdef PROBE
+      excitation = vec3(0.);
+      #else
       excitation = illumination(field);
+      #endif
       vec4 a = classify(v_seed0,0.), b = classify(v_seed1,1.), c = classify(v_seed2,2.);
       vec4 d = classify(v_seed3,3.), e = classify(v_seed4,4.), f = classify(v_seed5,5.);
       float pulse = feed(field,a)+feed(field,b)+feed(field,c)
@@ -488,10 +585,17 @@
       float opening = .53*longWave+.29*eddy+.18*cloud;
       float reveal = smoothstep(.035+.27*opening,.72+.28*opening,u_intro);
       // Drawing can begin before the surrounding sky has lit up.
-      color += drawnSheet(field,t,aurora*reveal)*lightOn*decay*transmission;
-      color = 1. - exp(-color*edge);
+      vec3 emission = drawnSheet(field,t,aurora*reveal)*lightOn*decay*transmission;
+      #ifdef PROBE
+      // Store the light alone, before the sky, stars and dithering.
+      float green = 1.-exp(-emission.g*edge);
+      float cool = smoothstep(.40,.87,emission.b/max(.001,emission.g));
+      gl_FragColor = vec4(green,cool,v_history.xy);
+      #else
+      color = 1. - exp(-(color+emission)*edge);
       color += (hash(gl_FragCoord.xy+13.7)-.5)*(3.9/255.);
       gl_FragColor = vec4(color,1.);
+      #endif
     }
   `;
 
@@ -666,14 +770,15 @@
 
   // Resample the stroke by distance. Keep only a bounded history, even
   // through repeated scribbles, and upload the curve only when it changes.
-  const capacity = 960, stride = 6 * 10, traceLife = 18;
+  const stride = 6 * 12, traceLife = 18;
   const vertices = new Float32Array(capacity * stride);
   const corners = [-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1];
   const knots = [];
   let first = 0, dirty = false, pen = null;
   let trail, trailBuffer, mapTexture, mapFrame, mapWidth, mapHeight;
   function sample(x, y, birth, arc, dx, dy, taper = 1) {
-    return {x, y, birth, arc, dx, dy, taper, stroke: pen, size: Math.hypot(dx,dy)};
+    return {x, y, birth, arc, dx, dy, taper, stroke: pen, size: Math.hypot(dx,dy),
+      slot: 0, history: 0, fresh: false};
   }
   function addKnot(point) {
     if (first) { knots.splice(0, first); first = 0; }
@@ -711,6 +816,7 @@
         vertices[offset++] = corners[j]; vertices[offset++] = corners[j + 1];
         vertices[offset++] = dx * power; vertices[offset++] = dy * power;
         vertices[offset++] = knot.stroke.release; vertices[offset++] = knot.stroke.phase;
+        vertices[offset++] = knot.slot; vertices[offset++] = Math.min(knot.history, i + 1);
       }
     }
     gl.bufferData(gl.ARRAY_BUFFER, vertices.subarray(0,offset), gl.DYNAMIC_DRAW);
@@ -725,7 +831,8 @@
     pen = null;
   }
 
-  // Ease each end out along the last tangent to avoid a cut across the rays.
+  // Synthetic tips soften the edge. Neither tip charges the stroke or
+  // replays the last crossing if the finger pauses before lifting.
   function feather(direction) {
     const {x, y, arc, tx, ty, span} = pen;
     const curl = .97 * Math.sin(7.8*arc);
@@ -764,18 +871,91 @@
       pen.time = time;
       feather(-1).forEach(addKnot);
     }
-    const steps = Math.ceil(distance / .009);
+    const steps = Math.ceil(distance / stepSize);
     const elapsed = Math.min(.05, time - pen.time);
     for (let i = 0; i < steps; ++i) {
       const f = (i + .5) / steps;
-      addKnot(sample(pen.x + du * f, pen.y + dv * f, time - elapsed * (1 - f),
-        pen.arc + distance * f, du * span / steps, dv / steps));
+      const knot = sample(pen.x + du * f, pen.y + dv * f, time - elapsed * (1 - f),
+        pen.arc + distance * f, du * span / steps, dv / steps);
+      if (lightFrame && !reducedMotion.matches) {
+        knot.slot = lightSlot;
+        lightSlot = (lightSlot + 1) % (columns * rows);
+        knot.history = pen.history = Math.min(lookback, pen.history + 1);
+        knot.interval = Math.max(0, knot.birth - (pen.lastBirth ?? knot.birth));
+        pen.lastBirth = knot.birth;
+        knot.fresh = true;
+      }
+      addKnot(knot);
     }
     pen.x = u; pen.y = v; pen.arc += distance; pen.time = time;
   }
 
+  // A small persistent texture holds the captured light on the GPU.
+  const readings = new Float32Array(capacity * 5);
+  let lightFrame, lightTexture, probe, probeBuffer, lightSlot = 0;
+  function linkTrail(vertex) {
+    return link(vertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still','u_light'], 'a_span', 'a_life');
+  }
+  function createHistory() {
+    lightFrame = lightTexture = probe = probeBuffer = null;
+    // Vertex texture fetch is optional in WebGL 1.
+    if (!(gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) > 0)) return;
+    lightTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, lightTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, columns, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    lightFrame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFrame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, lightTexture, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (complete) {
+      try {
+        probe = link('#define PROBE\n'+vertexSource, '#define PROBE\n'+skySource, 'a_probe',
+          skyUniforms, 'a_interval');
+        const picking = linkTrail('#define PICKUP\n'+trailVertex);
+        gl.useProgram(probe.program);
+        gl.uniform1i(probe.u_sheet, 0);
+        gl.uniform1i(probe.u_samples, 1);
+        probeBuffer = gl.createBuffer();
+        gl.useProgram(picking.program);
+        gl.uniform1i(picking.u_light, 0);
+        return picking;
+      } catch (error) {
+        // Some WebGL 1 drivers advertise vertex fetch but reject the loop.
+        console.warn('Drawing without light pickup', error);
+        if (probe) gl.deleteProgram(probe.program);
+      }
+    }
+    gl.deleteFramebuffer(lightFrame);
+    gl.deleteTexture(lightTexture);
+    lightFrame = lightTexture = null;
+  }
+  // Sample only new contacts, using the same fragment shader that draws
+  // the sky. No stars, pointer glow or light from this stroke is present.
+  function recordLight(count, previous) {
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFrame);
+    gl.viewport(0, 0, columns, rows);
+    gl.useProgram(probe.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, probeBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, readings.subarray(0, count*5), gl.STREAM_DRAW);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+    gl.uniform2f(probe.u_frame, viewWidth, viewHeight);
+    describeSky(probe, previous);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.disableVertexAttribArray(1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   function createMap() {
-    trail = link(trailVertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still'], 'a_span', 'a_life');
+    trail = createHistory() || linkTrail(trailVertex);
     trailBuffer = gl.createBuffer();
     dirty = true;
     mapTexture = gl.createTexture();
@@ -799,6 +979,28 @@
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  function drawSegments(start, end, clear) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mapFrame);
+    gl.viewport(0, 0, mapWidth, mapHeight);
+    if (clear) gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.useProgram(trail.program);
+    gl.uniform2f(trail.u_frame, viewWidth, viewHeight);
+    gl.uniform1f(trail.u_time, time);
+    gl.uniform1f(trail.u_still, reducedMotion.matches ? 1 : 0);
+    if (lightFrame) gl.bindTexture(gl.TEXTURE_2D, lightTexture);
+    gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 48, 0);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 48, 16);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 48, 32);
+    gl.drawArrays(gl.TRIANGLES, start * 6, (end - start) * 6);
+    gl.disableVertexAttribArray(1);
+    gl.disableVertexAttribArray(2);
+    if (lightFrame) gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   function drawMap() {
     const lifetime = reducedMotion.matches ? 1.25 : traceLife;
     while (first < knots.length) {
@@ -812,34 +1014,39 @@
       return false;
     }
     if (!mapFrame) return false;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, mapFrame);
-    gl.viewport(0, 0, mapWidth, mapHeight);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.useProgram(trail.program);
-    gl.uniform2f(trail.u_frame, viewWidth, viewHeight);
-    gl.uniform1f(trail.u_time, time);
-    gl.uniform1f(trail.u_still, reducedMotion.matches ? 1 : 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer);
-    if (dirty) uploadCurve();
-    gl.enableVertexAttribArray(1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 40, 0);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 40, 16);
-    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 40, 32);
-    gl.drawArrays(gl.TRIANGLES, first * 6, (knots.length - first) * 6);
-    gl.disableVertexAttribArray(1);
-    gl.disableVertexAttribArray(2);
+    let count = 0, split = first;
+    if (dirty) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer);
+      uploadCurve();
+      // New contacts see only older strokes. Split the one additive draw
+      // around the sampling pass, so no segment is rendered twice.
+      for (let i = first; i < knots.length; i++) {
+        const p = knots[i];
+        if (!p.fresh || !lightFrame) continue;
+        if (!count) {
+          split = i;
+          while (split > first && knots[split - 1].stroke === p.stroke) split--;
+        }
+        const k = count++ * 5;
+        readings[k] = p.x; readings[k + 1] = p.y; readings[k + 2] = p.slot;
+        readings[k + 3] = p.size; readings[k + 4] = p.interval;
+        p.fresh = false;
+      }
+    }
+    if (split > first) drawSegments(first, split, true);
+    if (count) recordLight(count, split > first);
+    drawSegments(split, knots.length, split === first);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return true;
   }
 
+  const skyUniforms = ['u_resolution','u_frame','u_time','u_intro','u_touch','u_history',
+    'u_seed0','u_seed1','u_seed2','u_seed3','u_seed4','u_seed5','u_sheet','u_drawing','u_samples'];
+
   function initialize() {
     screen = texture = framebuffer = null;
     skyWidth = skyHeight = 0;
-    sky = link(vertexSource, skySource, 'a_position', ['u_resolution','u_frame','u_time','u_intro',
-      'u_touch','u_history','u_seed0','u_seed1','u_seed2','u_sheet','u_drawing',
-      'u_seed3','u_seed4','u_seed5','u_samples']);
+    sky = link(vertexSource, skySource, 'a_position', skyUniforms);
     gl.useProgram(sky.program);
     gl.uniform1i(sky.u_sheet, 0);
     gl.uniform1i(sky.u_samples, 1);
@@ -910,6 +1117,17 @@
     gl.uniform1f(stars.u_meteorAlpha, glow * glow * Math.min(1, length * tail / (78 * scale)));
     gl.drawArrays(gl.POINTS, count, meteorPoints);
   }
+  function describeSky(program, drawing) {
+    gl.uniform1f(program.u_time, time);
+    gl.uniform1f(program.u_intro, intro);
+    gl.uniform1f(program.u_drawing, drawing ? 1 : 0);
+    gl.bindTexture(gl.TEXTURE_2D, mapTexture);
+    for (const seed of sheets) {
+      const age = time - seed.start;
+      const active = !reducedMotion.matches && age < lifetime;
+      gl.uniform4f(program[seed.uniform], seed.x, seed.y, active ? age : -1, seed.phase);
+    }
+  }
   function draw() {
     const drawing = drawMap();
     gl.disable(gl.BLEND);
@@ -918,18 +1136,10 @@
     gl.useProgram(sky.program);
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.uniform1f(sky.u_time, time);
-    gl.uniform1f(sky.u_intro, intro);
-    gl.uniform1f(sky.u_drawing, drawing ? 1 : 0);
-    gl.bindTexture(gl.TEXTURE_2D, mapTexture);
+    describeSky(sky, drawing);
     const radius = Math.min(.21, Math.max(.115, .24 * viewWidth / viewHeight));
     gl.uniform4f(sky.u_touch, px, py, gain, radius);
     gl.uniform4f(sky.u_history, recentX, recentY, priorX, priorY);
-    for (const seed of sheets) {
-      const age = time - seed.start;
-      const active = !reducedMotion.matches && age < lifetime;
-      gl.uniform4f(sky[seed.uniform], seed.x, seed.y, active ? age : -1, seed.phase);
-    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     resolveTaps();
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -1086,7 +1296,7 @@
     moveTo(x, y, true);
     tap = hand;
     if (!paused && mapFrame) {
-      pen = {x: px, y: py, arc: 0, tx: 0, ty: 0, release: -1, time};
+      pen = {x: px, y: py, arc: 0, tx: 0, ty: 0, release: -1, time, history: 0};
     }
   }
   function release(id, complete = false) {
@@ -1148,6 +1358,7 @@
   reducedMotion.addEventListener?.('change', () => {
     // Do not release an active pointer or key when the media event arrives.
     knots.length = first = 0;
+    if (pen) { pen.history = 0; pen.lastBirth = undefined; }
     taps.length = 0;
     for (const seed of sheets) seed.start = -Infinity;
     pending = true;
