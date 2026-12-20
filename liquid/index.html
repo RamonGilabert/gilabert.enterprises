@@ -47,7 +47,7 @@ canvas:focus-visible{outline:1px solid #ffffff63;outline-offset:-2px}
 </head>
 <body>
 <main id="piece">
-  <canvas tabindex="0" aria-keyshortcuts="+ - Space Enter" aria-label="Pessiga amb dos dits o utilitza la roda del ratolí per canviar la profunditat. Arrossega per remoure el líquid. Toca per dividir una gota. Prem espai per aturar o reprendre el moviment."></canvas>
+  <canvas tabindex="0" aria-keyshortcuts="+ - Space Enter" aria-label="Avances automàticament pel líquid. Pessiga amb dos dits o utilitza la roda del ratolí per canviar la profunditat. Arrossega per remoure el líquid. Toca per dividir una gota. Prem espai per aturar o reprendre el viatge i el moviment de les gotes."></canvas>
 </main>
 <script>
 (()=>{
@@ -273,7 +273,7 @@ function rng(seed){return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/429
 // Z increases away from the viewer. Each particle is a flat ink mark at
 // one depth. Crossing the lens swaps its place in the visible volume.
 const WIDTH=2560, HEIGHT=2080, HALF_X=WIDTH*.5, HALF_Y=HEIGHT*.5;
-const LENS=836,PERIOD=13824,FRAMING=.91;
+const LENS=836,PERIOD=13824,FRAMING=.815;
 function depthDelta(z,focus){
   const distance=z-focus;
   return distance-PERIOD*Math.round(distance/PERIOD);
@@ -982,7 +982,9 @@ class Matter {
       const water=mix(1,.21+.79*g.light,smooth(142,612,groupZ));
       const plume=mix(1,.38+1.62*g.view.clarity,smooth(490,2310,groupZ));
       const haze=1+.46*smooth(335,467,-groupZ);
-      const transmission=water*plume*haze;
+      // Some parcels of water are more translucent even at focus.
+      const clarity=mix(.72+.28*g.view.clarity,1,smooth(238,1050,abs(groupZ)));
+      const transmission=water*plume*haze*clarity;
       if(groupZ>143)this.outskirts(frame,cam,g,groupZ,k,transmission);
       const reach=g.view.front;
       if(groupZ>reach)continue;
@@ -1063,16 +1065,17 @@ function diaphragm(){
 function optics(z,radius2,k,out,r=12*k){
   const mag=projectZ(z),focalPx=LENS*k;
   const oblique=radius2/(focalPx*focalPx+radius2);
-  const close=max(0,mag-1.052+.011*oblique);
-  const distant=max(0,.951+.012*oblique-mag);
-  const spread=84*distant*distant/(distant+.148);
-  // Preserve the blur through the middle distance. Farther out, the
-  // apparent diameter of each scattering patch contracts in perspective.
+  const close=max(0,mag-1),distant=max(0,1-mag);
+  const spread=distant*(35+20*distant);
   const scale=r/k;
   const mid=smooth(360,1260,z),far=smooth(1110,4550,z);
   const cap=mix(mix(2.22*scale+3.5,1.32*scale+1.045,mid),.98*scale+.72,far);
   const back=spread*cap/sqrt(spread*spread+cap*cap);
-  out.circle=(84*close*close/(close+.168)+back)*k*(1+.105*oblique);
+  // Even in focus there is a thin column of suspended material between
+  // the viewer and the drop. It scatters more on a long, oblique ray.
+  const diffusion=(1.54+.129*min(9,scale))*(1+.74*oblique+2.4*oblique*oblique)*(1-smooth(245,1290,z));
+  const direct=(close*(31+45*smooth(.12,.98,close))+back)*(1+.12*oblique);
+  out.circle=sqrt(diffusion*diffusion+direct*direct)*k;
   const strength=smooth(2.3,9.1,r/(k*mag));
   out.gain=(1-smooth(1.79,3.056,mag))
     *(.37+.63*smooth(1.72,6.4,r/(k*mag)))
@@ -1081,7 +1084,7 @@ function optics(z,radius2,k,out,r=12*k){
     *mix(1,.413+.587*strength,smooth(124,532,z))
     *mix(1,smooth(.218,.49,r/k),smooth(495,1100,z))
     *(1-.145*smooth(1200,5850,z))*(1-smooth(10340,FAR,z));
-  out.soft=smooth(.18,1.055,out.circle/r);
+  out.soft=smooth(.31,1.21,out.circle/r);
   out.shade=smooth(1.34,1.85,mag);
 }
 const grainVertex=`#version 300 es
@@ -1112,15 +1115,16 @@ void main(){
   float mag=lens/(lens+z);
   float focal=lens*pixel,d2=dot(locationR.xy,locationR.xy);
   float oblique=d2/(focal*focal+d2);
-  float close=max(0.,mag-1.052+.011*oblique);
-  float distant=max(0.,.951+.012*oblique-mag);
-  float spread=84.*distant*distant/(distant+.148);
+  float close=max(0.,mag-1.),distant=max(0.,1.-mag);
+  float spread=distant*(35.+20.*distant);
   float scale=r/pixel;
   float mid=smoothstep(360.,1260.,z),farMix=smoothstep(1110.,4550.,z);
   float cap=mix(mix(2.22*scale+3.5,1.32*scale+1.045,mid),.98*scale+.72,farMix);
   float back=spread*cap*inversesqrt(spread*spread+cap*cap);
-  float coc=(84.*close*close/(close+.168)+back)*pixel*(1.+.105*oblique);
-  float soft=smoothstep(.18,1.055,coc/r);
+  float diffusion=(1.54+.129*min(9.,scale))*(1.+.74*oblique+2.4*oblique*oblique)*(1.-smoothstep(245.,1290.,z));
+  float direct=(close*(31.+45.*smoothstep(.12,.98,close))+back)*(1.+.12*oblique);
+  float coc=length(vec2(diffusion,direct))*pixel;
+  float soft=smoothstep(.31,1.21,coc/r);
   if((wash&&(motion.w<.5||soft<=0.))||(!wash&&soft>=1.)){
     gl_Position=vec4(3.,3.,0.,1.);
     return;
@@ -1243,20 +1247,88 @@ void main(){
 }`;
 const finishFragment=`#version 300 es
 precision highp float;
+precision highp sampler2D;
+precision highp sampler3D;
 in vec2 uv;
-uniform highp sampler2D layer;
+uniform sampler2D layer;
+uniform sampler3D silt;
+uniform vec2 view;
+uniform vec3 camera;
 out vec4 color;
+float exposure(vec4 light){
+  return min(1.,light.b+min(1.,light.r+light.g)*(1.-light.a));
+}
+float grains(vec2 pt){
+  vec3 p=fract(pt.xyx*vec3(.1031,.11369,.13787));
+  p+=dot(p,p.yzx+19.19);
+  return fract((p.x+p.y)*p.z)-.5;
+}
+// Smooth eight neighbouring densities at the field's native spacing.
+// The depth coordinate wraps at an integral number of periods.
+float cloudAt(vec3 s){
+  vec3 q=s*64.-.5;
+  vec3 f=fract(q);
+  return textureLod(silt,(floor(q)+f*f*(3.-2.*f)+.5)/64.,0.).r;
+}
+vec2 suspension(vec2 ray){
+  vec2 q=ray*vec2(1.,-1.);
+  mat2 rot=mat2(.8,.6,-.6,.8);
+  float z=camera.z/13824.;
+  vec2 curl=rot*q;
+  float a=cloudAt(vec3((.72*q+camera.xy)/11960.,z));
+  float b=cloudAt(vec3((1.14*curl+rot*camera.xy)/7480.+vec2(a*.028,-a*.031),z*2.+.495));
+  float c=cloudAt(vec3((.5*q+camera.xy)/1930.+vec2(b*.024,a*.041),z*4.+.34));
+  float d=cloudAt(vec3((.81*curl+rot*camera.xy)/825.+vec2(a,b)*.087,z*10.+.21));
+  float fog=clamp(.48+1.12*(a-.5)+.61*(b-.5)+.27*(c-.5)+.105*(d-.5),0.,1.);
+  return vec2(fog,d-.5);
+}
+// Average displaced footprints rather than magnifying one downsampled texel.
+float scatter(vec2 st,vec2 delta,float lod){
+  vec2 a=delta*vec2(.38,.83),b=delta*vec2(.83,-.38);
+  vec4 light=textureLod(layer,st+a,lod)+textureLod(layer,st-a,lod);
+  light+=textureLod(layer,st+b,lod)+textureLod(layer,st-b,lod);
+  return exposure(.25*light);
+}
 void main(){
-  vec4 light=texture(layer,uv);
-  float value=min(1.,light.r+light.g);
-  // Keep near water in front of the fine detail, instead of adding
-  // a spot of white to the middle of every foreground crossing.
-  value=min(1.,light.b+value*(1.-light.a));
-  color=vec4(vec3(1.,.999,.987)*value,1.);
+  vec2 size=vec2(textureSize(layer,0)),d=(uv-.5)*size;
+  float edge=clamp(4.*dot(d,d)/dot(size,size),0.,1.);
+  // Project the flat field onto a spherical lens.
+  vec2 film=d*inversesqrt(1.+view.x*(1.-edge));
+  vec2 st=.5+film/size;
+  float px=view.y;
+  vec2 haze=suspension(film/px);
+  float dirt=haze.x;
+  vec2 normal=d/max(1.,length(d));
+  vec2 tangent=vec2(-normal.y,normal.x);
+  vec2 axial=normal*(.54+2.8*edge+.66*dirt)*px/size;
+  vec2 across=tangent*(.41+1.6*edge+.5*dirt)*px/size;
+  float level=clamp(log2(px*(.45+.82*dirt+.88*edge)),0.,2.35);
+  vec4 nearLight=.38*textureLod(layer,st,level);
+  nearLight+=.16*(textureLod(layer,st-axial,level)+textureLod(layer,st+axial,level));
+  nearLight+=.15*(textureLod(layer,st-across,level)+textureLod(layer,st+across,level));
+  float body=exposure(nearLight);
+  float depth=clamp(log2(px),-1.,1.2);
+  float halo=scatter(st,4.3*px/size,2.21+depth);
+  float wash=scatter(st,18.8*px/size,4.27+depth);
+  float cloud=.16+.65*dirt+.19*edge;
+  float amount=.013*dirt+.089*dirt*dirt;
+  float v=body*(.92-.235*cloud)+halo*(.103+.156*cloud)+wash*(.14+.37*cloud);
+  v=(v*(1.-.48*amount)+amount*(1.+haze.y*.35))*(1.-.32*edge*edge);
+  // A gentle shoulder retains detail where two bright lobes touch.
+  float over=max(0.,v-.78);
+  v-=over*over/(over+.23);
+  v+=grains(gl_FragCoord.xy)*(.009+.042*sqrt(max(0.,v)));
+  color=vec4(vec3(1.,.998,.986)*clamp(v,0.,1.),1.);
 }`;
+
+function sedimentTexture(){
+  const grain=new Uint8Array(64*64*64),noise=rng(6721981);
+  for(let i=0;i<grain.length;i++)grain[i]=noise()*256;
+  return grain;
+}
 // Tile index for contacts between flat marks at similar depths.
 class Projection {
-  constructor(capacity=40960){
+  constructor(capacity=49152){
     this.capacity=capacity;
     this.points=new Float32Array(capacity*8);
     this.motion=new Float32Array(capacity*4);
@@ -1276,7 +1348,7 @@ class Projection {
   atom(x,y,r,a,b,weight,depth,size=r,primary=1){
     if(weight<.0001||r<.067)return;
     const bound=r*1.93*(1+Math.sqrt(a*a+b*b)*1.28);
-    const margin=primary?bound+1.6+(depth< -36?max(0,projectZ(depth)-1.032)*106*this.pixel:depth>36?r*1.68+4.15*this.pixel:0):bound;
+    const margin=primary?bound+1.6+(depth<0?(max(0,projectZ(depth)-1)*90+8)*this.pixel:r*1.68+8*this.pixel):bound;
     if(Math.abs(x)>this.clipX+margin||Math.abs(y)>this.clipY+margin||this.n>=this.capacity)return;
     const id=this.n++,i=8*id;
     if(depth<655)this.sharp=this.n;
@@ -1371,6 +1443,13 @@ class Light {
       return obj;
     };
     this.particles=pass(grainVertex,grainFragment);
+    // Tileable 3D samples for the different distances along each ray.
+    this.silt=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D,this.silt);
+    const grain=sedimentTexture();
+    gl.texImage3D(gl.TEXTURE_3D,0,gl.R8,64,64,64,0,gl.RED,gl.UNSIGNED_BYTE,grain);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     this.up=pass(planeVertex,finishFragment);
     this.vao=gl.createVertexArray();gl.bindVertexArray(this.vao);
     const buffer=bytes=>{
@@ -1413,9 +1492,13 @@ class Light {
     this.width=width;this.height=height;
     const layer=this.layer=gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D,layer);
-    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,width,height);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    const levels=1+min(6,Math.floor(Math.log2(max(width,height))));
+    gl.texStorage2D(gl.TEXTURE_2D,levels,gl.RGBA8,width,height);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,levels-1);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,layer,0);
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('No lens buffer');
   }
@@ -1450,7 +1533,8 @@ class Light {
       gl.uniform1f(g.lens,LENS);
       const pixel=cam.unit*FRAMING;
       gl.uniform1f(g.pixel,pixel);
-      gl.uniform3f(g.travel,(cam.pivot?.x||0)*LENS*pixel,(cam.pivot?.y||0)*LENS*pixel,clamp(cam.velocity||0,-680,680));
+      const pivot=cam.glide>0?null:cam.pivot;
+      gl.uniform3f(g.travel,(pivot?.x||0)*LENS*pixel,(pivot?.y||0)*LENS*pixel,clamp(cam.velocity+cam.glide,-680,680));
       gl.uniform1i(g.wash,0);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.sharp);
       gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR);
@@ -1462,7 +1546,13 @@ class Light {
     gl.useProgram(up.program);
     gl.uniform1i(up.layer,0);
     gl.bindTexture(gl.TEXTURE_2D,this.layer);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_3D,this.silt);
+    gl.uniform1i(up.silt,2);
+    gl.uniform2f(up.view,cam.curve,cam.unit*FRAMING);
+    gl.uniform3f(up.camera,cam.x-cam.siltX,cam.y-cam.siltY,depthDelta(cam.focus,0));
     gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.activeTexture(gl.TEXTURE0);
   }
 }
 
@@ -1473,9 +1563,10 @@ class Ink {
   constructor(canvas){
     this.ctx=canvas.getContext('2d',{alpha:false});
     this.iris=diaphragm();
+    this.grain=sedimentTexture();
   }
   size(w,h){
-    this.width=w;this.height=h;
+    this.width=w;this.height=h;this.curve=null;
     this.image=this.ctx.createImageData(w,h);
     this.image.data.fill(255);
     this.rgba=new Uint32Array(this.image.data.buffer);
@@ -1487,6 +1578,77 @@ class Ink {
     const grid=()=>new Float32Array(w*h);
     this.density=grid();this.exposure=grid();this.widths=grid();
     this.diffuse=grid();this.front=grid();this.shade=grid();
+  }
+  // Precompute the inverse projection in display pixels. Even without a
+  // GPU the same rays are used for the image and for picking a drop.
+  calibrate(curve){
+    const {width:w,height:h}=this;
+    this.curve=curve;
+    const ix=this.source=new Int32Array(w*h);
+    const fx=this.fx=new Float32Array(w*h),fy=this.fy=new Float32Array(w*h);
+    const vignette=this.vignette=new Float32Array(w*h),noise=rng(22481);
+    const grit=this.grit=new Float32Array(w*h);
+    const norm=4/(w*w+h*h);
+    for(let y=0,j=0;y<h;y++)for(let x=0;x<w;x++,j++){
+      const dx=x+.5-w*.5,dy=y+.5-h*.5;
+      const edge=norm*(dx*dx+dy*dy);
+      const k=1/sqrt(1+curve*(1-edge));
+      const sx=clamp(dx*k+w*.5-.5,0,w-1.000001),sy=clamp(dy*k+h*.5-.5,0,h-1.000001);
+      const u=sx|0,v=sy|0;
+      ix[j]=u+w*v;fx[j]=sx-u;fy[j]=sy-v;
+      vignette[j]=1-.32*edge*edge;grit[j]=noise()-.5;
+    }
+    this.stride=1+Math.ceil(w/12);
+    this.mist=new Float32Array(this.stride*(1+Math.ceil(h/12)));
+  }
+  cloudAt(x,y,z){
+    const a=this.grain;
+    x=x*64-.5;y=y*64-.5;z=z*64-.5;
+    const u=Math.floor(x),v=Math.floor(y),k=Math.floor(z);
+    const l=u&63,r=(u+1)&63,t=(v&63)<<6,b=((v+1)&63)<<6;
+    const p=(k&63)<<12,q=((k+1)&63)<<12;
+    const dx=smooth(0,1,x-u),dy=smooth(0,1,y-v),dz=smooth(0,1,z-k);
+    const top=mix(mix(a[p+t+l],a[p+t+r],dx),mix(a[p+b+l],a[p+b+r],dx),dy);
+    const bottom=mix(mix(a[q+t+l],a[q+t+r],dx),mix(a[q+b+l],a[q+b+r],dx),dy);
+    return mix(top,bottom,dz)/255;
+  }
+  // Sample suspended material on a coarse grid and reconstruct between
+  // samples. The cloud field travels with the camera even on Canvas 2D.
+  scatter(cam){
+    const {width:w,height:h,source,fx,fy,vignette,grit,mist,stride,exposure,gray,rgba}=this;
+    const norm=4/(w*w+h*h),pixel=cam.unit*FRAMING;
+    const u=cam.x-cam.siltX,v=cam.y-cam.siltY,z=depthDelta(cam.focus,0)/PERIOD;
+    for(let j=0;j<mist.length;j++){
+      const dx=j%stride*12+.5-w*.5,dy=Math.floor(j/stride)*12+.5-h*.5;
+      const edge=norm*(dx*dx+dy*dy),k=1/(pixel*sqrt(max(.24,1+cam.curve*(1-edge))));
+      const x=dx*k,y=dy*k,rx=1.14*x+u,ry=1.14*y+v;
+      const a=this.cloudAt((.72*x+u)/11960,(.72*y+v)/11960,z);
+      const b=this.cloudAt((.8*rx-.6*ry)/7480+a*.028,(.6*rx+.8*ry)/7480-a*.031,z*2+.495);
+      const c=this.cloudAt((.5*x+u)/1930+b*.024,(.5*y+v)/1930+a*.041,z*4+.34);
+      const dirt=clamp(.48+1.12*(a-.5)+.61*(b-.5)+.27*(c-.5));
+      mist[j]=.013*dirt+.089*dirt*dirt;
+    }
+    for(let y=0,j=0;y<h;y++){
+      let at=Math.floor(y/12)*stride;
+      const f=y%12/12;
+      let hi=mix(mist[at],mist[at+stride],f);
+      for(let x=0;x<w;x+=12){
+        let fog=hi;
+        at++;
+        hi=mix(mist[at],mist[at+stride],f);
+        const step=(hi-fog)/12,end=j+min(12,w-x);
+        for(;j<end;j++,fog+=step){
+          const i=source[j],a=fx[j];
+          const row0=mix(exposure[i],exposure[i+1],a);
+          const row1=mix(exposure[i+w],exposure[i+w+1],a);
+          let value=(mix(row0,row1,fy[j])*(1.025-1.14*fog)+fog)*vignette[j];
+          const excess=max(0,value-.78);
+          value-=excess*excess/(excess+.23);
+          value+=grit[j]*(.009+.044*value);
+          rgba[j]=gray[clamp(value*255+.5,0,255)|0];
+        }
+      }
+    }
   }
   soft(x,y,r,a,b,aperture,light,obscure,diffuse){
     const dim=max(0,1-r*r/(aperture*aperture));
@@ -1540,11 +1702,13 @@ class Ink {
   render(frame,cam){
     const {width:w,height:h}=cam;
     if(this.width!==w||this.height!==h)this.size(w,h);
-    const {density:d,exposure,widths,diffuse,front,shade,rgba,gray}=this;
+    if(this.curve!==cam.curve)this.calibrate(cam.curve);
+    const {density:d,exposure,widths,diffuse,front,shade}=this;
     d.fill(0);exposure.fill(0);widths.fill(0);diffuse.fill(0);front.fill(0);shade.fill(0);
     const k=cam.unit*FRAMING,p=frame.points,v=frame.motion,o={};
-    const speed=abs(clamp(cam.velocity||0,-680,680))*.0038;
-    const px=(cam.pivot?.x||0)*LENS*k,py=(cam.pivot?.y||0)*LENS*k;
+    const speed=abs(clamp(cam.velocity+cam.glide,-680,680))*.0038;
+    const pivot=cam.glide>0?null:cam.pivot;
+    const px=(pivot?.x||0)*LENS*k,py=(pivot?.y||0)*LENS*k;
     for(let i=0,j=0;i<frame.n*8;i+=8,j+=4){
       const dx=p[i],dy=p[i+1],r=p[i+2],z=p[i+7];
       const x=dx+w*.5-.5,y=dy+h*.5-.5;
@@ -1569,8 +1733,9 @@ class Ink {
         light+=smooth(-edge,edge,(mass-1)/slope)*exposure[j]/mass;
       }
       light=front[j]+min(1,light)*(1-shade[j]);
-      rgba[j]=gray[min(255,light*255+.5)|0];
+      exposure[j]=light;
     }
+    this.scatter(cam);
     this.ctx.putImageData(this.image,0,0);
   }
 }
@@ -1581,6 +1746,11 @@ class Lens {
   constructor(){
     this.x=this.y=this.time=this.focus=this.goal=this.velocity=0;
     this.tiltX=this.tiltY=0;
+    this.curve=.82;
+    this.siltX=this.siltY=this.siltU=this.siltV=0;
+    this.glide=44;
+    this.rest=0;
+    this.sample={x:0,y:0,z:0};
     this.step=76;
     this.speed=8.35;
     this.pivot=null;
@@ -1595,6 +1765,7 @@ class Lens {
     this.cssW=cssW;this.cssH=cssH;
     const area=mix(790000,1410000,smooth(440,1030,Math.max(cssW*.86,Math.min(cssH,cssW))));
     this.cssUnit=max(sqrt(cssW*cssH/area),cssW/1800,cssH/1470);
+    this.limit2=((cssW+extraX*2)**2+(cssH+extraY*2)**2)*.25;
     this.pixelRatio=pxW/(cssW+extraX*2);
     this.unit=this.cssUnit*this.pixelRatio;
     this.scale=this.cssUnit*FRAMING;
@@ -1602,9 +1773,45 @@ class Lens {
     this.bound();
   }
   get eye(){return this.focus-LENS;}
-  world(x,y,depth=this.focus){
-    const z=forwardDelta(depth,this.focus),k=(1+z/LENS)/this.scale;
-    return {x:this.x+(x-this.cssW*.5)*k-z*this.tiltX,y:this.y+(y-this.cssH*.5)*k-z*this.tiltY};
+  // Invert the same spherical projection used by the final optical pass.
+  // Coordinates on the flat focal plane are in simulation units.
+  ray(x,y){
+    const dx=x-this.cssW*.5,dy=y-this.cssH*.5;
+    const r2=(dx*dx+dy*dy)/this.limit2;
+    const m=1/(this.scale*sqrt(max(.24,1+this.curve*(1-r2))));
+    return {x:dx*m,y:dy*m};
+  }
+  world(x,y,depth=this.focus,offX=0,offY=0){
+    const z=forwardDelta(depth,this.focus),k=1+z/LENS;
+    const ray=this.ray(x,y);
+    return {x:this.x+(ray.x+offX)*k-z*this.tiltX,y:this.y+(ray.y+offY)*k-z*this.tiltY};
+  }
+  // A real translation through the volume. The local depth current
+  // changes the pace gradually, without a path or a timed zoom cycle.
+  swim(dt,flow,engaged=false){
+    const q=this.sample;
+    flow.sample(this.x+HALF_X,this.y+HALF_Y,this.focus-226,q);
+    const follow=1-exp(-dt*.84);
+    this.siltU=mix(this.siltU,q.x*.4,follow);
+    this.siltV=mix(this.siltV,q.y*.4,follow);
+    this.siltX+=this.siltU*dt;this.siltY+=this.siltV*dt;
+    if(engaged||this.hold||this.pinch||this.resetting){
+      this.rest=max(.55,this.rest);this.glide=0;return;
+    }
+    if(this.rest>0||abs(this.goal-this.focus)>.25||abs(this.velocity)>2){
+      this.rest=max(0,this.rest-dt);
+      this.glide=0;
+      return;
+    }
+    const target=81+16*q.z/sqrt(1681+q.z*q.z);
+    const before=this.glide;
+    this.glide=mix(before,target,1-exp(-1.21*dt));
+    const travel=(before+this.glide)*.5*dt;
+    this.focus+=travel;this.goal+=travel;
+    this.changed=true;
+  }
+  manual(){
+    this.glide=0;this.rest=1.1;
   }
   bound(){
     const X=max(0,HALF_X-this.cssW*.5/this.scale-128);
@@ -1614,10 +1821,11 @@ class Lens {
   // Moving along the ray through the pointer leaves every mark on that ray
   // at exactly the same screen position throughout the crossing.
   steer(sx,sy){
-    const k=this.scale*LENS;
-    this.pivot={x:(sx-this.cssW*.5)/k,y:(sy-this.cssH*.5)/k};
+    const p=this.ray(sx,sy);
+    this.pivot={x:p.x/LENS,y:p.y/LENS};
   }
   advance(amount,screenX=this.cssW*.5,screenY=this.cssH*.5,omega=8.35){
+    this.manual();
     this.hold=null;
     this.resetting=false;
     this.speed=omega;
@@ -1638,6 +1846,7 @@ class Lens {
     this.changed=true;
   }
   pinchStart(a,b){
+    this.manual();
     this.hold=null;this.resetting=false;
     this.goal=this.focus;this.velocity=0;
     const sx=(a.x+b.x)*.5,sy=(a.y+b.y)*.5;
@@ -1651,7 +1860,8 @@ class Lens {
     if(!p)return;
     const distance=max(6,Math.hypot(a.x-b.x,a.y-b.y));
     const sx=(a.x+b.x)*.5,sy=(a.y+b.y)*.5;
-    this.x+=(p.sx-sx)/this.scale;this.y+=(p.sy-sy)/this.scale;
+    const from=this.ray(p.sx,p.sy),to=this.ray(sx,sy);
+    this.x+=from.x-to.x;this.y+=from.y-to.y;
     this.bound();
     p.sx=sx;p.sy=sy;this.steer(sx,sy);
     this.goal=p.focus+LENS*.84*Math.log(distance/p.distance);
@@ -1662,6 +1872,7 @@ class Lens {
     this.pinch=null;this.speed=25;
   }
   home(){
+    this.manual();
     this.hold=null;this.pinch=null;this.pivot=null;
     this.goal=this.focus-depthDelta(this.focus,0);
     this.speed=clamp(1280/(abs(this.goal-this.focus)+60),1.45,8.3);
@@ -1753,8 +1964,7 @@ function aim(dt){
       abs(depthDelta(hand.selected.p.z,cam.focus))>265))hand.selected=null;
   if(hand.selected&&hand.moved){
     const hit=hand.selected;
-    const k=cam.scale;
-    const p=cam.world(hand.sx+hit.dx*k,hand.sy+hit.dy*k,hit.p.z);
+    const p=cam.world(hand.sx,hand.sy,hit.p.z,hit.dx,hit.dy);
     hand.tx=p.x+WIDTH*Math.round((hit.p.x-p.x)/WIDTH);
     hand.ty=p.y+HEIGHT*Math.round((hit.p.y-p.y)/HEIGHT);
   }
@@ -1775,6 +1985,7 @@ function loop(stamp){
   if(!paused||cam.changed||cam.hold||cam.velocity||cam.resetting||cam.focus!==cam.goal){
     cam.tick(dt,stamp,reduced.matches);
     if(!paused){
+      cam.swim(dt,matter.flow,grab.down||!!trackpad);
       aim(dt);
       matter.step(dt*.79,grab,cam);
     }
@@ -1810,8 +2021,11 @@ function snapshot(){
 function togglePause(){
   paused=!paused;
   last=0;
-  if(paused){grab.speed=0;}
-  else repaint();
+  if(paused){
+    // Freeze immediately, including any residual wheel or keyboard motion.
+    grab.speed=0;cam.glide=0;cam.velocity=0;cam.goal=cam.focus;
+    cam.hold=null;cam.resetting=false;cam.pinchEnd();
+  }else repaint();
 }
 function screenPoint(e){
   const r=stage.getBoundingClientRect();
@@ -1851,9 +2065,10 @@ function onMove(e){
   if(tracked.dual)return;
   grab.moved=tracked.moved;
   const elapsed=(e.timeStamp-(grab.time??-1e6))*.001;
-  const k=cam.scale*clamp(elapsed,.004,.077);
+  const k=clamp(elapsed,.004,.077);
   if(elapsed>0&&elapsed<.19){
-    const x=(p.x-grab.sx)/k,y=(p.y-grab.sy)/k;
+    const a=cam.ray(grab.sx,grab.sy),b=cam.ray(p.x,p.y);
+    const x=(b.x-a.x)/k,y=(b.y-a.y)/k;
     const amplitude=Math.hypot(x,y);
     const f=min(1,2100/(amplitude+.01));
     grab.vx=mix(grab.vx,x*f,.66);grab.vy=mix(grab.vy,y*f,.66);
