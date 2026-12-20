@@ -2148,29 +2148,37 @@ class Sandstorm {
     // Mobile browsers can reclaim the context in the background. Copy at
     // most 384 bytes per strike, without waiting on the GPU in the draw loop.
     if(!this.fullPrecision)return;
-    const g=this.gl,glass=this.textures.glass,n=this.impact[0];
+    const glass=this.textures.glass,n=this.impact[0];
+    this.readRow(glass.fb,0,new Float32Array(4*n),saved=>{
+      if(this.textures.glass===glass&&n===this.impact[0])glass.saved=saved;
+    });
+  }
+  // Read a single scanline asynchronously. The GPU can finish the frame
+  // before the browser collects the pixels for a tint or a chip snapshot.
+  readRow(framebuffer,y,pixels,ready) {
+    const g=this.gl;
     const buffer=g.createBuffer();
-    g.bindFramebuffer(g.FRAMEBUFFER,glass.fb);
+    if(!buffer)return;
+    const type=pixels instanceof Float32Array ? g.FLOAT : g.UNSIGNED_BYTE;
+    g.bindFramebuffer(g.FRAMEBUFFER,framebuffer);
     g.bindBuffer(g.PIXEL_PACK_BUFFER,buffer);
-    g.bufferData(g.PIXEL_PACK_BUFFER,16*n,g.STREAM_READ);
-    g.readPixels(0,0,n,1,g.RGBA,g.FLOAT,0);
+    g.bufferData(g.PIXEL_PACK_BUFFER,pixels.byteLength,g.STREAM_READ);
+    g.readPixels(0,y,pixels.length/4,1,g.RGBA,type,0);
     g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
     const fence=g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE,0);
+    if(!fence){g.deleteBuffer(buffer);return;}
     const collect=()=>{
       if(g.isContextLost()||!g.isSync(fence))return;
-      if(this.textures.glass===glass&&n===this.impact[0]){
-        const status=g.clientWaitSync(fence,0,0);
-        if(status===g.TIMEOUT_EXPIRED){requestAnimationFrame(collect);return;}
-        if(status!==g.WAIT_FAILED){
-          const saved=new Float32Array(4*n);
-          g.bindBuffer(g.PIXEL_PACK_BUFFER,buffer);
-          g.getBufferSubData(g.PIXEL_PACK_BUFFER,0,saved);
-          g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
-          glass.saved=saved;
-        }
+      const status=g.clientWaitSync(fence,0,0);
+      if(status===g.TIMEOUT_EXPIRED){requestAnimationFrame(collect);return;}
+      if(status!==g.WAIT_FAILED){
+        g.bindBuffer(g.PIXEL_PACK_BUFFER,buffer);
+        g.getBufferSubData(g.PIXEL_PACK_BUFFER,0,pixels);
+        g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
       }
       g.deleteSync(fence);
       g.deleteBuffer(buffer);
+      if(status!==g.WAIT_FAILED)ready(pixels);
     };
     requestAnimationFrame(collect);
   }
@@ -2414,16 +2422,98 @@ function outputSize(compact) {
   return [Math.max(2, Math.round(px * scale)), Math.max(2, Math.round(py * scale))];
 }
 
+// A negative canvas offset alone is clipped at the start of a Safari
+// document. Put the tab in the middle of the image so both bars have
+// real moving content behind them, without making the scene scrollable.
+const phone = mobile && /iPhone|iPod/.test(navigator.userAgent);
+const safari = phone && navigator.userAgent.match(/Version\/(\d+)\S* .*Safari\//);
+const tab = safari && !navigator.standalone && matchMedia("(display-mode: browser)").matches;
+const theme = document.querySelector('meta[name="theme-color"]');
+let overlap = 0, extent = 0, tinting = false;
+let nextSample = 0, nextTint = 0, edgeColor, edgeTarget;
+function centerTab() {
+  if (tab && overlap && Math.abs(scrollY - overlap) > .5) scrollTo(0, overlap);
+}
+function fitPhone() {
+  if (!phone) return;
+  const h = innerHeight, upright = h > innerWidth;
+  const height = (upright ? Math.max : Math.min)(screen.width, screen.height);
+  if (!tab) {
+    canvas.style.setProperty("--screen", Math.min(h*1.4,height)+"px");
+    return;
+  }
+  // Allow for the toolbar being taller on one side than on the other.
+  // Keep the same render size when Safari collapses its controls.
+  const extra = Math.min(h*.5, height-h+(upright ? 92 : 34));
+  overlap = Math.max(0,Math.ceil(extra/2));
+  extent = h+2*overlap;
+  const page = document.documentElement;
+  page.style.setProperty("--extent", extent+"px");
+  page.style.setProperty("--overlap", overlap+"px");
+  page.classList.add("safari-tab");
+  // Landscape has no clock strip. It can show the image up to the URL bar.
+  tinting = upright && Number(safari[1]) <= 18 && !!theme;
+  page.classList.toggle("status-tint", tinting);
+  if (!tinting) edgeTarget = null;
+  centerTab();
+  requestAnimationFrame(centerTab);
+}
+if (tab) {
+  history.scrollRestoration = "manual";
+  addEventListener("pageshow",centerTab);
+  addEventListener("scroll",centerTab,{passive:true});
+}
+
+// In iOS 18 and earlier the status bar only accepts a solid tint. Sample
+// the actual edge of the finished image. Let Liquid Glass handle its own
+// compositing on newer iOS, with no readback or gradient on those devices.
+function blendTint() {
+  if (!edgeTarget) return;
+  const amount = edgeColor && running ? .34 : 1;
+  const color = edgeTarget.map((target,i) => {
+    if (amount === 1) return Math.round(target);
+    return edgeColor[i] + Math.round(clamp((target-edgeColor[i])*amount,-9,9));
+  });
+  if (edgeColor && color.every((v,i) => Math.abs(v-edgeColor[i]) < 2)) return;
+  edgeColor = color;
+  const tint = "#"+color.map(c => c.toString(16).padStart(2,"0")).join("");
+  theme.content = tint;
+  canvas.parentElement.style.setProperty("--skyline",tint);
+}
+function tintStatus(stamp) {
+  if (!tinting || !overlap) return;
+  if (running && stamp >= nextTint) {
+    nextTint = stamp+31;
+    blendTint();
+  }
+  if (running ? storm.frame<3 || stamp<nextSample : pausedSteps) return;
+  nextSample = stamp+96;
+  const source = storm, edge = overlap;
+  const y = Math.min(canvas.height-1, Math.round((1-edge/extent)*canvas.height));
+  source.readRow(null,y,new Uint8Array(canvas.width*4),row => {
+    if (!tinting || source!==storm || edge!==overlap || !source.view) return;
+    const rgb = [0,0,0];
+    for(let i=0; i<row.length; i+=4) {
+      rgb[0]+=row[i]; rgb[1]+=row[i+1]; rgb[2]+=row[i+2];
+    }
+    // Limit bright flashes so Safari needn't switch the clock color
+    // back and forth during a burst of sunlight.
+    const average = rgb.map(x => 4*x/row.length);
+    const scale = Math.min(1,144/(.299*average[0]+.587*average[1]+.114*average[2]+.001));
+    edgeTarget = average.map(v => v*scale);
+    if (!running || !edgeColor) blendTint();
+  });
+}
+
 function sizeScene() {
   if (!storm) return;
-  if (mobile && /iPhone|iPod/.test(navigator.userAgent)) {
-    const vertical = innerHeight > innerWidth;
-    const height = (vertical ? Math.max : Math.min)(screen.width, screen.height);
-    canvas.style.setProperty("--screen", Math.min(innerHeight*1.4,height)+"px");
-  }
+  fitPhone();
   const [w, h] = outputSize(storm.compact);
   const nextLayout = [w, h, autoQ].join("/");
-  if (layout === nextLayout && storm.frame > 0) return;
+  if (layout === nextLayout && storm.frame > 0) {
+    if (!running && tinting) drawStill();
+    return;
+  }
   layout = nextLayout;
   const initial = mobile ? (storm.compact ? 224000 : 281000) : (storm.compact ? 382000 : 704000);
   area = Math.min(w * h, initial);
@@ -2494,6 +2584,7 @@ function loop(stamp) {
       storm.render(0, pausedSteps !== 7);
       if (--pausedSteps) later();
     }
+    if (tinting) tintStatus(stamp);
     if (storm.frame >= (mobile ? 3 : 1) && canvas.style.visibility !== "visible") {
       canvas.style.visibility = "visible";
     }

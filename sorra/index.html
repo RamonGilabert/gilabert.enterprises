@@ -34,8 +34,19 @@
     canvas { display:block; visibility:hidden; position:absolute; top:50%; left:0; transform:translateY(-50%);
       width:100%; height:max(100%, var(--screen, 100%)); touch-action:none; cursor:none;
       user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent }
+    /* Position the iPhone tab inside a taller document. Safari composites
+       content beyond the visible page through its translucent toolbars. */
+    html.safari-tab, .safari-tab body { height:auto; scrollbar-width:none }
+    .safari-tab body { overflow:visible }
+    .safari-tab main { position:relative; inset:auto; height:var(--extent) }
+    .safari-tab canvas { position:static; transform:none; height:100% }
+    .status-tint main::after {
+      content:""; pointer-events:none; position:absolute; top:var(--overlap); left:0;
+      width:100%; height:min(10vw,44px);
+      background:linear-gradient(to bottom,var(--skyline,transparent),transparent);
+    }
   </style>
-  <script defer src="./sorra.js?v=d1ed99186a3f"></script>
+  <script defer src="./sorra.js?v=f993cb07decd"></script>
 </head>
 <body>
   <main aria-label="Tempesta de sorra">
