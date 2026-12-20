@@ -548,13 +548,13 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     float d2=dot(toward,toward);
     float f=phase(dot(normalize(dir),sun()),.49);
     float core=1./(1.+35.*d2);
-    vec3 key=vec3(.577,.269,.119)*(.31+.414*f);
+    vec3 key=vec3(.711,.342,.146)*(.31+.414*f);
     key+=vec3(.51,.225,.078)*core;
-    vec3 fill=vec3(.028,.0111,.0057)*(.72+.37*f);
+    vec3 fill=vec3(.035,.0142,.0067)*(.72+.37*f);
     vec2 amount=1.-exp(-thickness);
-    vec3 mid=fill+key*(.065+.695*light.y)*local.y;
-    vec3 close=fill+key*(.035+.59*light.x)*local.x;
-    vec2 scatter=exp(-vec2(.33,.235)*max(thickness-.33,0.));
+    vec3 mid=fill+key*(.094+.736*light.y)*local.y;
+    vec3 close=fill+key*(.061+.62*light.x)*local.x;
+    vec2 scatter=exp(-vec2(.247,.181)*max(thickness-.44,0.));
     mid*=scatter.y;
     close*=scatter.x;
     // Broken sunlight scattered through the near dust clings to the
@@ -565,6 +565,27 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     base=mix(base,close,amount.x);
     return base;
 }
+uniform sampler2D uResidue;
+uniform vec2 uSoil;
+// Lodged grains absorb transmitted light. Their rough edges and the film
+// of powder around them scatter light from the changing scene behind them.
+vec3 dirtyGlass(vec3 base, vec2 dir) {
+    vec4 film=texture(uResidue,uv);
+    vec2 stepUV=vec2(1./uAspect,1.)*.041;
+    vec3 haze=texture(uColor,uv+stepUV*vec2(.96,.47)).rgb;
+    haze+=texture(uColor,uv-stepUV*vec2(.28,.763)).rgb;
+    haze+=texture(uColor,uv+stepUV*vec2(-.83,.36)).rgb;
+    haze*=.333333;
+    vec2 ray=dir-vec2(.363,.179);
+    float light=1./(1.+6.*dot(ray,ray));
+    vec3 scatter=vec3(1.,.534,.242)*(.061+.178*light+.052*sqrt(haze.r));
+    vec3 dust=mix(base,.56*haze+scatter,film.a*.302);
+    dust=mix(dust,.21*haze+scatter,film.r*.518);
+    dust*=exp(-vec3(.93,1.11,1.25)*film.g);
+    dust+=film.b*(.24+light*.42)*(scatter*1.23+.18*haze);
+    return mix(base,dust,smoothstep(0.,1.,uSoil.x));
+}
+
 void main() {
     vec2 px=1./vec2(textureSize(uColor,0));
     vec3 rgb=texture(uColor,uv).rgb;
@@ -590,17 +611,19 @@ void main() {
     rgb=blowingSand(rgb,vec3(frame(uv),1.));
     vec4 grit=texture(uSpecks,uv);
     rgb=rgb*(1.-grit.a)+grit.rgb;
+    if(uSoil.x>0.)rgb=dirtyGlass(rgb,frame(uv));
     float vignette=dot(uv-.5,uv-.5);
     float sunFalloff=dot(frame(uv)-vec2(.36,.18),frame(uv)-vec2(.36,.18));
     rgb*=uGlow*(1.-.58*vignette)*mix(1.11,.81,smoothstep(.16,.93,sunFalloff));
-    rgb*=1.-.164*uSquall.y;
+    // Keep airborne sand lit even when it covers the opening to the sky.
+    rgb*=1.119-.131*uSquall.y;
     // The portrait crop looks through a more strongly backlit part of
     // the storm. Compensate for the higher fraction of sun-facing rays.
-    rgb*=mix(.771,1.,smoothstep(.58,1.51,uAspect));
+    rgb*=mix(.799,1.,smoothstep(.58,1.51,uAspect));
     // Lift the toe off black and let the hottest dust roll into pale straw.
     float key=smoothstep(.055,.73,rgb.r);
-    rgb*=.718+.591*key;
-    rgb*=mix(vec3(.93,.81,.92),vec3(1.072,1.,.91),key);
+    rgb*=.856+.46*key;
+    rgb*=mix(vec3(.966,.873,.902),vec3(1.072,1.,.91),key);
     rgb+=vec3(.00083,.0028,.0041);
     vec3 col=pow(clamp(film(rgb),0.,1.),vec3(1./2.2));
     col=mix(col,vec3(dot(col,vec3(.296,.624,.08))),.053);
@@ -654,6 +677,7 @@ void main() {
     // pixel filter and the circle of confusion before the shutter sweep.
     float aperture=uSize.y/1030.;
     float size=(.086+.051*rand.z+.225*coarse+.235*pow(seed.y,24.))*aperture/max(.074,z);
+    size*=1.+(.092+.137*uSquall.x)*coarse*(1.-smoothstep(.2,.59,z));
     float blur=max(0.,.416/max(.065,z)-1.81)*aperture;
     // The quartic kernel covers almost the same area at every subpixel
     // location at this minimum radius, preventing flicker in the distance.
@@ -665,9 +689,9 @@ void main() {
     float skew=base2*elongation*face.x*face.y;
     float shear=skew/variance.y;
     vec2 radii=sqrt(vec2(variance.x-skew*shear,variance.y));
-    float shutter=mix(.0038,.0084,rand.y)*pow(uWind,.70);
+    float shutter=mix(.0042,.009,rand.y)*pow(uWind,.70);
     float sweep=.5*speed*shutter;
-    float lengthPx=sweep*inversesqrt(1.+sq(sweep/(.029*uSize.y)));
+    float lengthPx=sweep*inversesqrt(1.+sq(sweep/(.035*uSize.y)));
     float stretch=max(.015,lengthPx/radii.x);
     float opacity=visibleFraction(state)*(.31+.49*rand.x+.34*coarse)
                  *(.95+.53*energy)*min(1.,.92*size/radii.y+.292);
@@ -693,7 +717,7 @@ void main() {
     // Clumps shed a few coarse fragments just in front of the viewer.
     // Their visibility still follows the intervening dust above.
     float rush=(1.-smoothstep(.15,.43,z))*smoothstep(.25,.82,dust+.25*gather);
-    opacity*=1.09+.65*rush;
+    opacity*=1.105+(.72+.44*uSquall.x)*rush;
     // Transmitted light through pale quartz, diffuse light on the rough
     // faces and a small directional reflection where a facet lines up.
     float clear=smoothstep(.414,.974,seed.z);
@@ -861,7 +885,7 @@ void main() {
     float wide=phase(dot(rd,L),.37);
     vec3 direct=vec3(1.09,.487,.193)*(.24+.19*min(4.,rim))*mix(1.,.71,uMode);
     vec3 indirect=vec3(.312,.11,.038)*(.41+.245*wide)*mix(1.,.55,uMode);
-    vec3 ambient=mix(vec3(.016,.0068,.0035),vec3(.009,.0036,.0024),uMode);
+    vec3 ambient=mix(vec3(.021,.0086,.0047),vec3(.009,.0036,.0024),uMode);
     float weightZ=0.;
     float ds=.036;
     for(int i=0;i<STEPS;i++){
@@ -921,12 +945,12 @@ void main() {
             // lip of a billow more readily than a deeply recessed fold.
             float curlShade=exp(-.35*regional-.585*local);
             float lip=smoothstep(-.062,.078,d-nearSample);
-            vec3 bounce=vec3(.77,.339,.147)*(.54+.74*rise);
+            vec3 bounce=vec3(.867,.402,.184)*(.54+.74*rise);
             radiance+=bounce*(.253+.747*broad)*curlShade*(.194+2.12*lip);
             // The nearest dust is largely in the shadow of the uprush.
             // Hold the warm light in the recesses behind its silhouette.
             float shade=1.-smoothstep(.24,.982,pos.z);
-            radiance*=1.-shade*(.429+.216*(1.-broad));
+            radiance*=1.-shade*(.337+.212*(1.-broad));
             float trans=exp(-rho*stepLen/rd.z);
             float a=T*(1.-trans);
             col+=a*radiance;
@@ -1019,6 +1043,66 @@ void main() {
     float support=smoothstep(.003,.069,s.w);
     v*=support*min(1.,.94/(length(v)+1.e-5));
     result=vec4(v,min(1.12,s.w+support*uDt*length(curl)*.45));
+}
+`,
+"residue": String.raw`// A thin irregular deposit of powdered mineral on the outside of the glass.
+// R is loose dust, G is lodged grit, B is the sun-facing lip, A is haze.
+uniform vec2 uSoil;
+vec4 rough(vec2 p) {
+    return textureLod(uNoise,(p+uSoil.y*vec2(31.73,47.61))/256.,0.);
+}
+vec3 lump(vec2 p,float tile,float chance,float roughness,float aa){
+    vec2 st=p*tile;
+    vec2 cell=floor(st);
+    vec3 k=hash3(vec3(cell,39.*tile+uSoil.y));
+    if(k.z>chance)return vec3(0.);
+    vec3 shape=hash3(vec3(cell+307.,83.+tile));
+    vec2 d=fract(st)-(.218+.564*k.xy);
+    float r=.024+.127*shape.r*shape.r;
+    d.x+=d.y*(shape.g-.5)*.78;
+    d.y*=.7+1.034*shape.b;
+    float l=length(d);
+    float width=aa*tile+.036+.049*(1.-shape.r);
+    float sd=l-(r*(1.+.91*roughness));
+    float spot=1.-smoothstep(-width,width,sd);
+    float halo=1.-smoothstep(.0,.22+r,sd+.055);
+    float edge=smoothstep(-.15,.8,dot(d,vec2(.86,.51))/(.018+l));
+    float rim=clamp(1.-abs(sd+.12*width)/(.79*width),0.,1.)*edge;
+    return vec3(spot*(.52+.46*shape.g),rim,halo*.57);
+}
+void main(){
+    float shortSide=min(uSize.x,uSize.y);
+    vec2 p=(uv-.5)*uSize/shortSide;
+    vec2 q=p+uSoil.y*vec2(.324,.219);
+    float border=smoothstep(.16,.54,max(abs(uv.x-.5),abs(uv.y-.5)));
+    vec4 drift=textureLod(uCloud,vec3(q*.326,.169),0.)-.5;
+    vec4 coarse=textureLod(uCloud,vec3(q*1.256+drift.ba*.179,.351),0.)-.5;
+    vec4 grit=rough(q*164.);
+    vec4 fine=rough(q*490.);
+    vec4 fleck=rough(q*1011.);
+    float field=.132+.463*border+.86*drift.a+.74*drift.r+.66*coarse.r+.55*coarse.a;
+    // Broken, curved streaks formed where some of the powder was wiped away.
+    float curve=length(vec2(p.x+.317,p.y+.921))+.004*coarse.a;
+    vec2 along=vec2(p.x-p.y,curve);
+    vec4 sweep=rough(along*vec2(4.5,103.));
+    vec4 lines=rough(along*vec2(7.,375.));
+    float rub=(.58*sweep.g+.42*lines.r-.5)*smoothstep(-.27,.28,drift.g+.124*coarse.g);
+    float deposit=smoothstep(-.117,.87,field+1.114*rub);
+    float dusty=smoothstep(.43,.824,.62*grit.x+.38*fine.a+.112*coarse.g);
+    float streaks=smoothstep(.42,.76,sweep.r*.51+lines.g*.31+coarse.r*.35+grit.b*.18);
+    float powder=deposit*clamp(.246+.71*dusty+.48*(fleck.b-.5)+.69*rub+.34*streaks,0.,1.);
+    float roughness=grit.r+.57*fine.g-.785;
+    vec3 stuck=lump(p,13.,.065+.143*deposit,roughness,1.28/shortSide);
+    stuck+=lump(p,28.,.126+.227*deposit,roughness,1.05/shortSide);
+    stuck+=lump(p,71.,.16+.343*deposit,roughness,.83/shortSide);
+    stuck+=lump(p,148.,.1+.323*deposit,roughness,.74/shortSide);
+    // Blown, matte edges break the clumps into irregular patches.
+    stuck*=.16+.94*deposit;
+    stuck.r*=.59+.59*fine.b;
+    stuck.g*=.41+.54*grit.a;
+    stuck.r+=stuck.b*max(.0,2.37*fleck.g-1.56);
+    float sand=smoothstep(.72,.951,fine.r*.72+fleck.a*.28)*deposit;
+    result=vec4(powder,stuck.r+sand*.6,stuck.g+sand*.17,deposit*.53+stuck.b*.479);
 }
 `,
 "sand": String.raw`// Fine suspended sand and resolved grains share the same local eddy field.
@@ -1533,6 +1617,9 @@ class Sandstorm {
     // clear glass) and sequence number for the next run.
     this.impact=[0,24,-1,0];
     this.nextHit=0;this.retireGrain=false;
+    // Only the powder adhering to the glass stays in screen space.
+    this.dirty=false;
+    this.soil=[0,0];
     // Travel through the storm along the ray at the middle of the view.
     // Steering tilts this relative velocity, preserving existing particles.
     this.target=[0,0];this.aim=this.target.slice();
@@ -1551,6 +1638,7 @@ class Sandstorm {
     this.shader("integrate",["volume","sand"]);
     this.shader("packet",["volume","sand"],"","packet","deposit");
     this.shader("speck",["volume","sand","field"],"","speck","grain");
+    this.shader("residue");
     this.shader("strike");
     this.shader("chip",[],"","chip","chipQuad");
     this.stir=0;
@@ -1722,7 +1810,7 @@ class Sandstorm {
     if(dt<=0)return;
     // Start near the center of a bend with low lateral acceleration.
     const t=this.time+879.89, n=(rate,ch)=>this.gustAt(rate*t+.287*ch,ch);
-    const gust=.57+.65*load;
+    const gust=.63+.77*load;
     const sail=n(.62,1),rise=n(.76,2);
     const shove=n(1.61,3),heave=n(1.91,4);
     const fine=n(4.16,5),lift=n(4.72,6);
@@ -1770,13 +1858,16 @@ class Sandstorm {
     const pulse=x=>Math.max(0, Math.min(1, .334+.76*front(x)));
     const gust=pulse(t), load=.76*pulse(t-.39)+.24*pulse(t-1.37);
     const intensity=Math.log2(Math.max(.2,this.wind));
-    const g=(.84+.54*gust+.039*s(6.65*t)+.022*s(13.71*t));
+    // A narrow front strikes before the heavy dust arrives. The same
+    // impulse moves the banks, loose grains and spray along the glass.
+    const strike=gust*gust*gust;
+    const g=.923+.651*gust+.176*strike+.047*s(6.65*t)+.027*s(13.71*t);
     this.squall=[gust,load,intensity,1+.246*intensity];
-    const speed=.341*Math.sin(angle)*g/Math.max(1e-8,r);
+    const speed=.356*Math.sin(angle)*g/Math.max(1e-8,r);
     // A steady forward component carries us through lulls between gusts.
     // The asymmetric portrait framing needs its principal ray offset in XY.
     const forward=Math.cos(angle);
-    const z=-forward*(.576*g+.203*forward*forward+.066*this.buffet*this.gustAt(1.916*t,7));
+    const z=-forward*(.615*g+.226*forward*forward+.084*this.buffet*this.gustAt(1.916*t,7));
     this.velocity=[a[0]*speed+this.lens[1]*z,a[1]*speed+this.lens[2]*z,z];
     const elapsed=this.time-this.traced;
     this.traced=this.time;
@@ -1975,6 +2066,9 @@ class Sandstorm {
     this.draw("temporal","history");
     this.draw("speck","specks",{color:"history",lastGrains:"newGrains"},{dt:tick});
     this.swap("history","prev");
+    if(this.dirty&&this.soil[0]<1){
+      this.soil[0]=Math.min(1,this.soil[0]+5.4*dt/Math.max(.001,this.wind));
+    }
     if(this.impact[2]>=0){
       const seconds=dt/Math.max(.001,this.wind);
       this.impact[2]=Math.min(1,this.impact[2]+seconds);
@@ -1983,6 +2077,30 @@ class Sandstorm {
       this.nextHit-=seconds*(.8+.46*this.squall[0])*Math.pow(this.wind,.26);
     }
     this.present();
+  }
+  setDirt(on,instant=false) {
+    if(this.dirty===on)return;
+    this.dirty=on;
+    if(on){
+      this.soil=[instant?1:0,this.soil[1]+1];
+    }else{
+      this.soil[0]=0;
+      const map=this.textures.residue;
+      if(map){
+        this.gl.deleteFramebuffer(map.fb);
+        this.gl.deleteTexture(map.tex);
+        delete this.textures.residue;
+      }
+    }
+  }
+  prepareDirt() {
+    // Cache a single immobile film. A quality change leaves it in place.
+    const old=this.textures.residue;
+    if(old&&Math.abs(old.w/old.h-this.aspect)<.006)return;
+    const [w,h]=this.view;
+    const scale=Math.min(1,Math.sqrt((this.mobile?1170000:2200000)/(w*h)));
+    this.alloc("residue",Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),this.gl.RGBA8);
+    this.draw("residue","residue");
   }
   setGlass(on,instant=false) {
     if(on===(this.impact[2]>=0))return;
@@ -2062,7 +2180,8 @@ class Sandstorm {
   }
   present() {
     if(this.impact[2]>=0&&(this.nextHit<=0||!this.textures.glass))this.strike();
-    this.draw("finish",null,{color:"prev"});
+    if(this.dirty)this.prepareDirt();
+    this.draw("finish",null,{color:"prev",residue:this.dirty?"residue":"noise"});
     if(this.impact[2]>=0)this.draw("chip",null,{color:"prev"});
   }
   dispose() {
@@ -2130,6 +2249,12 @@ function toggleGlass() {
   if (!running && storm.frame) storm.present();
 }
 
+function toggleDirt() {
+  if (!storm) return;
+  storm.setDirt(!storm.dirty, !running || reduce.matches);
+  if (!running && storm.frame) storm.present();
+}
+
 function midpointY() {
   let y = 0;
   for (const finger of fingers.values()) y += finger.y;
@@ -2141,36 +2266,59 @@ function touchStart(e) {
     savedHeading = storm.target.slice();
     firstContact = e.timeStamp;
   }
-  fingers.set(e.pointerId, {x0:e.clientX, y0:e.clientY, y:e.clientY, moved:false});
+  fingers.set(e.pointerId, {x0:e.clientX, y0:e.clientY, x:e.clientX, y:e.clientY, moved:false});
   if (fingers.size === 2 && !speedDrag) {
     const quick = e.timeStamp - firstContact < 200;
     if (savedHeading && quick) storm.setDirection(...savedHeading);
     pointer = null;
-    speedDrag = {y:midpointY(), level:speedLevel, tap:quick && ![...fingers.values()].some(f => f.moved)};
-  } else if (speedDrag) speedDrag.tap = false;
+    speedDrag = {y:midpointY(), axis:0, level:speedLevel, wipe:false,
+      tap:quick && ![...fingers.values()].some(f => f.moved)};
+    for (const f of fingers.values()) f.x0 = f.x;
+  } else if (speedDrag) {
+    speedDrag.tap = speedDrag.wipe = false;
+    speedDrag.axis = -1;
+  }
   return !!speedDrag;
 }
 function touchMove(e) {
   const finger = fingers.get(e.pointerId);
   if (finger) {
+    finger.x = e.clientX;
     finger.y = e.clientY;
     if (Math.hypot(e.clientX - finger.x0, e.clientY - finger.y0) > 9) finger.moved = true;
   }
   if (!speedDrag) return false;
   if (finger?.moved) speedDrag.tap = false;
   if (fingers.size === 2 && !speedDrag.tap) {
+    // Lock the axis after the first deliberate movement. A horizontal
+    // wipe needs two fingers travelling together, never a pinch.
+    const [a,b] = fingers.values();
+    const ax = a.x - a.x0, bx = b.x - b.x0;
+    const dx = (ax + bx) * .5;
     const dy = speedDrag.y - midpointY();
-    const span = clamp(canvas.clientHeight * .26, 88, 208);
-    speedTo(speedDrag.level + 3 * Math.sign(dy) * Math.max(0, Math.abs(dy) - 6) / span);
+    if (!speedDrag.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 8) {
+      speedDrag.axis = Math.abs(dx) > 1.28 * Math.abs(dy) ? 1 : 2;
+    }
+    if (speedDrag.axis === 1) {
+      const threshold = clamp(innerWidth * .116, 40, 77);
+      if (ax * bx > 0 && Math.min(Math.abs(ax), Math.abs(bx)) > .65 * threshold &&
+          Math.abs(dx) >= threshold && Math.abs(dx) > 1.25 * Math.abs(dy)) {
+        speedDrag.wipe = true;
+      }
+    } else if (speedDrag.axis === 2) {
+      const span = clamp(innerHeight * .26, 88, 208);
+      speedTo(speedDrag.level + 3 * Math.sign(dy) * Math.max(0, Math.abs(dy) - 6) / span);
+    }
   }
   return true;
 }
 function touchEnd(e) {
   const adjusting = !!speedDrag;
-  if (speedDrag?.tap) touchMove(e);
+  if (adjusting) touchMove(e);
   fingers.delete(e.pointerId);
   if (!fingers.size) {
-    if (speedDrag?.tap && e.timeStamp - firstContact < 305) toggleGlass();
+    if (speedDrag?.wipe) toggleDirt();
+    else if (speedDrag?.tap && e.timeStamp - firstContact < 305) toggleGlass();
     speedDrag = null;
   }
   return adjusting;
@@ -2204,7 +2352,10 @@ function record(e, down = false, up = false) {
     if (distance > .235 && distance > pointer.path * .83) pointer.steering = true;
     const tap = up && pointer.path < .036 && e.timeStamp - pointer.started < 330;
     const center = length(x - .5, y - .5) < .065;
-    const edge = Math.min(x, 1 - x, y, 1 - y) < .091;
+    // Steering uses the visible edges. Stirring uses the entire canvas,
+    // including any pixels extending under the browser bars.
+    const tx = e.clientX / innerWidth, ty = e.clientY / innerHeight;
+    const edge = Math.min(tx, 1 - tx, ty, 1 - ty) < .091;
     if (pointer.steering || (tap && (center || edge))) {
       if (center) storm.setDirection(0, 0);
       else steer((x - .5) * rect.width / (.414 * short), (y - .5) * rect.height / (.414 * short));
@@ -2253,6 +2404,11 @@ function outputSize(compact) {
 
 function sizeScene() {
   if (!storm) return;
+  if (mobile && /iPhone|iPod/.test(navigator.userAgent)) {
+    const vertical = innerHeight > innerWidth;
+    const height = (vertical ? Math.max : Math.min)(screen.width, screen.height);
+    canvas.style.setProperty("--screen", Math.min(innerHeight*1.4,height)+"px");
+  }
   const [w, h] = outputSize(storm.compact);
   const nextLayout = [w, h, autoQ].join("/");
   if (layout === nextLayout && storm.frame > 0) return;
@@ -2348,6 +2504,7 @@ function play(value) {
   if (running) later();
   else {
     if (storm && storm.impact[2] >= 0) storm.impact[2] = 1;
+    if (storm?.dirty) storm.soil[0] = 1;
     drawStill();
   }
 }
@@ -2416,6 +2573,7 @@ window.addEventListener("keydown", e => {
     case "Space": play(!running); break;
     case "KeyL": locked = !locked; break;
     case "KeyC": toggleGlass(); break;
+    case "KeyD": toggleDirt(); break;
     case "Home": storm.setDirection(0, 0); break;
     case "ArrowLeft": storm.setDirection(-1, 0); break;
     case "ArrowRight": storm.setDirection(1, 0); break;
@@ -2444,7 +2602,7 @@ canvas.addEventListener("webglcontextlost", e => {
     // objects, including the particle and fluid fields, will be rebuilt.
     const flight = {};
     for (const key of ["time","traced","target","aim","drift","ride","lean","head",
-                       "travel","velocity","track","wind","squall","impact","nextHit"]) {
+                       "travel","velocity","track","wind","squall","impact","nextHit","dirty","soil"]) {
       flight[key] = storm[key];
     }
     restoreView = {flight, chips:storm.textures.glass?.saved};
