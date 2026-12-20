@@ -155,7 +155,34 @@ void main(){
     result=vec4(y.z-z.y,z.x-x.z,x.y-y.x,x.x+y.y+z.z);
 }
 `,
-"dust": String.raw`// The same material displacement bends large billows and their fine detail.
+"dust": String.raw`uniform vec3 uTrack;
+// Two staggered successions of piled-up fronts. The footprint of a
+// front is fixed in space while the eye approaches and crosses it.
+float bank(vec3 p, float side, float offset){
+    float period=2.438+.061*side;
+    float seq=(p.z-offset)/period;
+    float index=floor(seq+.5);
+    float along=seq-index;
+    vec3 h=hash3(vec3(index,side*23.,97.))-.5;
+    vec3 f=hash3(vec3(index,side*31.,12.))-.5;
+    float x=side*p.x-(1.345+.412*h.x);
+    float y=p.y-1.47*h.y+.225*x;
+    x=2.12*sin(x/2.12);
+    y=1.72*sin(y/1.72);
+    float z=along*period+.297*h.z+(.14+.28*f.z)*y+.131*x;
+    vec3 u=vec3(x-.45*y*f.y,y,z);
+    vec3 r=vec3(.759+.245*h.z,.906+.492*h.x,.582+.213*h.y);
+    float base=length(u/r);
+    float lip=length((u+vec3(.22+.52*f.x,.66*side,.115))/vec3(.54,.67,.383));
+    float high=length((u-vec3(-.082-.47*f.y,.728*side,.148))/vec3(.648,.602,.46));
+    float outline=smoothMin(base,smoothMin(lip,high,.215),.231);
+    // An attached rolling crest leads the broad front and curls over it.
+    vec3 tuft=u+vec3(.566+.11*f.y,.468*side+.821*f.x,.394+.14*h.y);
+    float plume=length(tuft/vec3(.331+.142*h.z,.378+.164*h.x,.315+.124*f.y));
+    outline=smoothMin(outline,plume,.376);
+    return mix(.348*(1.-outline),-.40,smoothstep(.378,.50,abs(along)));
+}
+// The same material displacement bends large billows and their fine detail.
 float body(vec3 p, out vec3 detail) {
     // Deform two slanted shear layers around moving rolls. The coordinate
     // offset stays finite even if the renderer runs for hours.
@@ -174,7 +201,6 @@ float body(vec3 p, out vec3 detail) {
     off+=.109*chaos*vec3(curl.ba,curl.r);
     // Turn the flow as the eddies roll around each other.
     off+=vec3(.068*v.g,-.023*curl.r,.074*curl.a);
-    vec3 q=p+off;
     vec3 r=b+off;
     // Sheared layers of windblown dust. The base waves are long and
     // shallow. Only their edges roll up into the smaller billows.
@@ -184,15 +210,49 @@ float body(vec3 p, out vec3 detail) {
     vec3 k=r+vec3(mainBillows.ba,mainBillows.g)*.063*chaos;
     vec4 folds=volumeNoise(vec3(k.x*.526,k.y*1.39+.15*k.x,k.z*.697)+vec3(.14,.86,.75));
     detail=k+vec3(folds.ba,folds.r)*.031*chaos;
-    float z=q.z;
-    vec3 rel=q-frontTravel();
-    float slope=.55*rel.y+.123*rel.x+.084*cell.g;
-    float edge=.079*sin(7.1*slope-2.76*rel.z+1.57*v.b);
-    float bias=-.145+.121*(z-1.)-.079*(q.x+.44*q.y)+edge;
-    bias+=.086*uSquall.y+.014*uSquall.z;
-    float d=.52*mainBillows.r+.23*mainBillows.g+.215*folds.r+.104*folds.g;
-    d+=.134*v.r+.053*curl.g+bias;
-    d=smoothMin(d,.64*(z-.456+.077*uSquall.y),.145);
+    // Subtract the principal ray of the portrait lens. Normalize the
+    // transverse axes once in 3D, so the same banks cross a narrow view.
+    vec3 rel=p-frontTravel();
+    vec2 halfFrame=.5*vec2(uAspect,1.)/focal();
+    rel.xy=(p.xy-lensShift()*p.z-uTrack.xy/frontScale)/halfFrame;
+    rel+=vec3(cell.ba,cell.g)*vec3(.41,.59,.24);
+    rel+=vec3(v.ba,v.g)*vec3(.379,.365,.205);
+    rel+=vec3(curl.ba,curl.r)*vec3(.182,.239,.109);
+    // An undulating shear along the path makes successive encounters
+    // lean into the view from different heights and angles.
+    float lean=.323*sin(2.02*rel.z+1.31)+.27*cell.g;
+    rel.xy+=vec2(lean*rel.y,.23*rel.x*sin(1.39*rel.z+.27));
+    rel.xy=rot(.567*sin(.961*rel.z-1.74)+.253*sin(1.872*rel.z+.23))*rel.xy;
+    rel.x+=.206*sin(2.33*rel.z-2.8)+.113*cos(.86*rel.z+.616);
+    // A smaller roll separates at the trailing edge. It can pass near
+    // the eye and briefly hide part of the next, much larger front.
+    vec3 roll=rel;
+    float flank=smoothstep(-.316,.335,roll.x);
+    float phase=roll.z-2.173+.741*flank;
+    roll.x=abs(roll.x);
+    float dz=2.416*(fract(phase/2.416+.5)-.5);
+    roll.x-=.651+.147*cos(phase*2.41);
+    roll.y+=.23*roll.x+.142*sin(phase*1.85);
+    roll.z=dz+.223*roll.y;
+    float trailing=.224*(1.-length(roll/vec3(.332,.694,.492)));
+    trailing=mix(trailing,-.49,smoothstep(.88,1.2,abs(dz)));
+    float west=bank(rel,-1.,1.541);
+    float east=bank(rel,1.,2.725);
+    float hull=smoothMax(west,east,.108);
+    hull=smoothMax(hull,trailing,.11);
+    float detailMass=.428*mainBillows.r+.221*mainBillows.g+.205*folds.r+.109*folds.g;
+    detailMass+=.136*v.r+.12*curl.g;
+    // A second gathering of smaller rolls behind the advancing fronts
+    // preserves texture in gaps, with wisps occasionally cutting across.
+    float distant=-.352+.336*smoothstep(1.04,3.04,p.z)+.138*v.r+.129*mainBillows.b;
+    float d=smoothMax(hull+.93*detailMass,distant+.692*detailMass,.138);
+    // Edge-on wind carries an unbroken field of transverse shear layers.
+    float slope=.55*b.y+.123*b.x+.084*cell.g;
+    float edge=.083*sin(7.1*slope-2.76*b.z+1.57*v.b);
+    float driftMass=detailMass+edge-.208+.133*(p.z-1.)+.057*uSquall.y;
+    d=mix(d,driftMass,uTrack.z);
+    d+=.024*uSquall.y+.006*uSquall.z;
+    d=smoothMin(d,1.06*(p.z-.278),.182);
     return d;
 }
 float entrain(vec3 p,float e) {
@@ -202,14 +262,11 @@ float entrain(vec3 p,float e) {
     return e*(.076+.409*n.r+.238*n.g+.183*f.r);
 }
 float sigma(float d) {
-    return 68.*smoothstep(-.043,.157,d);
+    return 49.*smoothstep(-.041,.183,d);
 }
 `,
 "field": String.raw`// The sun travels on constant slices of this sheared volume. Each slice
 // has a texel of padding. This allows hardware bilinear filtering in XY.
-const vec3 gridMin = vec3(-1.76,-1.16,-.12);
-const vec3 gridExtent = vec3(3.92,2.68,3.84);
-#ifdef PHONE
 uniform vec3 uBoxMin, uBoxA, uBoxB, uBoxMax;
 const vec3 bandStart=vec3(.126,.135,.031);
 const vec3 bandEnd=vec3(.805,.865,.782);
@@ -227,7 +284,6 @@ vec3 gridPosition(vec3 u) {
           +min(u-bandStart,vec3(0.))*(lo-inner)
           +max(u-bandEnd,vec3(0.))*(hi-inner);
 }
-#endif
 vec2 coordInTile(vec2 p,float layer) {
 #ifdef PHONE
     float row=floor(layer/uGrid.z);
@@ -242,11 +298,7 @@ vec3 worldAtCell(vec2 frag) {
     vec2 tile=floor(frag/(uGrid.xy+2.));
     vec2 f=clamp((mod(frag,uGrid.xy+2.)-1.)/uGrid.xy,0.,1.);
     vec3 v=vec3(f,(tile.x+tile.y*uGrid.z+.5)/(uGrid.z*uGrid.w));
-#ifdef PHONE
     vec3 p=gridPosition(v);
-#else
-    vec3 p=gridMin+gridExtent*v;
-#endif
     vec3 l=sun();
     p.z+=l.z*p.x/l.x;
     return p;
@@ -254,11 +306,7 @@ vec3 worldAtCell(vec2 frag) {
 vec4 atPoint(sampler2D tex,vec3 p) {
     vec3 l=sun();
     p.z-=l.z*p.x/l.x;
-#ifdef PHONE
     vec3 q=gridPoint(p);
-#else
-    vec3 q=(p-gridMin)/gridExtent;
-#endif
     float z=clamp(q.z*(uGrid.z*uGrid.w)-.5,0.,uGrid.z*uGrid.w-1.001);
     float layer=floor(z);
     return mix(textureLod(tex,coordInTile(q.xy,layer),0.),textureLod(tex,coordInTile(q.xy,layer+1.),0.),z-layer);
@@ -273,15 +321,17 @@ vec4 volumeNoise(vec3 p) { return textureLod(uCloud,p,0.)-.5; }
 // extinction for light from a grain and for light from the background.
 vec2 densityOf(vec4 v){
     float gust=uSquall.y;
-    vec2 strength=vec2(.71,1.05)*(.54+.86*gust)*uSquall.w;
+    vec2 strength=vec2(.71,1.05)*(.269+.469*gust)*uSquall.w;
     return strength*(.074+v.rg*v.rg*(1.13+1.54*v.rg)+1.33*v.ba);
 }
 `,
-"finish": String.raw`vec3 film(vec3 x) {
+"finish": String.raw`uniform sampler2D uGlass;
+uniform vec4 uImpact;
+vec3 film(vec3 x) {
     return (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
 }
-vec3 blowingSand(vec3 base,vec3 dir) {
-    vec2 at=veilUV(uv);
+vec3 blowingSand(vec3 base,vec3 dir,vec2 screen) {
+    vec2 at=veilUV(screen);
     vec4 veil=texture(uVeil,at);
     vec2 thickness=densityOf(veil);
     vec2 offset=normalize(sun().xy)/veilSpan();
@@ -306,32 +356,48 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     return base;
 }
 void main() {
+    vec2 screen=uv;
+    vec3 glass=vec3(0.);
+    float glint=0.;
+    if(uImpact.z>=0.){
+        float unit=min(uSize.x,uSize.y);
+        vec2 delta=(uv-uImpact.xy)*uSize/unit;
+        float age=uImpact.z;
+        float radius=length(delta);
+        float front=.015+age*(2.87+age*7.5);
+        float reach=front-radius+.11*delta.x-.063*delta.y;
+        float spread=age>=.75?1.:smoothstep(-.018,.032,reach);
+        glass=(texture(uGlass,vec2(uv.x,1.-uv.y)).rgb*255.-128.)*(spread/127.);
+        glint=1.-smoothstep(.0,.175,abs(reach));
+        // Bend all three scales together, from distant banks to stray grains.
+        screen+=glass.rg*(.026*unit/uSize);
+    }
     vec2 px=1./vec2(textureSize(uColor,0));
-    vec3 rgb=texture(uColor,uv).rgb;
+    vec3 rgb=texture(uColor,screen).rgb;
     // Recover local contrast at the scales softened by temporal filtering.
-    vec3 fine=texture(uColor,uv+px*vec2(1.43,.74)).rgb;
-    fine+=texture(uColor,uv+px*vec2(-.74,1.43)).rgb;
-    fine+=texture(uColor,uv+px*vec2(-1.43,-.74)).rgb;
-    fine+=texture(uColor,uv+px*vec2(.74,-1.43)).rgb;
+    vec3 fine=texture(uColor,screen+px*vec2(1.43,.74)).rgb;
+    fine+=texture(uColor,screen+px*vec2(-.74,1.43)).rgb;
+    fine+=texture(uColor,screen+px*vec2(-1.43,-.74)).rgb;
+    fine+=texture(uColor,screen+px*vec2(.74,-1.43)).rgb;
 #ifdef PHONE
     float high=rgb.r-.25*fine.r;
     rgb*=clamp(1.+.79*high/(.06+rgb.r),.78,1.31);
 #else
     float width=.009;
     vec2 s=vec2(width/uAspect,width);
-    float mean=texture(uColor,uv+s*vec2(.32,.97)).r
-              +texture(uColor,uv+s*vec2(-.97,.32)).r
-              +texture(uColor,uv-s*vec2(.32,.97)).r
-              +texture(uColor,uv-s*vec2(-.97,.32)).r;
+    float mean=texture(uColor,screen+s*vec2(.32,.97)).r
+              +texture(uColor,screen+s*vec2(-.97,.32)).r
+              +texture(uColor,screen-s*vec2(.32,.97)).r
+              +texture(uColor,screen-s*vec2(-.97,.32)).r;
     float high=rgb.r-.25*fine.r;
     float low=rgb.r-.25*mean;
     rgb*=clamp(1.+(.59*high+.21*low)/(.06+rgb.r),.76,1.33);
 #endif
-    rgb=blowingSand(rgb,vec3(frame(uv),1.));
-    vec4 grit=texture(uSpecks,uv);
+    rgb=blowingSand(rgb,vec3(frame(screen),1.),screen);
+    vec4 grit=texture(uSpecks,screen);
     rgb=rgb*(1.-grit.a)+grit.rgb;
-    float vignette=dot(uv-.5,uv-.5);
-    float sunFalloff=dot(frame(uv)-vec2(.36,.18),frame(uv)-vec2(.36,.18));
+    float vignette=dot(screen-.5,screen-.5);
+    float sunFalloff=dot(frame(screen)-vec2(.36,.18),frame(screen)-vec2(.36,.18));
     rgb*=uGlow*(1.-.58*vignette)*mix(1.11,.81,smoothstep(.16,.93,sunFalloff));
     rgb*=1.-.156*uSquall.y;
     // Lift the toe off black and let the hottest dust roll into pale straw.
@@ -341,6 +407,12 @@ void main() {
     rgb+=vec3(.00083,.0028,.0041);
     vec3 col=pow(clamp(film(rgb),0.,1.),vec3(1./2.2));
     col=mix(col,vec3(dot(col,vec3(.296,.624,.08))),.053);
+    if(uImpact.z>=0.){
+        float lip=max(0.,glass.b),cut=max(0.,-glass.b);
+        col*=1.+dot(glass.rg,vec2(.091,.154));
+        col=mix(col,vec3(.064,.037,.024),.96*pow(cut,.79));
+        col=mix(col,vec3(1.,.971,.903),min(1.,pow(lip,.73)*(1.095+glint*.94)));
+    }
     vec2 f=gl_FragCoord.xy;
     vec2 jitter=texture(uNoise,(f+floor(217.*fract(uFrame*vec2(.543,.256))))/256.).ba;
     col+=(jitter.x+jitter.y-1.)*.014;
@@ -536,20 +608,18 @@ void main(){
         return;
     }
     vec2 tile=floor(gl_FragCoord.xy/(uGrid.xy+2.));
-    vec2 f=mod(gl_FragCoord.xy,uGrid.xy+2.)-1.;
     vec3 L=sun();
-    vec2 d=L.xy*uGrid.xy/gridExtent.xy;
     vec2 origin=tile*(uGrid.xy+2.)+1.;
     vec2 invSize=1./((uGrid.xy+2.)*uGrid.zw);
     float trans=0., span=.017, x=0.;
     float local=0.,contact=0.;
 #ifdef PHONE
-    for(int j=0;j<12;j++){
-        vec2 at=gridPoint(p+L*(x+.48*span)).xy*uGrid.xy;
+    const int probes=12;
 #else
-    for(int j=0;j<15;j++){
-        vec2 at=f+d*(x+.48*span);
+    const int probes=15;
 #endif
+    for(int j=0;j<probes;j++){
+        vec2 at=gridPoint(p+L*(x+.48*span)).xy*uGrid.xy;
         if(any(lessThan(at,vec2(0.)))||any(greaterThan(at,uGrid.xy))) break;
         float dAlong=textureLod(uMap,(origin+at)*invSize,0.).r;
         if(j==1)contact=dAlong;
@@ -578,9 +648,9 @@ void main() {
     vec3 bg=deepDust(dir);
     float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
 #ifdef PHONE
-    float z=.282+.023*noise;
+    float z=.194+.019*noise;
 #else
-    float z=.279+.032*noise;
+    float z=.186+.031*noise;
 #endif
     vec3 col=vec3(0.);
     float T=1.;
@@ -603,11 +673,7 @@ void main() {
         // The two caches share coordinates. Compute their slices just once.
         vec3 loc=pos;
         loc.z-=L.z*loc.x/L.x;
-#ifdef PHONE
         vec3 grid=gridPoint(loc);
-#else
-        vec3 grid=(loc-gridMin)/gridExtent;
-#endif
         float layer=clamp(grid.z*(uGrid.z*uGrid.w)-.5,0.,uGrid.z*uGrid.w-1.001);
         vec2 s0=coordInTile(grid.xy,floor(layer));
         vec2 s1=coordInTile(grid.xy,floor(layer)+1.);
@@ -644,12 +710,12 @@ void main() {
             float regional=max(.0,light.g-light.a*.022);
             float far=max(.0,light.r-light.g);
             float tau=local+regional*.38;
-            float broad=exp(-.086*far);
+            float broad=exp(-.071*far);
             float thin=exp(-.73*tau-.33*far);
             float thick=exp(-.263*tau);
             float occl=exp(-.43*local);
             float rise=smoothstep(-.56,.62,dir.x+.53*dir.y);
-            vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.34+.84*rise)*(direct*thin+indirect*(.061+.98*broad)*(.78*thick+.22*occl));
+            vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.441+.735*rise)*(direct*thin+indirect*(.106+.91*broad)*(.78*thick+.22*occl));
             float trans=exp(-rho*stepLen/rd.z);
             float a=T*(1.-trans);
             col+=a*radiance;
@@ -696,7 +762,7 @@ void main() {
     rays*=1./float(shafts);
     vec3 fogLight=ambient*1.43+direct*rays.x*.33+indirect*rays.y*.455;
     fogLight+=bg*(.13+.15*rays.y);
-    col=mix(col,fogLight,1.-exp(-(.225+.25*uSquall.y)*range/rd.z));
+    col=mix(col,fogLight,1.-exp(-(.16+.155*uSquall.y)*range/rd.z));
     result=vec4(col,range*frontScale);
 }
 `,
@@ -786,10 +852,9 @@ uniform sampler3D uCloud;
 uniform vec4 uGrid, uSim, uSquall;
 uniform vec3 uTravel, uVelocity;
 uniform vec4 uMouse, uMotion, uOptions;
-// The atlas is in units of the storm front. All flow, grain and
-// pointer coordinates are in world units. Move the dense suspended
-// sand closer without changing the speed or sizes of the grains.
-const float frontScale=.697;
+// The atlas is in units of a large dust bank. World units are used by
+// the wind, the grains, the foreground dust and the wake.
+const float frontScale=1.09;
 const vec2 airDepth=vec2(.244,.475);
 vec3 frontTravel(){return uTravel/frontScale;}
 const float PI = 3.141592654;
@@ -1174,6 +1239,153 @@ vec4 displace(vec3 p,vec2 v) {
 `
 });
 
+// Encode glass slope in RG and the light/dark lips of each break in B.
+// This plate belongs to the camera, not the moving volume. It is drawn once
+// per impact or resolution change. Its geometry stays fixed as the sky moves.
+function fractureChart(w,h,x,y,seed) {
+  const canvas=document.createElement("canvas");
+  canvas.width=w; canvas.height=h;
+  const g=canvas.getContext("2d",{alpha:false});
+  const scale=Math.min(w,h)/1000;
+  const reach=Math.hypot(w*Math.max(x,1-x),h*Math.max(y,1-y))/scale;
+  const paint=(a,b,c)=>"rgb("+Math.round(128+a)+","+Math.round(128+b)+","+Math.round(c)+")";
+  g.fillStyle=paint(0,0,128);
+  g.fillRect(0,0,w,h);
+  g.translate(x*w,(1-y)*h);
+  g.scale(scale,scale);
+  g.lineCap="round";
+  g.lineJoin="bevel";
+  let state=Math.imul(seed,0x9e3779b1)^0x1ec04d27;
+  const rnd=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
+  const vary=r=>r*(2*rnd()-1);
+  const point=(a,r,origin=[0,0])=>[origin[0]+r*Math.cos(a),origin[1]+r*Math.sin(a)];
+  const path=points=>{
+    g.beginPath();
+    g.moveTo(...points[0]);
+    for(let i=1;i<points.length;i++)g.lineTo(...points[i]);
+  };
+  const pane=(points,tilt)=>{
+    path(points);
+    g.fillStyle=paint(vary(tilt),vary(tilt),128);
+    g.fill();
+  };
+  // Shared edges keep the refracting triangles sealed at every junction.
+  function line(a,b,bend=.102) {
+    const points=[a];
+    function section(p,q,amp) {
+      const dx=q[0]-p[0],dy=q[1]-p[1];
+      if(dx*dx+dy*dy>42){
+        const k=.5+vary(.20), m=vary(amp);
+        const v=[p[0]+k*dx-m*dy,p[1]+k*dy+m*dx];
+        section(p,v,amp*.86);
+        section(v,q,amp*.86);
+      }else points.push(q);
+    }
+    section(a,b,bend);
+    return points;
+  }
+  const edges=[],rays=[];
+  const count=13,step=2*Math.PI/count,turn=.2+vary(.15);
+  const radii=[0,9,16,27,43,69,112,181,296,480,777,1255,2030];
+  while(radii.at(-1)<reach*1.47)radii.push(radii.at(-1)*1.618);
+  for(let i=0;i<count;i++){
+    const base=turn+step*(i+vary(.31));
+    const trace=[[0,0]],end=[1],weight=.71+rnd()*.73;
+    let angle=base;
+    for(let j=1;j<radii.length;j++){
+      angle+=(base-angle)*.47+vary(.077);
+      const next=point(angle,radii[j]*(1+vary(.172)));
+      const fracture=line(trace.at(-1),next,.063+rnd()*.088);
+      trace.push(...fracture.slice(1));
+      end.push(trace.length);
+      edges.push([fracture,weight*(.74+2.25/(1+j)),.8+rnd()*.2]);
+    }
+    rays.push({trace,end});
+  }
+  for(let i=0;i<count;i++){
+    const a=rays[i],b=rays[(i+1)%count];
+    const side=(r,j)=>r.trace.slice(0,r.end[j]);
+    pane([...a.trace,...b.trace.slice().reverse()],36);
+    // Local spall arrests some fractures. Leave most of the outer pane intact.
+    let limit=10;
+    for(let j=9;j>0;j--){
+      if(rnd()>.134+1.05*Math.exp(-radii[j]/92))continue;
+      const k=Math.min(limit,Math.max(1,j+Math.round(vary(.8))));
+      const start=side(a,j),finish=side(b,k);
+      const link=line(start.at(-1),finish.at(-1),.158);
+      pane([...start,...link,...finish.reverse()],42+52/(1+radii[j]*.014));
+      edges.push([link,.42+rnd()*.97,.74+rnd()*.26]);
+      limit=k;
+    }
+  }
+  // Feathered dead ends split off the long, continuous radial fractures.
+  function fork(origin,heading,length,width) {
+    let p=origin,a=heading;
+    for(let j=0;j<4;j++){
+      a+=vary(.32);
+      const q=point(a,length*(.25+vary(.11)),p);
+      edges.push([line(p,q,.117),width*(1-j*.185),.85-.14*j]);
+      if(j===1&&length>65&&rnd()<.53)
+        fork(q,a+(rnd()<.5?-1:1)*(.28+.54*rnd()),length*.4,width*.71);
+      p=q;
+    }
+  }
+  for(const ray of rays) {
+    for(let i=0;i<10;i++){
+      const rank=Math.floor(1+rnd()**1.65*(ray.end[10]-2));
+      const p=ray.trace[rank],a=Math.atan2(p[1],p[0]);
+      fork(p,a+(rnd()<.5?-1:1)*(.19+.84*rnd()),12+148*rnd()**2,.41+.75*rnd());
+    }
+  }
+  for(let i=0;i<42;i++){
+    const dir=rnd()*Math.PI*2;
+    const origin=point(dir,3+33*rnd()**2);
+    fork(origin,dir+vary(.75),9+58*rnd()**2,.69+rnd()*.97);
+  }
+  const px=1/scale;
+  for(const [points,width,opacity] of edges) {
+    const a=points[0],b=points.at(-1);
+    const angle=Math.atan2(b[1]-a[1],b[0]-a[0])+Math.PI*.5;
+    const n=point(angle,1),s=n[1]-.54*n[0]>0?1:-1;
+    const lip=Math.max(.71*px,width*.82);
+    const intensity=opacity*Math.min(1,width*scale*1.41);
+    path(points);
+    g.globalAlpha=intensity;
+    g.lineWidth=lip*2.33;
+    g.strokeStyle=paint(n[0]*91,n[1]*91,4);
+    g.stroke();
+    const amount=-s*lip*1.21;
+    g.save();
+    g.translate(n[0]*amount,n[1]*amount);
+    path(points);
+    g.globalAlpha=intensity*(.78+.22*rnd());
+    g.lineWidth=lip*(.918+.81*rnd());
+    g.strokeStyle=paint(-n[0]*105,-n[1]*105,255);
+    g.stroke();
+    g.restore();
+    // Slender flakes catch the light intermittently along the fault.
+    if(points.length>=4 && rnd()<.43){
+      const start=points[Math.floor(points.length*.27)];
+      const end=points[Math.floor(points.length*.83)];
+      const mid=points[Math.floor(points.length*.5)];
+      path([start,[mid[0]+amount*n[0]*2.91,mid[1]+amount*n[1]*2.91],end,mid]);
+      g.globalAlpha=.19+.46*rnd();
+      g.fillStyle=paint(vary(103),vary(103),rnd()>.24?245:14);
+      g.fill();
+    }
+  }
+  // Crushed glass and tiny splinters around the impact.
+  for(let i=0;i<245;i++){
+    const a=6.2832*rnd(),r=51*rnd()**2.67;
+    const p=point(a,r),d=(1.5+12*rnd()**2)/(1+r*.051);
+    path([p,point(a+.29,d,p),point(a-.27,d*.78,p)]);
+    g.globalAlpha=.46+.54*rnd();
+    g.fillStyle=paint(vary(114),vary(114),rnd()<.43?3:255);
+    g.fill();
+  }
+  return canvas;
+}
+
 /** Self-contained WebGL2 volumetric sandstorm. No remote assets or libraries. */
 class Sandstorm {
   constructor(canvas, mobile = false) {
@@ -1190,9 +1402,11 @@ class Sandstorm {
     this.programs={};this.textures={};
     this.time=0;this.frame=0;this.mode=0;this.wind=1;this.glow=1;this.strength=1;this.grain=1;
     this.squall=[0, 0, 0, 0];
+    this.impact=[0,0,-1,0];
     // Travel through the storm along the ray at the middle of the view.
     // Steering tilts this relative velocity, preserving existing particles.
     this.target=[0,0];this.aim=this.target.slice();
+    this.track=[0,0,0];
     this.travel=[0,0,0];this.velocity=[0,0,-.326];this.traced=0;
     this.jitter=[0,0];this.options=[0,0,0,0];this.mouse=[-1,-1,-1,-1];this.motion=[0,0,0,0];
     this.grid=[128,96,12,8];this.dt=0;
@@ -1353,7 +1567,7 @@ class Sandstorm {
     if(instant)this.aim=this.target.slice();
   }
   updateWind(dt) {
-    if(!this.time){this.travel=[0,0,0];this.traced=0;}
+    if(!this.time){this.travel=[0,0,0];this.track=[0,0,0];this.traced=0;}
     const blend=1-Math.exp(-Math.min(.1,dt/Math.max(.001,this.wind))*7.8);
     const a=this.aim;
     for(let i=0;i<2;i++){
@@ -1379,6 +1593,13 @@ class Sandstorm {
     const elapsed=this.time-this.traced;
     this.traced=this.time;
     for(let i=0;i<3;i++)this.travel[i]+=this.velocity[i]*elapsed;
+    // Local cross-track drift for the bank silhouettes. Keep the material's
+    // path continuous through long crosswinds and portrait lens changes.
+    const fall=.74+1.63*forward*forward;
+    const gain=1-Math.exp(-elapsed*fall);
+    for(let i=0;i<2;i++)this.track[i]+=gain*(a[i]*speed/fall-this.track[i]);
+    const cross=Math.max(0,Math.min(1,(r-.31)/.53));
+    this.track[2]+=(1-Math.exp(-elapsed*2.64))*(cross*cross*(3-2*cross)-this.track[2]);
   }
   resetAir() {
     const g=this.gl;
@@ -1427,11 +1648,26 @@ class Sandstorm {
       this.boxA=tall?[-.406,-.780,.077]:[-1.16,-.63,.092];
       this.boxB=tall?[.892,.88,1.52]:[1.13,.72,1.74];
       this.boxMax=tall?[2.16,1.88,3.95]:[2.16,1.52,4.35];
-      const a=[.126,.135,.031], b=[.805,.865,.782];
-      this.slope=a.map((x,i)=>(b[i]-x)/(this.boxB[i]-this.boxA[i]));
-      this.lower=a.map((x,i)=>x/(this.boxA[i]-this.boxMin[i])-this.slope[i]);
-      this.upper=b.map((x,i)=>(1-x)/(this.boxMax[i]-this.boxB[i])-this.slope[i]);
+    }else{
+      this.boxMin=[-1.76,-1.16,-.12];
+      this.boxA=[-.985,-.694,.062];
+      this.boxB=[1.304,.822,2.57];
+      this.boxMax=[2.16,1.52,3.72];
     }
+    // Extend the outer tiles to the actual far corners, including the
+    // shear of the light-aligned atlas. Keep the high-resolution core.
+    const sx=.5*this.aspect/this.lens[0],sy=.5/this.lens[0];
+    const left=this.lens[1]-sx,right=this.lens[1]+sx;
+    this.boxMin[0]=Math.min(this.boxMin[0],3.08*left-.057);
+    this.boxMin[1]=Math.min(this.boxMin[1],3.08*(this.lens[2]-sy)-.053);
+    this.boxMin[2]=Math.min(this.boxMin[2],3.08*(1-.81*right)-.092);
+    this.boxMax[0]=Math.max(this.boxMax[0],3.08*right+.125);
+    this.boxMax[1]=Math.max(this.boxMax[1],3.08*(this.lens[2]+sy)+.104);
+    this.boxMax[2]=Math.max(this.boxMax[2],3.08*(1-.81*left)+.104);
+    const a=[.126,.135,.031], b=[.805,.865,.782];
+    this.slope=a.map((x,i)=>(b[i]-x)/(this.boxB[i]-this.boxA[i]));
+    this.lower=a.map((x,i)=>x/(this.boxA[i]-this.boxMin[i])-this.slope[i]);
+    this.upper=b.map((x,i)=>(1-x)/(this.boxMax[i]-this.boxB[i])-this.slope[i]);
     this.resetAir();
     const g=this.gl;
     const steps=this.mobile?39:[36,52,77,146][quality],ds=this.mobile?1.03:[1.68,1.21,.818,.465][quality];
@@ -1541,8 +1777,37 @@ class Sandstorm {
     if(!this.mobile&&(color.w!==history.w||color.h!==history.h))this.alloc("history",color.w,color.h);
     this.draw("temporal","history");
     this.draw("speck","specks",{color:"history",lastGrains:"newGrains"},{dt:tick});
-    this.draw("finish",null,{color:"history"});
     this.swap("history","prev");
+    if(this.impact[2]>=0)this.impact[2]=Math.min(1,this.impact[2]+dt/Math.max(.001,this.wind));
+    this.present();
+  }
+  setGlass(on,instant=false) {
+    if(on===(this.impact[2]>=0))return;
+    if(on){
+      const n=this.impact[3]+1;
+      this.impact=[n%2 ? .614 : .369,n%3 ? .576 : .412,instant?1:0,n];
+    }else{
+      this.impact[2]=-1;
+      const old=this.textures.glass;
+      if(old){
+        this.gl.deleteTexture(old.tex);
+        this.gl.deleteFramebuffer(old.fb);
+        delete this.textures.glass;
+      }
+    }
+  }
+  present() {
+    const [w,h]=this.view,[x,y,age,seed]=this.impact;
+    const map=this.textures.glass,g=this.gl;
+    if(age>=0&&(!map||map.w!==w||map.h!==h)){
+      const plate=fractureChart(w,h,x,y,seed);
+      this.alloc("glass",w,h,g.RGBA8);
+      g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL,g.NONE);
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,g.RGBA,g.UNSIGNED_BYTE,plate);
+      g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL,g.BROWSER_DEFAULT_WEBGL);
+      plate.width=plate.height=1;
+    }
+    this.draw("finish",null,{color:"prev",glass:age>=0?"glass":"noise"});
   }
   dispose() {
     const g=this.gl;
@@ -1563,7 +1828,7 @@ const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 const coarse = matchMedia("(pointer: coarse)");
 const mobile = coarse.matches || navigator.maxTouchPoints > 1 && matchMedia("(any-pointer: coarse)").matches;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
-let storm;
+let storm, restoreView;
 let running = !reduce.matches;
 let raf = 0, lastFrame = 0, pausedSteps = 0, resizeTimer, cursorTimer;
 const autoQ = mobile ? 0 : 1;
@@ -1603,9 +1868,15 @@ function releaseInput() {
   fingers.clear();
 }
 
+function toggleGlass() {
+  if (!storm) return;
+  storm.setGlass(storm.impact[2] < 0, !running || reduce.matches);
+  if (!running && storm.frame) storm.present();
+}
+
 function midpointY() {
   let y = 0;
-  for (const value of fingers.values()) y += value;
+  for (const finger of fingers.values()) y += finger.y;
   return y / fingers.size;
 }
 function touchStart(e) {
@@ -1614,18 +1885,24 @@ function touchStart(e) {
     savedHeading = storm.target.slice();
     firstContact = e.timeStamp;
   }
-  fingers.set(e.pointerId, e.clientY);
+  fingers.set(e.pointerId, {x0:e.clientX, y0:e.clientY, y:e.clientY, moved:false});
   if (fingers.size === 2 && !speedDrag) {
-    if (savedHeading && e.timeStamp - firstContact < 220) storm.setDirection(...savedHeading);
+    const quick = e.timeStamp - firstContact < 200;
+    if (savedHeading && quick) storm.setDirection(...savedHeading);
     pointer = null;
-    speedDrag = {y:midpointY(), level:speedLevel};
-  }
+    speedDrag = {y:midpointY(), level:speedLevel, tap:quick && ![...fingers.values()].some(f => f.moved)};
+  } else if (speedDrag) speedDrag.tap = false;
   return !!speedDrag;
 }
 function touchMove(e) {
-  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e.clientY);
+  const finger = fingers.get(e.pointerId);
+  if (finger) {
+    finger.y = e.clientY;
+    if (Math.hypot(e.clientX - finger.x0, e.clientY - finger.y0) > 9) finger.moved = true;
+  }
   if (!speedDrag) return false;
-  if (fingers.size === 2) {
+  if (finger?.moved) speedDrag.tap = false;
+  if (fingers.size === 2 && !speedDrag.tap) {
     const dy = speedDrag.y - midpointY();
     const span = clamp(canvas.clientHeight * .26, 88, 208);
     speedTo(speedDrag.level + 3 * Math.sign(dy) * Math.max(0, Math.abs(dy) - 6) / span);
@@ -1634,11 +1911,14 @@ function touchMove(e) {
 }
 function touchEnd(e) {
   const adjusting = !!speedDrag;
+  if (speedDrag?.tap) touchMove(e);
   fingers.delete(e.pointerId);
-  if (!fingers.size) speedDrag = null;
+  if (!fingers.size) {
+    if (speedDrag?.tap && e.timeStamp - firstContact < 305) toggleGlass();
+    speedDrag = null;
+  }
   return adjusting;
 }
-
 
 function steer(x, y) {
   if (Math.abs(y) < .086 * Math.abs(x)) y = 0;
@@ -1810,7 +2090,10 @@ function play(value) {
   lastFrame = 0;
   pointer = null;
   if (running) later();
-  else drawStill();
+  else {
+    if (storm && storm.impact[2] >= 0) storm.impact[2] = 1;
+    drawStill();
+  }
 }
 
 function fallback(error) {
@@ -1825,6 +2108,13 @@ function fallback(error) {
 function init() {
   try {
     storm = new Sandstorm(canvas, mobile);
+    if (restoreView) {
+      storm.setDirection(...restoreView.target, true);
+      storm.wind = speedTarget;
+      storm.impact = restoreView.impact;
+      if (storm.impact[2] >= 0) storm.impact[2] = 1;
+      restoreView = null;
+    }
     sizeScene();
     play(running);
   } catch (error) {
@@ -1864,11 +2154,12 @@ window.addEventListener("resize", () => {
   }, 125);
 });
 window.addEventListener("keydown", e => {
-  if (!storm || e.metaKey || e.ctrlKey || e.altKey || speedKey(e) || e.repeat) return;
+  if (!storm || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || speedKey(e) || e.repeat) return;
   switch (e.code) {
     case "Space": play(!running); break;
     case "KeyL": locked = !locked; break;
-    case "KeyC": case "Home": storm.setDirection(0, 0); break;
+    case "KeyC": toggleGlass(); break;
+    case "Home": storm.setDirection(0, 0); break;
     case "ArrowLeft": storm.setDirection(-1, 0); break;
     case "ArrowRight": storm.setDirection(1, 0); break;
     case "ArrowUp": storm.setDirection(0, 1); break;
@@ -1891,6 +2182,8 @@ document.addEventListener("visibilitychange", () => {
 reduce.addEventListener("change", e => { if (e.matches) play(false); });
 canvas.addEventListener("webglcontextlost", e => {
   e.preventDefault();
+  if (storm) restoreView = {target:storm.target.slice(), impact:storm.impact.slice()};
+  releaseInput();
   cancelAnimationFrame(raf);
   raf = 0;
   canvas.style.visibility = "hidden";
