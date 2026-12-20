@@ -588,6 +588,10 @@ vec3 dirtyGlass(vec3 base, vec2 dir) {
 
 void main() {
     vec2 px=1./vec2(textureSize(uColor,0));
+#ifdef PHONE
+    // Boost the edges of billows at a wider scale than individual rays.
+    px*=1.73;
+#endif
     vec3 rgb=texture(uColor,uv).rgb;
     // Recover local contrast at the scales softened by temporal filtering.
     vec3 fine=texture(uColor,uv+px*vec2(1.43,.74)).rgb;
@@ -596,7 +600,7 @@ void main() {
     fine+=texture(uColor,uv+px*vec2(.74,-1.43)).rgb;
 #ifdef PHONE
     float high=rgb.r-.25*fine.r;
-    rgb*=clamp(1.+.79*high/(.06+rgb.r),.78,1.31);
+    rgb*=clamp(1.+.385*high/(.078+rgb.r),.78,1.31);
 #else
     float width=.009;
     vec2 s=vec2(width/uAspect,width);
@@ -872,11 +876,18 @@ void main() {
     vec3 dir=vec3(frame(v),1.), rd=normalize(dir);
     float zEnd=3.03;
     vec3 bg=deepDust(dir);
-    float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
 #ifdef PHONE
-    float z=.194+.019*noise;
+    // Move the blue-noise tile each frame. A small uncorrelated component
+    // keeps its lattice out of bright, optically thick folds.
+    vec2 shift=mod(floor(uFrame)*vec2(37.,19.),64.);
+    vec2 scramble=textureLod(uNoise,(gl_FragCoord.xy+shift)/256.,0.).gr;
+    float noise=fract(scramble.x+.618034*uFrame+.56*(scramble.y-.5));
+    float z=.2035+.01*(noise-.5);
+    float ds=.023;
 #else
+    float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
     float z=.186+.031*noise;
+    float ds=.036;
 #endif
     vec3 col=vec3(0.);
     float T=1.;
@@ -887,12 +898,11 @@ void main() {
     vec3 indirect=vec3(.312,.11,.038)*(.41+.245*wide)*mix(1.,.55,uMode);
     vec3 ambient=mix(vec3(.021,.0086,.0047),vec3(.009,.0036,.0024),uMode);
     float weightZ=0.;
-    float ds=.036;
     for(int i=0;i<STEPS;i++){
         if(z>=zEnd||T<.013)break;
         ds=min(zEnd-z,ds);
 #ifdef PHONE
-        vec3 pos=dir*(z+(.366+.268*noise)*ds);
+        vec3 pos=dir*(z+(.5+.195*(noise-.5))*ds);
 #else
         vec3 pos=dir*(z+(.30+.4*noise)*ds);
 #endif
@@ -960,7 +970,7 @@ void main() {
         z+=ds;
 #ifdef PHONE
         ds=mix(.018,.115,smoothstep(.044,.232,-field.r));
-        ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.365);
+        ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.328);
 #else
         ds=mix(.0125,.081,smoothstep(.032,.263,-d))*STEP_SCALE;
         ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.42);
@@ -987,7 +997,7 @@ void main() {
 #endif
     for(int i=0;i<shafts;i++){
 #ifdef PHONE
-        vec3 pos=dir*range*((float(i)+mix(.5,noise,.65))/float(shafts));
+        vec3 pos=dir*range*((float(i)+mix(.5,noise,.442))/float(shafts));
 #else
         vec3 pos=dir*range*((float(i)+noise)/float(shafts));
 #endif
@@ -1363,15 +1373,17 @@ void main(){
     vec2 stepUV=1./vec2(textureSize(uColor,0));
     vec2 at=uv-stepUV*uJitter;
     vec4 cur=textureLod(uColor,at,0.);
-    vec4 a=textureLod(uColor,at+stepUV*vec2(.95,.32),0.);
-    vec4 b=textureLod(uColor,at+stepUV*vec2(-.32,.95),0.);
-    vec4 c=textureLod(uColor,at-stepUV*vec2(.95,.32),0.);
-    vec4 d=textureLod(uColor,at-stepUV*vec2(-.32,.95),0.);
+    // The four diagonal taps cover adjacent rays with bilinear weights.
+    // Only filter the volume. Grains and the glass are composited later.
+    vec4 a=textureLod(uColor,at+stepUV*vec2(.747,.747),0.);
+    vec4 b=textureLod(uColor,at+stepUV*vec2(-.747,.747),0.);
+    vec4 c=textureLod(uColor,at-stepUV*vec2(.747,.747),0.);
+    vec4 d=textureLod(uColor,at-stepUV*vec2(-.747,.747),0.);
     vec4 mean=.25*(a+b+c+d);
     float variance=max(.0,.25*(a.x*a.x+b.x*b.x+c.x*c.x+d.x*d.x)-mean.x*mean.x);
     float dev=sqrt(variance);
     float fine=smoothstep(.09,.49,(dev+abs(cur.r-mean.r))/(.075+mean.x));
-    vec3 current=mix(cur.rgb,mean.rgb,.16+.432*fine);
+    vec3 current=mix(cur.rgb,mean.rgb,.805+.082*fine);
     float z=max(.38*frontScale,mix(cur.w,mean.w,.28));
     if(uDt<=0.||uFrame<1.5){
         result=mix(vec4(current,z),textureLod(uPrev,uv,0.),uOptions.x);
