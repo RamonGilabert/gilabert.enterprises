@@ -90,6 +90,13 @@ void main() {
 `,
 "density": String.raw`void main(){
     vec3 pos=worldAtCell(gl_FragCoord.xy);
+#ifdef PHONE
+    vec2 leftBottom=pos.z*(lensShift()-.5*vec2(uAspect,1.)/focal())-pos.xy;
+    if(max(leftBottom.x,leftBottom.y)>.17||pos.z<.16){
+        result=vec4(-.5,0.,0.,0.);
+        return;
+    }
+#endif
     vec3 p=pos;
     vec2 v=project(p);
     vec4 moved=displace(p,v);
@@ -198,14 +205,44 @@ float sigma(float d) {
 // has a texel of padding. This allows hardware bilinear filtering in XY.
 const vec3 gridMin = vec3(-1.76,-1.16,-.12);
 const vec3 gridExtent = vec3(3.92,2.68,3.84);
+#ifdef PHONE
+uniform vec3 uBoxMin, uBoxA, uBoxB, uBoxMax;
+const vec3 bandStart=vec3(.126,.135,.031);
+const vec3 bandEnd=vec3(.805,.865,.782);
+uniform vec3 uSlope,uLower,uUpper;
+vec3 gridPoint(vec3 p) {
+    return bandStart+uSlope*(p-uBoxA)
+          +min(p-uBoxA,vec3(0.))*uLower
+          +max(p-uBoxB,vec3(0.))*uUpper;
+}
+vec3 gridPosition(vec3 u) {
+    vec3 inner=(uBoxB-uBoxA)/(bandEnd-bandStart);
+    vec3 lo=(uBoxA-uBoxMin)/bandStart;
+    vec3 hi=(uBoxMax-uBoxB)/(1.-bandEnd);
+    return uBoxA+inner*(u-bandStart)
+          +min(u-bandStart,vec3(0.))*(lo-inner)
+          +max(u-bandEnd,vec3(0.))*(hi-inner);
+}
+#endif
 vec2 coordInTile(vec2 p,float layer) {
+#ifdef PHONE
+    float row=floor(layer/uGrid.z);
+    vec2 tile=vec2(layer-row*uGrid.z,row);
+    return (tile+(clamp(p,vec2(0.),vec2(1.))*uGrid.xy+1.)/(uGrid.xy+2.))/uGrid.zw;
+#else
     vec2 tile=vec2(mod(layer,uGrid.z),floor(layer/uGrid.z));
     return (tile*(uGrid.xy+2.)+clamp(p,vec2(0.),vec2(1.))*uGrid.xy+1.)/((uGrid.xy+2.)*uGrid.zw);
+#endif
 }
 vec3 worldAtCell(vec2 frag) {
     vec2 tile=floor(frag/(uGrid.xy+2.));
     vec2 f=clamp((mod(frag,uGrid.xy+2.)-1.)/uGrid.xy,0.,1.);
-    vec3 p=gridMin+gridExtent*vec3(f,(tile.x+tile.y*uGrid.z+.5)/(uGrid.z*uGrid.w));
+    vec3 v=vec3(f,(tile.x+tile.y*uGrid.z+.5)/(uGrid.z*uGrid.w));
+#ifdef PHONE
+    vec3 p=gridPosition(v);
+#else
+    vec3 p=gridMin+gridExtent*v;
+#endif
     vec3 l=sun();
     p.z+=l.z*p.x/l.x;
     return p;
@@ -213,7 +250,11 @@ vec3 worldAtCell(vec2 frag) {
 vec4 atPoint(sampler2D tex,vec3 p) {
     vec3 l=sun();
     p.z-=l.z*p.x/l.x;
+#ifdef PHONE
+    vec3 q=gridPoint(p);
+#else
     vec3 q=(p-gridMin)/gridExtent;
+#endif
     float z=clamp(q.z*(uGrid.z*uGrid.w)-.5,0.,uGrid.z*uGrid.w-1.001);
     float layer=floor(z);
     return mix(textureLod(tex,coordInTile(q.xy,layer),0.),textureLod(tex,coordInTile(q.xy,layer+1.),0.),z-layer);
@@ -259,6 +300,10 @@ void main() {
     fine+=texture(uColor,uv+px*vec2(-.74,1.43)).rgb;
     fine+=texture(uColor,uv+px*vec2(-1.43,-.74)).rgb;
     fine+=texture(uColor,uv+px*vec2(.74,-1.43)).rgb;
+#ifdef PHONE
+    float high=rgb.r-.25*fine.r;
+    rgb*=clamp(1.+.79*high/(.06+rgb.r),.78,1.31);
+#else
     float width=.009;
     vec2 s=vec2(width/uAspect,width);
     float mean=texture(uColor,uv+s*vec2(.32,.97)).r
@@ -268,6 +313,7 @@ void main() {
     float high=rgb.r-.25*fine.r;
     float low=rgb.r-.25*mean;
     rgb*=clamp(1.+(.59*high+.21*low)/(.06+rgb.r),.76,1.33);
+#endif
     rgb=blowingSand(rgb,vec3(frame(uv),1.));
     vec4 grit=texture(uSpecks,uv);
     rgb=rgb*(1.-grit.a)+grit.rgb;
@@ -390,6 +436,15 @@ void main(){
 `,
 "light": String.raw`void main(){
     vec3 p=worldAtCell(gl_FragCoord.xy);
+#ifdef PHONE
+    // Only integrate sunlight at locations reachable by a camera ray or
+    // its short forward lighting probe. Offscreen dust can still cast shadows.
+    vec2 dist=abs(p.xy-p.z*lensShift())-.5*vec2(uAspect,1.)*p.z/focal();
+    if(max(dist.x,dist.y)>.10+.14*smoothstep(1.2,2.3,p.z)||p.z>3.28) {
+        result=vec4(0.);
+        return;
+    }
+#endif
     vec2 tile=floor(gl_FragCoord.xy/(uGrid.xy+2.));
     vec2 f=mod(gl_FragCoord.xy,uGrid.xy+2.)-1.;
     vec3 L=sun();
@@ -398,18 +453,38 @@ void main(){
     vec2 invSize=1./((uGrid.xy+2.)*uGrid.zw);
     float trans=0., span=.017, x=0.;
     float local=0.;
+#ifdef PHONE
+    float contact=0.;
+    for(int j=0;j<12;j++){
+        vec2 at=gridPoint(p+L*(x+.48*span)).xy*uGrid.xy;
+#else
     for(int j=0;j<15;j++){
         vec2 at=f+d*(x+.48*span);
+#endif
         if(any(lessThan(at,vec2(0.)))||any(greaterThan(at,uGrid.xy))) break;
-        float s=sigma(textureLod(uMap,(origin+at)*invSize,0.).r+.008);
+        float dAlong=textureLod(uMap,(origin+at)*invSize,0.).r;
+#ifdef PHONE
+        if(j==1)contact=dAlong;
+#endif
+        float s=sigma(dAlong+.008);
         trans+=s*span;
         if(j==4)local=trans;
         if(trans>45.) break;
         x+=span;
+#ifdef PHONE
+        span*=j<4?1.25:1.49;
+#else
         span*=1.25;
+#endif
     }
     vec4 field=texelFetch(uMap,ivec2(gl_FragCoord.xy),0);
+#ifdef PHONE
+    // Reuse the second light sample to resolve contact shadows in the
+    // camera pass. This removes two filtered atlas reads at each step.
+    result=vec4(trans,local,field.r,contact);
+#else
     result=vec4(trans,local,field.r,sigma(field.r+.008));
+#endif
 }
 `,
 "march": String.raw`// Integrate extinction and in-scattered light front to back.
@@ -419,7 +494,11 @@ void main() {
     float zEnd=3.03;
     vec3 bg=deepDust(dir);
     float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
+#ifdef PHONE
+    float z=.418+.021*noise;
+#else
     float z=.398+.044*noise;
+#endif
     vec3 col=vec3(0.);
     float T=1.;
     vec3 L=sun();
@@ -433,8 +512,21 @@ void main() {
     for(int i=0;i<STEPS;i++){
         if(z>=zEnd||T<.013)break;
         ds=min(zEnd-z,ds);
+#ifdef PHONE
+        vec3 pos=dir*(z+(.366+.268*noise)*ds);
+        // The two caches share coordinates. Compute their slices just once.
+        vec3 loc=pos;
+        loc.z-=L.z*loc.x/L.x;
+        vec3 grid=gridPoint(loc);
+        float layer=clamp(grid.z*(uGrid.z*uGrid.w)-.5,0.,uGrid.z*uGrid.w-1.001);
+        vec2 s0=coordInTile(grid.xy,floor(layer));
+        vec2 s1=coordInTile(grid.xy,floor(layer)+1.);
+        float blend=fract(layer);
+        vec4 field=mix(textureLod(uMap,s0,0.),textureLod(uMap,s1,0.),blend);
+#else
         vec3 pos=dir*(z+(.30+.4*noise)*ds);
         vec4 field=atPoint(uMap,pos);
+#endif
         vec3 q=pos+field.yzw-uTravel*1.013;
         float d=field.r;
         float details=0.;
@@ -443,15 +535,26 @@ void main() {
             details=dot(lump.rg,vec2(.121,.073));
             vec4 grit=volumeNoise((q+.018*vec3(lump.ba,lump.r))*6.17+.146*uTravel);
             details+=dot(grit.rg,vec2(.069,.046));
+#ifdef PHONE
+            details+=.031*volumeNoise(q*16.91-.33*uTravel).r;
+            details*=smoothstep(-.114,-.066,d)*(1.-smoothstep(.162,.238,d));
+#else
             if(STEPS>60)details+=.034*volumeNoise(q*16.91-.33*uTravel).r;
+#endif
         }
         d+=details;
         float rho=sigma(d);
         // Use a short first attenuation interval after crossing an empty gap.
         float stepLen=min(ds,.021*STEP_SCALE+.012);
         if(rho>.001){
+#ifdef PHONE
+            vec4 light=mix(textureLod(uShadow,s0,0.),textureLod(uShadow,s1,0.),blend);
+            vec4 ahead=vec4(0.,0.,light.a,sigma(light.a+.008));
+            light.a=sigma(light.b+.008);
+#else
             vec4 light=atPoint(uShadow,pos);
             vec4 ahead=atPoint(uShadow,pos+L*.032);
+#endif
             vec4 close=volumeNoise((q+L*.014)*2.216-.046*uTravel);
             float nearSample=d+.443*(ahead.z-light.z)-.72*details+dot(close.rg,vec2(.101,.054));
             float local=.006*rho+.021*sigma(nearSample)+.028*ahead.a;
@@ -471,20 +574,34 @@ void main() {
             T*=trans;
         }
         z+=ds;
+#ifdef PHONE
+        ds=mix(.018,.115,smoothstep(.044,.232,-field.r));
+        ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.365);
+#else
         ds=mix(.0125,.081,smoothstep(.032,.263,-d))*STEP_SCALE;
         ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.42);
+#endif
     }
     col+=T*bg;
     // Thin dust fills the gaps between dense billows and catches light
     // transmitted along the same rays as the volumetric shadows.
     float range=weightZ+T*zEnd;
     vec2 rays=vec2(0.);
-    for(int i=0;i<8;i++){
-        vec3 pos=dir*range*((float(i)+noise)/8.);
+#ifdef PHONE
+    const int shafts=5;
+#else
+    const int shafts=8;
+#endif
+    for(int i=0;i<shafts;i++){
+#ifdef PHONE
+        vec3 pos=dir*range*((float(i)+mix(.5,noise,.65))/float(shafts));
+#else
+        vec3 pos=dir*range*((float(i)+noise)/float(shafts));
+#endif
         float tau=atPoint(uShadow,pos).r;
         rays+=exp(-vec2(.368,.061)*tau);
     }
-    rays*=1./8.;
+    rays*=1./float(shafts);
     vec3 fogLight=ambient*1.43+direct*rays.x*.33+indirect*rays.y*.455;
     fogLight+=bg*(.13+.15*rays.y);
     col=mix(col,fogLight,1.-exp(-.211*range/rd.z));
@@ -591,12 +708,18 @@ mat2 rot(float a) {
     float c=cos(a), s=sin(a);
     return mat2(c,s,-s,c);
 }
+#ifdef PHONE
+uniform vec3 uLens;
+float focal(){return uLens.x;}
+vec2 lensShift(){return uLens.yz;}
+#else
 float focal() {
     return 1.28*clamp(.74+.15*uAspect,.79,1.24);
 }
 vec2 lensShift(){
     return vec2(.206,.039)*(1.-smoothstep(.44,1.5,uAspect));
 }
+#endif
 vec2 frame(vec2 v) {
     return (v-.5)*vec2(uAspect,1.)/focal()+lensShift();
 }
@@ -675,7 +798,40 @@ void main(){
     result=vec4(pigment.rgb*a,a);
 }
 `,
-"temporal": String.raw`// Use the extinction-weighted depth to reproject wind motion. Limit history
+"temporal": String.raw`#ifdef PHONE
+// Reconstruct on a stable, finer grid. The ray origin is jittered so the
+// current sample and its history must agree on the same camera ray.
+void main(){
+    vec2 stepUV=1./vec2(textureSize(uColor,0));
+    vec2 at=uv-stepUV*uJitter;
+    vec4 cur=textureLod(uColor,at,0.);
+    vec4 a=textureLod(uColor,at+stepUV*vec2(.95,.32),0.);
+    vec4 b=textureLod(uColor,at+stepUV*vec2(-.32,.95),0.);
+    vec4 c=textureLod(uColor,at-stepUV*vec2(.95,.32),0.);
+    vec4 d=textureLod(uColor,at-stepUV*vec2(-.32,.95),0.);
+    vec4 mean=.25*(a+b+c+d);
+    float variance=max(.0,.25*(a.x*a.x+b.x*b.x+c.x*c.x+d.x*d.x)-mean.x*mean.x);
+    float dev=sqrt(variance);
+    float fine=smoothstep(.09,.49,(dev+abs(cur.r-mean.r))/(.075+mean.x));
+    vec3 current=mix(cur.rgb,mean.rgb,.16+.432*fine);
+    float z=max(.38,mix(cur.w,mean.w,.28));
+    if(uDt<=0.||uFrame<1.5){
+        result=mix(vec4(current,z),textureLod(uPrev,uv,0.),uOptions.x);
+        return;
+    }
+    vec4 air=airAt(uv,z);
+    vec3 movement=carrier(uv,z,air);
+    float dt=uDt*z/max(.25,z-movement.z*uDt);
+    vec2 before=uv-movement.xy*dt/vec2(uAspect,1.);
+    vec4 last=textureLod(uPrev,before,0.);
+    float change=smoothstep(.065,.44,abs(last.w+movement.z*uDt-z)/z);
+    vec3 radius=(1.58*dev+.41*abs(cur.r-mean.r))*vec3(1.,.61,.42)+vec3(.009,.004,.002);
+    vec3 history=clamp(last.rgb,current-radius,current+radius);
+    float keep=.843-.186*sat(.84*air.w+length(air.xyz))-.29*change;
+    result=vec4(mix(current,history,min(uOptions.x,keep)),mix(z,last.w+movement.z*uDt,.42));
+}
+#else
+// Use the extinction-weighted depth to reproject wind motion. Limit history
 // to the local range when high speed flow reveals new material.
 void main() {
     vec4 cur=texture(uColor,uv);
@@ -704,6 +860,8 @@ void main() {
     vec3 color=mix(cur.rgb,m,.32+.10*high+.461*residual);
     result=vec4(mix(color,prior,min(keep,uOptions.x)),mix(cur.w,last.w,.45));
 }
+
+#endif
 `,
 "transport": String.raw`// Backtrace the material map along the same trajectory as the grains.
 // Store offsets in world space. A change in depth also changes the position
@@ -824,8 +982,11 @@ vec3 backtrace(vec3 c,vec4 flow) {
 }
 vec4 displace(vec3 p,vec2 v) {
     if(uStir<=0.)return vec4(p,0.);
-    vec4 w=airSample(uWarp,vec3(v,sliceAt(p.z)));
     float edge=max(abs(v.x-.5),abs(v.y-.5));
+#ifdef PHONE
+    if(edge>=.583)return vec4(p,0.);
+#endif
+    vec4 w=airSample(uWarp,vec3(v,sliceAt(p.z)));
     w*=1.-smoothstep(.533,.583,edge);
     return vec4(p-w.xyz,w.w);
 }
@@ -834,7 +995,10 @@ vec4 displace(vec3 p,vec2 v) {
 
 /** Self-contained WebGL2 volumetric sandstorm. No remote assets or libraries. */
 class Sandstorm {
-  constructor(canvas) {
+  constructor(canvas, mobile = false) {
+    this.mobile=mobile;
+    this.compact=false;
+    this.lens=[1,0,0];
     this.canvas=canvas;
     const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false,powerPreference:"high-performance",preserveDrawingBuffer:false});
     this.fullPrecision=!!g?.getExtension("EXT_color_buffer_float");
@@ -871,6 +1035,7 @@ class Sandstorm {
       return h;
     };
     const program=g.createProgram();
+    if(this.mobile)defines="#define PHONE 1\n"+defines;
     const source=[GLSL.shared,defines,...includes.map(k=>GLSL[k]),GLSL[name]].join("\n");
     const vertexSource=vertex?[GLSL.shared.replace("in vec2 uv;","").replace("layout(location=0) out vec4 result;",""),defines,...includes.map(k=>GLSL[k]),GLSL[vertex]].join("\n"):GLSL.triangle;
     const vs=compile(g.VERTEX_SHADER,vertexSource),fs=compile(g.FRAGMENT_SHADER,vertex?GLSL[name]:source);
@@ -1014,9 +1179,7 @@ class Sandstorm {
     const g=1+.083*Math.sin(.76*this.time)+.052*Math.sin(2.65*this.time);
     const speed=.188*Math.sin(angle)*g/Math.max(1e-8,r);
     const z=-.326*Math.cos(angle)*g;
-    const k=Math.min(1,Math.max(0,(this.aspect-.44)/1.06));
-    const shift=(1-k*k*(3-2*k))*z;
-    this.velocity=[a[0]*speed+.206*shift,a[1]*speed+.039*shift,z];
+    this.velocity=[a[0]*speed+this.lens[1]*z,a[1]*speed+this.lens[2]*z,z];
     const elapsed=this.time-this.traced;
     this.traced=this.time;
     for(let i=0;i<3;i++)this.travel[i]+=this.velocity[i]*elapsed;
@@ -1056,30 +1219,76 @@ class Sandstorm {
     if(this.limit<3616&&quality===2)quality=1;
     this.canvas.width=w;this.canvas.height=h;this.view=[w,h];this.aspect=w/h;
     this.frame=0;this.quality=quality;
+    const k=Math.min(1,Math.max(0,(this.aspect-.44)/1.06));
+    const shift=1-k*k*(3-2*k);
+    this.lens=[1.28*Math.min(1.24,Math.max(.79,.74+.15*this.aspect))-(this.mobile ? .143*shift : 0),
+      (this.mobile ? .137 : .206)*shift,.039*shift];
+    if(this.mobile){
+      // Pack the finest voxels where the camera sees the leading folds.
+      // The two outer ranges retain long shadows beyond the view.
+      const tall=this.aspect<.93;
+      this.boxMin=tall?[-1.47,-1.65,-.03]:[-2.16,-1.28,-.03];
+      this.boxA=tall?[-.406,-.780,.077]:[-1.16,-.63,.092];
+      this.boxB=tall?[.892,.88,1.52]:[1.13,.72,1.74];
+      this.boxMax=tall?[2.16,1.88,3.95]:[2.16,1.52,4.35];
+      const a=[.126,.135,.031], b=[.805,.865,.782];
+      this.slope=a.map((x,i)=>(b[i]-x)/(this.boxB[i]-this.boxA[i]));
+      this.lower=a.map((x,i)=>x/(this.boxA[i]-this.boxMin[i])-this.slope[i]);
+      this.upper=b.map((x,i)=>(1-x)/(this.boxMax[i]-this.boxB[i])-this.slope[i]);
+    }
     this.resetAir();
     this.grid=[[112,80,12,8],[160,112,12,10],[224,152,16,11],[288,184,16,14]][quality];
-    const g=this.gl,grid=this.grid;
-    const steps=[36,52,77,146][quality],ds=[1.68,1.21,.818,.465][quality];
+    const g=this.gl;
+    const steps=this.mobile?39:[36,52,77,146][quality],ds=this.mobile?1.03:[1.68,1.21,.818,.465][quality];
     this.marchTag="march"+quality;
     if(!this.programs[this.marchTag])this.shader("march",["sky","field","dust","volume"],"#define STEPS "+steps+"\n#define STEP_SCALE "+ds.toFixed(3),this.marchTag);
-    this.alloc("map",(grid[0]+2)*grid[2],(grid[1]+2)*grid[3]);
-    this.alloc("shadow",(grid[0]+2)*grid[2],(grid[1]+2)*grid[3]);
+    this.allocateField();
 
     this.count=Math.max(256,Math.round([39000,76000,108000,152000][quality]*Math.min(1.35,this.aspect/1.78)));
+    if(this.mobile)this.count=Math.max(12600,Math.min(30500,Math.round(26800*this.aspect)));
     for(const k of ["grains","newGrains"])this.alloc(k,256,Math.ceil(this.count/256),this.fullPrecision?g.RGBA32F:g.RGBA16F);
     this.alloc("specks",w,h);
     const powderHeight=Math.min(h,[157,232,295,360][quality]);
     this.alloc("powder",Math.max(1,Math.round(powderHeight*this.aspect)),powderHeight);
-    const veilHeight=Math.min(h,[360,576,768,1080][quality]);
+    const veilHeight=Math.min(h,this.mobile?Math.min(518,Math.round(Math.sqrt(168000/this.aspect))):[360,576,768,1080][quality]);
     for(const k of ["veil","newVeil"])this.alloc(k,Math.max(1,Math.round(veilHeight*this.aspect)),veilHeight);
     this.scaleVolume(scale);
+  }
+  allocateField() {
+    if(this.mobile){
+      const tall=this.aspect<.93;
+      this.grid=this.compact?(tall?[80,84,12,8]:[100,70,12,8]):(tall?[96,100,16,7]:[120,88,16,7]);
+    }
+    const [x,y,cols,rows]=this.grid;
+    for(const k of ["map","shadow"])this.alloc(k,(x+2)*cols,(y+2)*rows);
+  }
+  // A sustained slowdown can come from lighting and fill rate, too. Changing
+  // these two buffers leaves the fluid, grain trajectories and history intact.
+  setCompact(enabled,w,h) {
+    if(enabled===this.compact)return;
+    this.compact=enabled;
+    this.allocateField();
+    if(w===this.canvas.width&&h===this.canvas.height)return;
+    this.canvas.width=w;this.canvas.height=h;this.view=[w,h];
+    this.alloc("specks",w,h);
   }
   scaleVolume(scale) {
     const [w,h]=this.view;
     if(!Number.isFinite(scale)||scale<=0||Math.round(scale*Math.max(w,h))>this.limit)
       throw new RangeError("Invalid volume scale.");
-    this.samples=0;
-    for(const k of ["color","history","prev"])this.alloc(k,Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+    if(this.mobile){
+      const ratio=Math.min(1,Math.sqrt(680000/(w*h)));
+      const x=Math.max(1,Math.round(w*ratio)),y=Math.max(1,Math.round(h*ratio));
+      const old=this.textures.prev;
+      if(!this.frame||!old||old.w!==x||old.h!==y){
+        this.samples=0;
+        this.alloc("history",x,y);this.alloc("prev",x,y);
+      }
+      this.alloc("color",Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+    }else{
+      this.samples=0;
+      for(const k of ["color","history","prev"])this.alloc(k,Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+    }
   }
   swap(a,b){
     const t=this.textures;
@@ -1128,12 +1337,15 @@ class Sandstorm {
 const canvas = document.getElementById("storm");
 const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 const coarse = matchMedia("(pointer: coarse)");
+const mobile = coarse.matches || navigator.maxTouchPoints > 1 && matchMedia("(any-pointer: coarse)").matches;
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 let storm;
 let running = !reduce.matches;
 let raf = 0, lastFrame = 0, pausedSteps = 0, resizeTimer, cursorTimer;
-let autoQ = coarse.matches ? 0 : 1, area = 0, measured = 0, elapsed = 0;
+let autoQ = mobile ? 0 : 1, area = 0, measured = 0, elapsed = 0;
 let pointer = null, inputAge = Infinity, locked = false;
+let stable = 0;
+let layout = "";
 
 function steer(x, y) {
   if (Math.abs(y) < .086 * Math.abs(x)) y = 0;
@@ -1189,43 +1401,72 @@ function sample(dt) {
   return {segment, force};
 }
 
+function outputSize(compact) {
+  const px = canvas.clientWidth, py = canvas.clientHeight;
+  const maxPixels = mobile ? (compact ? 772000 : 1500000) : 3686400;
+  const scale = Math.min(clamp(devicePixelRatio || 1, 1, 2),
+    Math.sqrt(maxPixels / Math.max(1, px * py)),
+    Math.min(4096, storm.limit) / Math.max(1, px, py));
+  return [Math.max(2, Math.round(px * scale)), Math.max(2, Math.round(py * scale))];
+}
+
 function sizeScene() {
   if (!storm) return;
-  const px = canvas.clientWidth, py = canvas.clientHeight;
-  const scale = Math.min(clamp(devicePixelRatio || 1, 1, 2),
-    Math.sqrt((coarse.matches ? 1680000 : 3686400) / Math.max(1, px * py)),
-    Math.min(4096, storm.limit) / Math.max(1, px, py));
-  const w = Math.max(2, Math.round(px * scale)), h = Math.max(2, Math.round(py * scale));
-  area = Math.min(w * h, coarse.matches ? 259200 : autoQ ? 810000 : 372000);
+  const [w, h] = outputSize(storm.compact);
+  const nextLayout = [w, h, autoQ].join("/");
+  if (layout === nextLayout && storm.frame > 0) return;
+  layout = nextLayout;
+  const initial = mobile ? (storm.compact ? 224000 : 281000) : autoQ ? 810000 : 372000;
+  area = Math.min(w * h, initial);
   storm.resize(w, h, Math.sqrt(area / (w * h)), autoQ);
-  lastFrame = elapsed = measured = 0;
+  lastFrame = elapsed = measured = stable = 0;
   if (!pointer?.pressed) pointer = null;
   if (!running) drawStill();
 }
 
 function calibrate(dt) {
-  if (dt <= 0 || dt > .18 || storm.frame < 28) return;
+  if (dt <= 0 || dt > (mobile ? .4 : .18) || storm.frame < (mobile ? 14 : 28)) return;
   elapsed += dt;
   measured++;
-  if (elapsed < 1.8 || measured < 18) return;
+  if (elapsed < (mobile ? 1.52 : 1.8) || measured < (mobile ? 10 : 18)) return;
   const ms = 1000 * elapsed / measured;
   let target = area;
-  if (ms > 21) target *= clamp(16.7 / ms, .59, .85);
-  else if (ms < 17.3) target *= 1.1;
-  const pixels = canvas.width * canvas.height;
-  const ceiling = Math.min(pixels, autoQ ? 1060000 : 450000);
-  const minimum = Math.min(pixels, autoQ ? 390000 : 116000);
-  if (ms > 29 && autoQ && area <= minimum * 1.1) {
-    autoQ = 0;
-    sizeScene();
-    return;
+  elapsed = measured = 0;
+  if (mobile) {
+    // A steady 30 fps can be the display cadence. Hold the same detail
+    // there. Only reduce work if the browser actually misses that budget.
+    stable = ms < 18.7 ? stable + 1 : 0;
+    const slow = ms > 53 || (ms > 39 && area <= 234000);
+    if ((slow && !storm.compact) || (storm.compact && stable >= 5)) {
+      const compact = !storm.compact;
+      const [w, h] = outputSize(compact);
+      storm.setCompact(compact, w, h);
+      layout = [w, h, autoQ].join("/");
+      stable = 0;
+      target = compact ? 212000 : 281000;
+    } else if (ms > 37.5) {
+      target *= clamp(32 / ms, .7, .82);
+    } else if (stable) {
+      target *= 1.18;
+    }
+    target = clamp(target, storm.compact ? 196000 : 230000, storm.compact ? 281000 : 395000);
+  } else {
+    if (ms > 21) target *= clamp(16.7 / ms, .59, .85);
+    else if (ms < 17.3) target *= 1.1;
+    const minimum = Math.min(canvas.width * canvas.height, autoQ ? 390000 : 116000);
+    if (ms > 29 && autoQ && area <= minimum * 1.1) {
+      autoQ = 0;
+      sizeScene();
+      return;
+    }
+    target = clamp(target, minimum, autoQ ? 1060000 : 450000);
   }
-  target = clamp(target, minimum, ceiling);
-  if (Math.abs(target / area - 1) > .065) {
+  const pixels = canvas.width * canvas.height;
+  target = Math.min(pixels, target);
+  if (Math.abs(target / area - 1) > (mobile ? .054 : .065)) {
     area = target;
     storm.scaleVolume(Math.sqrt(area / pixels));
   }
-  elapsed = measured = 0;
 }
 
 function later() {
@@ -1240,14 +1481,18 @@ function loop(stamp) {
   try {
     if (running) {
       const dt = clamp(gap || 1/60, .001, .055);
+      // Resize before drawing. A canvas resize clears the drawing buffer.
+      if (mobile) calibrate(gap);
       storm.render(dt * storm.wind, false, sample(dt));
-      calibrate(gap);
+      if (!mobile) calibrate(gap);
       later();
     } else if (pausedSteps > 0) {
       storm.render(0, pausedSteps !== 7);
       if (--pausedSteps) later();
     }
-    if (storm.frame) canvas.style.visibility = "visible";
+    if (storm.frame >= (mobile ? 3 : 1) && canvas.style.visibility !== "visible") {
+      canvas.style.visibility = "visible";
+    }
   } catch (error) {
     fallback(error);
   }
@@ -1279,7 +1524,7 @@ function fallback(error) {
 
 function init() {
   try {
-    storm = new Sandstorm(canvas);
+    storm = new Sandstorm(canvas, mobile);
     sizeScene();
     play(running);
   } catch (error) {
