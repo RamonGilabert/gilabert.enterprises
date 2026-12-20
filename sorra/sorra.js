@@ -1,0 +1,1350 @@
+"use strict";
+const GLSL = Object.freeze({
+"advect": String.raw`// Backtrace velocity. Sweep the impulse along the complete input segment so
+// fast trackpad gestures stay connected even at low display refresh rates.
+void main() {
+    vec3 c=location();
+    vec4 here=texelFetch(uFlow,ivec2(gl_FragCoord.xy),0);
+    vec3 back=backtrace(c,here);
+    vec4 state=airSample(uFlow,back)*exp(-vec4(1.41,1.41,2.18,1.47)*uDt);
+    vec3 vel=state.xyz;
+    float energy=state.w;
+    if(uMotion.z>0.){
+        vec2 stroke=(uMouse.zw-uMouse.xy)*domain().xy;
+        vec2 local=(c.xy-uMouse.xy)*domain().xy;
+        float along=sat(dot(local,stroke)/max(1.e-7,dot(stroke,stroke)));
+        float speed=length(uMotion.xy);
+        float fast=1.-exp(-1.32*speed);
+        float contact=uMotion.w;
+        float radius=.096+.047*fast+.026*contact;
+        vec2 d=local-stroke*along;
+        float amp=uMotion.z*uStrength*(.70+.81*fast);
+        if(dot(d,d)<sq(radius*2.8)){
+            float a=1.19+c.z*2.72+uTime*1.47;
+            vec3 coord=c*domain()*vec3(1.,1.,.40)-uTravel;
+            vec4 n=textureLod(uCloud,coord*1.41,0.)-.5;
+            vec4 f=textureLod(uCloud,coord*3.89,0.)-.5;
+            vec2 off=vec2(cos(a),sin(1.17*a))*.173+n.ba*.36;
+            vec2 x=d/radius-off;
+            float r2=dot(x,x);
+            float kernel=exp(-1.43*r2);
+            float core=exp(-4.*r2);
+            float w=amp*(.85+.19*sin(.68*a+1.2));
+            float dp=min(.095,length(stroke));
+            vec2 direction=uMotion.xy/max(.08,speed);
+            float spin=sin(a+.85)*.68+.94+.86*n.b;
+            vec3 axis=normalize(vec3(uVelocity.xy-lensShift()*uVelocity.z,uVelocity.z));
+            vec3 arm=vec3(x,.36*cos(1.31*a));
+            vec3 twist=-cross(axis,arm)*spin;
+            twist.z*=.106;
+            twist.xy+=.50*perp(x)*sin(a*1.31);
+            vec3 force=vec3(n.ba,n.g*.64)+.44*vec3(f.ba,f.g*.65);
+            float drive=uDt*(1.16+4.23*fast+1.52*contact)+1.06*dp;
+            // A gust pushes material downwind as well as turning it.
+            vec3 push=axis*vec3(.36,.36,.042);
+            vel+=w*kernel*drive*(push+twist+1.16*force*vec3(1.,1.,.42));
+            vel.xy+=direction*w*(.75*kernel+.71*core)*dp*1.55;
+            energy+=w*(.7*kernel+.3*core)*(uDt*(1.37+7.08*fast+1.77*contact)+3.75*dp);
+        }
+    }
+    vel*=min(1.,1.30/(length(vel)+1.e-5));
+    result=vec4(vel,min(energy,1.2))*falloff(c);
+}
+`,
+"atlas": String.raw`// Precompute a seamless 3D field. One channel carries rounded cells, one
+// carries smaller torn edges, and two carry independent low frequency offsets.
+float gradient(vec3 i, vec3 f, float period) {
+    vec3 dir = hash3(mod(i,period)+vec3(3,9,1))-.5;
+    return dot(dir*inversesqrt(dot(dir,dir)+.00001),f);
+}
+float perlin(vec3 p,float n) {
+    vec3 w=p*n, i=floor(w),f=w-i;
+    vec3 t=f*f*f*(10.+f*(-15.+6.*f));
+    vec2 e=vec2(0.,1.);
+    return mix(mix(mix(gradient(i,f,n),gradient(i+e.yxx,f-e.yxx,n),t.x),
+                   mix(gradient(i+e.xyx,f-e.xyx,n),gradient(i+e.yyx,f-e.yyx,n),t.x),t.y),
+               mix(mix(gradient(i+e.xxy,f-e.xxy,n),gradient(i+e.yxy,f-e.yxy,n),t.x),
+                   mix(gradient(i+e.xyy,f-e.xyy,n),gradient(i+e.yyy,f-e.yyy,n),t.x),t.y),t.z);
+}
+float cells(vec3 p,float n) {
+    vec3 w=p*n, i=floor(w), f=w-i;
+    float d=2.;
+    for(int z=-1;z<=1;z++) for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        vec3 g=vec3(x,y,z);
+        vec3 r=g+.04+.92*hash3(mod(i+g,n)+vec3(71.,29.,43.))-f;
+        d=min(d,dot(r,r));
+    }
+    return .52-sqrt(d);
+}
+void main() {
+    vec2 tile=floor(gl_FragCoord.xy/uGrid.x);
+    vec3 p=vec3(mod(gl_FragCoord.xy,uGrid.x),tile.x+tile.y*uGrid.y+.5)/uGrid.x;
+    float a=perlin(p,6.), b=perlin(p,12.), c=perlin(p,24.);
+    float w0=cells(p,7.), w1=cells(p,14.), w2=cells(p,29.);
+    float r=.5+.63*w0+.45*a+.22*w1+.14*b;
+    float g=.5+.56*w1+.35*b+.29*w2+.18*c+.095*perlin(p,52.);
+    float u=.5+.85*perlin(p.yzx+.1875,5.)+.31*perlin(p+.25,11.);
+    float v=.5+.85*perlin(p.zxy+.375,5.)+.31*perlin(p.yzx,11.);
+    result=vec4(r,g,u,v);
+}
+`,
+"density": String.raw`void main(){
+    vec3 pos=worldAtCell(gl_FragCoord.xy);
+    vec3 p=pos;
+    vec2 v=project(p);
+    vec4 moved=displace(p,v);
+    p=moved.xyz;
+    vec3 b;
+    float d=body(p,b)+entrain(p,moved.w);
+    // Store a small offset rather than a growing absolute world position.
+    // This maintains subvoxel precision in the half-float cache.
+    result=vec4(d,b-pos+uTravel*1.013);
+}
+`,
+"deposit": String.raw`// A resolved grain represents a packet of finer airborne sand. Deposit a
+// soft, velocity-aligned footprint at the same location in the two nearest
+// dust layers. The integral is independent of speed and drawing resolution.
+out vec2 offset;
+flat out vec4 mass;
+void main(){
+    int nx=textureSize(uGrains,0).x;
+    ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
+    vec4 state=texelFetch(uGrains,index,0);
+    vec2 pos=state.xy;
+    float z=state.z;
+    vec2 velocity=trajectory(index,state)*uSize;
+    float speed=length(velocity);
+    vec2 axis=speed<.001?vec2(1.,0.):velocity/speed;
+    vec3 q=materialAt(pos,z);
+    vec4 a=grainsAt(q),b=gritAt(q,a);
+    float load=packetLoad(a,b);
+    float alive=visibleFraction(state);
+    float span=max(1.72,uSize.y*.0138)*(.88+.34*particleSeed(index).y);
+    vec2 ellipse=vec2(span+min(.064*speed,.102*uSize.y),span);
+    vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
+    offset=corner;
+    vec2 p=(corner-vec2(.24,0.))*ellipse;
+    pos+=(axis*p.x+perp(axis)*p.y)/uSize;
+    gl_Position=vec4(pos*2.-1.,0.,1.);
+    float intoFar=smoothstep(.26,.62,z);
+    float weight=alive*(1.-smoothstep(.76,1.18,z))*(.065+1.95*load*load);
+    float area=uSize.x*uSize.y/float(uCount);
+    float norm=area/(.862*ellipse.x*ellipse.y);
+    vec2 amount=weight*norm*vec2(1.-intoFar,intoFar);
+    mass=vec4(amount,amount*load);
+}
+`,
+"differential": String.raw`void main() {
+    ivec3 i=voxel();
+    vec3 h=spacing()*.5;
+    vec3 x=h.x*(fetch(uFlow,i+X).xyz-fetch(uFlow,i-X).xyz);
+    vec3 y=h.y*(fetch(uFlow,i+Y).xyz-fetch(uFlow,i-Y).xyz);
+    vec3 z=h.z*(fetch(uFlow,i+Z).xyz-fetch(uFlow,i-Z).xyz);
+    result=vec4(y.z-z.y,z.x-x.z,x.y-y.x,x.x+y.y+z.z);
+}
+`,
+"dust": String.raw`// The same material displacement bends large billows and their fine detail.
+float body(vec3 p, out vec3 detail) {
+    // Deform two slanted shear layers around moving rolls. The coordinate
+    // offset stays finite even if the renderer runs for hours.
+    p-=rollField(p-uTravel,false);
+    float chaos=.68+.32*uStrength;
+    vec3 drift=p-uTravel*.898;
+    vec4 cell=volumeNoise(.153*drift+vec3(.368,.772,.189));
+    float angle=cell.b*3.31;
+    vec3 deflect=vec3(cell.a,-cell.r,cell.g)*.391;
+    deflect.xy=rot(angle)*deflect.xy;
+    vec3 a=p+deflect-uTravel*.973;
+    vec3 b=p+deflect-uTravel*1.013;
+    vec4 v=volumeNoise((p-uTravel*.913)*.24+vec3(.727,.315,.725));
+    vec3 off=vec3(v.ba,v.g)*.324;
+    vec4 curl=volumeNoise((p-uTravel*1.074)*.524+off*.55+vec3(.376,.139,.815));
+    off+=.109*chaos*vec3(curl.ba,curl.r);
+    // Turn the flow as the eddies roll around each other.
+    off+=vec3(.068*v.g,-.023*curl.r,.074*curl.a);
+    vec3 q=p+off;
+    vec3 r=b+off;
+    vec4 mainBillows=volumeNoise((a+off)*vec3(.258,.316,.346)+vec3(.521,.164,.249));
+    vec3 k=r+vec3(mainBillows.ba,mainBillows.g)*.079*chaos;
+    vec4 folds=volumeNoise(k*vec3(.737,.951,.857)+vec3(.14,.86,.75));
+    detail=k+vec3(folds.ba,folds.r)*.035*chaos;
+    float z=q.z;
+    // A pocket of thinner suspended dust admits light without exposing a horizon.
+    float cut=length((q.xy-vec2(.286,.129)*z+.095*v.ba)*vec2(.82,1.05));
+    float inner=smoothstep(.07,.72,cut);
+    float nearEdge=.863-.314*inner;
+    vec3 rel=q-uTravel;
+    float slope=.41*rel.y+.19*rel.x+.13*cell.g;
+    float edge=.111*sin(7.1*slope-2.76*rel.z+1.57*v.b);
+    float bias=.075*inner-.159+.141*(z-1.12)-.108*(q.x-.24*q.y)+edge;
+    bias-=.09*smoothstep(.54,1.52,q.y+.54*q.x);
+    float d = .59*mainBillows.r+.29*mainBillows.g+.252*folds.r+.137*folds.g;
+    d+=.121*v.r+.044*curl.g;
+    d+=bias;
+    d=smoothMin(d,.65*(q.z-nearEdge),.19);
+    return d;
+}
+float entrain(vec3 p,float e) {
+    if(e<.002)return 0.;
+    vec4 n=volumeNoise((p-uTravel)*1.24);
+    vec4 f=volumeNoise((p-uTravel+.081*vec3(n.ba,n.g))*3.04);
+    return e*(.076+.409*n.r+.238*n.g+.183*f.r);
+}
+float sigma(float d) {
+    return 105.*smoothstep(-.024,.134,d);
+}
+`,
+"field": String.raw`// The sun travels on constant slices of this sheared volume. Each slice
+// has a texel of padding. This allows hardware bilinear filtering in XY.
+const vec3 gridMin = vec3(-1.76,-1.16,-.12);
+const vec3 gridExtent = vec3(3.92,2.68,3.84);
+vec2 coordInTile(vec2 p,float layer) {
+    vec2 tile=vec2(mod(layer,uGrid.z),floor(layer/uGrid.z));
+    return (tile*(uGrid.xy+2.)+clamp(p,vec2(0.),vec2(1.))*uGrid.xy+1.)/((uGrid.xy+2.)*uGrid.zw);
+}
+vec3 worldAtCell(vec2 frag) {
+    vec2 tile=floor(frag/(uGrid.xy+2.));
+    vec2 f=clamp((mod(frag,uGrid.xy+2.)-1.)/uGrid.xy,0.,1.);
+    vec3 p=gridMin+gridExtent*vec3(f,(tile.x+tile.y*uGrid.z+.5)/(uGrid.z*uGrid.w));
+    vec3 l=sun();
+    p.z+=l.z*p.x/l.x;
+    return p;
+}
+vec4 atPoint(sampler2D tex,vec3 p) {
+    vec3 l=sun();
+    p.z-=l.z*p.x/l.x;
+    vec3 q=(p-gridMin)/gridExtent;
+    float z=clamp(q.z*(uGrid.z*uGrid.w)-.5,0.,uGrid.z*uGrid.w-1.001);
+    float layer=floor(z);
+    return mix(textureLod(tex,coordInTile(q.xy,layer),0.),textureLod(tex,coordInTile(q.xy,layer+1.),0.),z-layer);
+}
+float smoothMax(float a,float b,float k) {
+    float h=max(k-abs(a-b),0.);
+    return max(a,b)+.25*h*h/k;
+}
+float smoothMin(float a,float b,float k) { return -smoothMax(-a,-b,k); }
+vec4 volumeNoise(vec3 p) { return textureLod(uCloud,p,0.)-.5; }
+`,
+"finish": String.raw`vec3 film(vec3 x) {
+    return (x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
+}
+vec2 densityOf(vec4 v){
+    return vec2(1.47,1.82)*v.rg*v.rg+v.ba*.52;
+}
+vec3 blowingSand(vec3 base,vec3 dir) {
+    vec4 veil=texture(uVeil,uv);
+    vec2 thickness=densityOf(veil);
+    vec2 offset=normalize(sun().xy)/vec2(uAspect,1.);
+    vec2 shadow=.5*densityOf(texture(uVeil,uv+.011*offset));
+    shadow+=.29*densityOf(texture(uVeil,uv+.036*offset));
+    shadow+=.21*densityOf(texture(uVeil,uv+.074*offset));
+    vec2 local=exp(-max(vec2(0.),shadow*2.63-thickness*1.07));
+    vec2 exposure=vec2(atPoint(uShadow,dir*.306).x,atPoint(uShadow,dir*.671).x);
+    vec2 light=exp(-exposure*.084);
+    float f=phase(dot(normalize(dir),sun()),.59);
+    vec3 key=vec3(.781,.342,.142)*(.39+.43*f)*mix(1.,.68,uMode);
+    vec3 fill=vec3(.036,.0136,.0071);
+    vec2 amount=1.-exp(-thickness);
+    vec3 mid=fill+key*(.13+.79*light.y)*local.y;
+    vec3 close=fill+key*(.11+.71*light.x)*local.x;
+    base=mix(base,mid,amount.y);
+    base=mix(base,close,amount.x);
+    return base;
+}
+void main() {
+    vec2 px=1./vec2(textureSize(uColor,0));
+    vec3 rgb=texture(uColor,uv).rgb;
+    // Recover local contrast at the scales softened by temporal filtering.
+    vec3 fine=texture(uColor,uv+px*vec2(1.43,.74)).rgb;
+    fine+=texture(uColor,uv+px*vec2(-.74,1.43)).rgb;
+    fine+=texture(uColor,uv+px*vec2(-1.43,-.74)).rgb;
+    fine+=texture(uColor,uv+px*vec2(.74,-1.43)).rgb;
+    float width=.009;
+    vec2 s=vec2(width/uAspect,width);
+    float mean=texture(uColor,uv+s*vec2(.32,.97)).r
+              +texture(uColor,uv+s*vec2(-.97,.32)).r
+              +texture(uColor,uv-s*vec2(.32,.97)).r
+              +texture(uColor,uv-s*vec2(-.97,.32)).r;
+    float high=rgb.r-.25*fine.r;
+    float low=rgb.r-.25*mean;
+    rgb*=clamp(1.+(.59*high+.21*low)/(.06+rgb.r),.76,1.33);
+    rgb=blowingSand(rgb,vec3(frame(uv),1.));
+    vec4 grit=texture(uSpecks,uv);
+    rgb=rgb*(1.-grit.a)+grit.rgb;
+    float vignette=dot(uv-.5,uv-.5);
+    rgb*=uGlow*(1.-.57*vignette);
+    // Lift the toe off black and let the hottest dust roll into pale straw.
+    float key=smoothstep(.055,.73,rgb.r);
+    rgb*=.66+.64*key;
+    rgb*=mix(vec3(1.,.866,.848),vec3(1.05,1.,.996),key);
+    rgb+=vec3(.00083,.0028,.0041);
+    vec3 col=pow(clamp(film(rgb),0.,1.),vec3(1./2.2));
+    col=mix(col,vec3(dot(col,vec3(.296,.624,.08))),.053);
+    vec2 f=gl_FragCoord.xy;
+    vec2 jitter=texture(uNoise,(f+floor(217.*fract(uFrame*vec2(.543,.256))))/256.).ba;
+    col+=(jitter.x+jitter.y-1.)*.014;
+    result=vec4(col,1.);
+}
+`,
+"grain": String.raw`out vec2 footprint;
+flat out vec4 pigment;
+flat out float stretch;
+void main(){
+    int nx=textureSize(uGrains,0).x;
+    ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
+    vec3 seed=particleSeed(index);
+    vec3 rand=hash3(vec3(index,117));
+    vec4 state=texelFetch(uGrains,index,0);
+    vec2 pos=state.xy;
+    float z=state.z;
+    float energy=airAt(pos,z).w;
+    vec3 q=materialAt(pos,z);
+    vec4 a=grainsAt(q),b=gritAt(q,a);
+    float concentration=packetLoad(a,b);
+    vec2 velocity=trajectory(index,state)*uSize;
+    float speed=max(.00001,length(velocity));
+    vec2 axis=speed<.00002?vec2(1.,0.):velocity/speed;
+    float defocus=1.-smoothstep(.081,.263,z);
+    float size=(.093+.254*pow(seed.y,3.))/max(.09,z)*uSize.y/960.;
+    float radius=.66+size+defocus*2.09*uSize.y/960.;
+    float lengthPx=.5*speed*mix(.0048,.0136,rand.y)*sqrt(uWind);
+    lengthPx*=1.-.29*defocus;
+    stretch=lengthPx/radius;
+    float e=visibleFraction(state);
+    vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
+    // Emphasize particles embedded in the front of each sunlit fold.
+    // A small population still passes very close to the lens.
+    float visibility=smoothstep(-.093,.137,light.w-z);
+    float depthFraction=z/max(.36,light.w);
+    float fold=smoothstep(.37,.96,depthFraction);
+    float forward=.508+.67*smoothstep(.12,.57,z)+.434*fold;
+    float opacity=e*visibility*(.206+.249*rand.x+.297*pow(rand.x,7.))
+                 *(1.05+.24*energy)*min(1.,.62*size/radius+.21);
+    opacity*=forward*(1.-.39*defocus);
+    opacity*=1.-smoothstep(1.09,1.71,z)*.67;
+    vec4 fog=textureLod(uVeil,pos,0.);
+    vec4 medium=atPoint(uShadow,vec3(frame(pos),1.)*z);
+    float dust=mix(fog.r+.52*fog.b,fog.g+.52*fog.a,smoothstep(.28,.64,z));
+    dust=mix(dust,smoothstep(-.244,.084,medium.b),.77*smoothstep(.38,.93,z));
+    float cloud=sat(.39*concentration+1.20*dust+.17*energy+.14*fold);
+    float illuminated=exp(-.128*medium.r);
+    opacity*=.12+2.16*cloud*sqrt(cloud);
+    float shine=smoothstep(.432,.976,seed.z);
+    float glint=pow(rand.z,8.)*(1.+.41*sin(7.*uTime+rand.y*TAU));
+    vec3 reflected=vec3(.32,.155,.062)*(.054+.83*illuminated);
+    vec3 scatter=reflected+.65*light.rgb+vec3(.61,.34,.16)*glint*(.18+.95*illuminated);
+    vec3 c=mix(vec3(.008,.0035,.002)+.187*light.rgb+.157*reflected,scatter,shine);
+    c=mix(c,light.rgb,.18*fold);
+    pigment=vec4(c,min(.86,opacity*uGrain));
+    vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
+    vec2 halfExtent=vec2(lengthPx+1.52*radius,1.52*radius);
+    vec2 shift=corner*halfExtent;
+    footprint=shift/radius;
+    pos+=(axis*shift.x+perp(axis)*shift.y)/uSize;
+    gl_Position=vec4(pos*2.-1.,0.,1.);
+}
+`,
+"integrate": String.raw`// Each grain has a position in the camera frustum and an age. Advance depth
+// first, then project onto the new ray. Re-seed departures in the volume to
+// avoid build-up along the edges when the wind is aimed directly at the eye.
+void main(){
+    ivec2 index=ivec2(gl_FragCoord.xy);
+    vec3 seed=particleSeed(index);
+    vec4 last=texelFetch(uGrains,index,0);
+    float age=last.a+uDt*(.16+.201*seed.z);
+    bool outside=any(greaterThan(abs(last.xy-.5),vec2(.565)));
+    bool spawn=uOptions.y>.5 || age>=1. || last.z<.037 || last.z>1.73 || outside;
+    if(spawn){
+        vec3 a=hash3(vec3(index,3.+mod(uFrame,1048576.)));
+        vec3 b=hash3(vec3(index,211.+mod(uFrame,1048576.)));
+        last=vec4(a.xy*1.096-.048,.135+1.385*pow(a.z,.794),0.);
+        if(outside && uOptions.y<.5 && uVelocity.z>-.192){
+            if(abs(uVelocity.x)>abs(uVelocity.y))last.x=uVelocity.x>0.?-.037:1.037;
+            else last.y=uVelocity.y>0.?-.037:1.037;
+        }
+        age=uOptions.y>.5?b.x:0.;
+    }
+    vec4 flow=airAt(last.xy,last.z);
+    vec3 v=carrier(last.xy,last.z,flow);
+    // Midpoint integration keeps the path inside small, rapidly turning
+    // vortices, even when presentation frames are far apart.
+    vec3 mid=last.xyz+v*(.5*uDt)/vec3(uAspect,1.,1.);
+    vec3 speed=carrier(mid.xy,mid.z,airAt(mid.xy,mid.z));
+    vec3 p=last.xyz+speed*uDt/vec3(uAspect,1.,1.);
+    if(uStir>0. && flow.w>.001 && uDt>0.){
+        // Reconcile the forward trajectory with the actual displacement of
+        // the material map. This includes wake decay and numerical diffusion.
+        vec3 oldP=vec3(frame(last.xy),1.)*last.z;
+        vec3 newP=vec3(frame(p.xy),1.)*p.z;
+        vec3 a=airSample(uBefore,vec3(last.xy,sliceAt(last.z))).xyz;
+        vec3 b=airSample(uWarp,vec3(p.xy,sliceAt(p.z))).xyz;
+        vec3 eddy=rollField((oldP+newP)*.5-uTravel,true);
+        vec3 error=oldP-newP+uDt*(uVelocity+eddy)+b-a;
+        float correction=.74*sat(flow.w*2.5);
+        correction*=min(1.,.29*uDt/(length(error)+.000001));
+        newP+=correction*error;
+        p=vec3(project(newP),newP.z);
+    }
+    result=vec4(p,age);
+}
+`,
+"light": String.raw`void main(){
+    vec3 p=worldAtCell(gl_FragCoord.xy);
+    vec2 tile=floor(gl_FragCoord.xy/(uGrid.xy+2.));
+    vec2 f=mod(gl_FragCoord.xy,uGrid.xy+2.)-1.;
+    vec3 L=sun();
+    vec2 d=L.xy*uGrid.xy/gridExtent.xy;
+    vec2 origin=tile*(uGrid.xy+2.)+1.;
+    vec2 invSize=1./((uGrid.xy+2.)*uGrid.zw);
+    float trans=0., span=.017, x=0.;
+    float local=0.;
+    for(int j=0;j<15;j++){
+        vec2 at=f+d*(x+.48*span);
+        if(any(lessThan(at,vec2(0.)))||any(greaterThan(at,uGrid.xy))) break;
+        float s=sigma(textureLod(uMap,(origin+at)*invSize,0.).r+.008);
+        trans+=s*span;
+        if(j==4)local=trans;
+        if(trans>45.) break;
+        x+=span;
+        span*=1.25;
+    }
+    vec4 field=texelFetch(uMap,ivec2(gl_FragCoord.xy),0);
+    result=vec4(trans,local,field.r,sigma(field.r+.008));
+}
+`,
+"march": String.raw`// Integrate extinction and in-scattered light front to back.
+void main() {
+    vec2 v=uv+uJitter/uSize;
+    vec3 dir=vec3(frame(v),1.), rd=normalize(dir);
+    float zEnd=3.03;
+    vec3 bg=deepDust(dir);
+    float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
+    float z=.398+.044*noise;
+    vec3 col=vec3(0.);
+    float T=1.;
+    vec3 L=sun();
+    float rim=phase(dot(rd,L),.67);
+    float wide=phase(dot(rd,L),.37);
+    vec3 direct=vec3(1.41,.631,.287)*(.23+.26*min(4.,rim))*mix(1.,.71,uMode);
+    vec3 indirect=vec3(.367,.138,.062)*(.39+.25*wide)*mix(1.,.55,uMode);
+    vec3 ambient=mix(vec3(.023,.0105,.007),vec3(.017,.0076,.0052),uMode);
+    float weightZ=0.;
+    float ds=.036;
+    for(int i=0;i<STEPS;i++){
+        if(z>=zEnd||T<.013)break;
+        ds=min(zEnd-z,ds);
+        vec3 pos=dir*(z+(.30+.4*noise)*ds);
+        vec4 field=atPoint(uMap,pos);
+        vec3 q=pos+field.yzw-uTravel*1.013;
+        float d=field.r;
+        float details=0.;
+        if(d>-.114&&d<.238) {
+            vec4 lump=volumeNoise(q*2.216-.046*uTravel);
+            details=dot(lump.rg,vec2(.121,.073));
+            vec4 grit=volumeNoise((q+.018*vec3(lump.ba,lump.r))*6.17+.146*uTravel);
+            details+=dot(grit.rg,vec2(.069,.046));
+            if(STEPS>60)details+=.034*volumeNoise(q*16.91-.33*uTravel).r;
+        }
+        d+=details;
+        float rho=sigma(d);
+        // Use a short first attenuation interval after crossing an empty gap.
+        float stepLen=min(ds,.021*STEP_SCALE+.012);
+        if(rho>.001){
+            vec4 light=atPoint(uShadow,pos);
+            vec4 ahead=atPoint(uShadow,pos+L*.032);
+            vec4 close=volumeNoise((q+L*.014)*2.216-.046*uTravel);
+            float nearSample=d+.443*(ahead.z-light.z)-.72*details+dot(close.rg,vec2(.101,.054));
+            float local=.006*rho+.021*sigma(nearSample)+.028*ahead.a;
+            float regional=max(.0,light.g-light.a*.022);
+            float far=max(.0,light.r-light.g);
+            float tau=local+regional*.38;
+            float broad=exp(-.086*far);
+            float thin=exp(-.73*tau-.33*far);
+            float thick=exp(-.263*tau);
+            float occl=exp(-.43*local);
+            float rise=smoothstep(-.56,.62,dir.x+.53*dir.y);
+            vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.34+.84*rise)*(direct*thin+indirect*(.061+.98*broad)*(.78*thick+.22*occl));
+            float trans=exp(-rho*stepLen/rd.z);
+            float a=T*(1.-trans);
+            col+=a*radiance;
+            weightZ+=a*z;
+            T*=trans;
+        }
+        z+=ds;
+        ds=mix(.0125,.081,smoothstep(.032,.263,-d))*STEP_SCALE;
+        ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.42);
+    }
+    col+=T*bg;
+    // Thin dust fills the gaps between dense billows and catches light
+    // transmitted along the same rays as the volumetric shadows.
+    float range=weightZ+T*zEnd;
+    vec2 rays=vec2(0.);
+    for(int i=0;i<8;i++){
+        vec3 pos=dir*range*((float(i)+noise)/8.);
+        float tau=atPoint(uShadow,pos).r;
+        rays+=exp(-vec2(.368,.061)*tau);
+    }
+    rays*=1./8.;
+    vec3 fogLight=ambient*1.43+direct*rays.x*.33+indirect*rays.y*.455;
+    fogLight+=bg*(.13+.15*rays.y);
+    col=mix(col,fogLight,1.-exp(-.211*range/rd.z));
+    result=vec4(col,range);
+}
+`,
+"packet": String.raw`#version 300 es
+precision highp float;
+in vec2 offset;
+flat in vec4 mass;
+out vec4 result;
+void main() {
+    result=mass*exp(-3.56*dot(offset,offset));
+}
+`,
+"pressure": String.raw`void main() {
+    ivec3 i=voxel();
+    vec3 h=spacing();h*=h;
+    float x=fetch(uPressure,i+X).x+fetch(uPressure,i-X).x;
+    float y=fetch(uPressure,i+Y).x+fetch(uPressure,i-Y).x;
+    float z=fetch(uPressure,i+Z).x+fetch(uPressure,i-Z).x;
+    float div=texelFetch(uAux,ivec2(gl_FragCoord.xy),0).a;
+    float pressure=(dot(h,vec3(x,y,z))-div)/((h.x+h.y+h.z)*2.+.013);
+    result=vec4(pressure,0.,0.,1.);
+}
+`,
+"project": String.raw`float curlAt(ivec3 i){return length(fetch(uAux,i).xyz);}
+void main() {
+    ivec3 i=voxel();
+    vec3 h=spacing()*.5;
+    vec3 pressureGradient=h*vec3(fetch(uPressure,i+X).x-fetch(uPressure,i-X).x,
+                                fetch(uPressure,i+Y).x-fetch(uPressure,i-Y).x,
+                                fetch(uPressure,i+Z).x-fetch(uPressure,i-Z).x);
+    vec3 eta=h*vec3(curlAt(i+X)-curlAt(i-X),curlAt(i+Y)-curlAt(i-Y),curlAt(i+Z)-curlAt(i-Z));
+    vec3 curl=texelFetch(uAux,ivec2(gl_FragCoord.xy),0).xyz;
+    vec3 confinement=cross(eta/(length(eta)+.00022),curl);
+    vec4 s=texelFetch(uFlow,ivec2(gl_FragCoord.xy),0);
+    vec3 v=s.xyz-pressureGradient+confinement*(uDt*18.);
+    // The storm front entrains nearby suspended dust. Keep the wake
+    // coherent across the visible depth, while retaining each roll in Z.
+    vec4 front=airSample(uFlow,vec3(location().xy,sliceAt(.875)));
+    float entrained=(1.-exp(-uDt*4.6))*sat(front.w*1.46);
+    v.xy=mix(v.xy,front.xy,entrained);
+    v*=min(1.,1.30/(length(v)+1.e-5));
+    result=vec4(v,min(1.2,s.w+uDt*length(curl)*1.67));
+}
+`,
+"sand": String.raw`// Fine suspended sand and resolved grains share the same local eddy field.
+// Both the haze and its resolvable grains use the same material sample.
+vec4 grainsAt(vec3 q) {
+    return textureLod(uCloud,q*.833+vec3(.563,.208,.139),0.)-.5;
+}
+vec4 gritAt(vec3 q,vec4 a) {
+    return textureLod(uCloud,q*2.21+.154*vec3(a.ba,a.g),0.)-.5;
+}
+vec3 materialAt(vec2 v,float z) {
+    vec3 p=displace(vec3(frame(v),1.)*z,v).xyz-uTravel;
+    return p-rollField(p,false);
+}
+// No per-grain direction or random velocity. The two positions used for
+// motion blur and dust deposition come from the actual integration step.
+vec2 trajectory(ivec2 index,vec4 state) {
+    vec4 prev=texelFetch(uLastGrains,index,0);
+    if(state.a>prev.a && prev.z>.035 && uDt>0.)
+        return (state.xy-prev.xy)/uDt;
+    return carrier(state.xy,state.z,airAt(state.xy,state.z)).xy/vec2(uAspect,1.);
+}
+float packetLoad(vec4 a,vec4 b) {
+    return sat(.409+.95*a.r+.67*b.r+.49*b.g+.36*a.b);
+}
+float visibleFraction(vec4 state) {
+    return smoothstep(0.,.066,state.a)*(1.-smoothstep(.89,1.,state.a))*smoothstep(.055,.127,state.z);
+}
+vec3 particleSeed(ivec2 index) {return hash3(vec3(index,197));}
+`,
+"shared": String.raw`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+precision highp sampler2D;
+in vec2 uv;
+layout(location=0) out vec4 result;
+uniform float uTime, uAspect, uDt, uFrame, uMode, uWind, uGlow, uStrength, uStir, uGrain, uCount;
+uniform vec2 uSize, uJitter;
+uniform sampler2D uFlow, uWarp, uBefore, uMap, uShadow, uPrev, uColor, uNoise, uAux, uPowder, uLastGrains, uPressure, uGrains, uSpecks, uVeil;
+uniform sampler3D uCloud;
+uniform vec4 uGrid, uSim;
+uniform vec3 uTravel, uVelocity;
+uniform vec4 uMouse, uMotion, uOptions;
+const float PI = 3.141592654;
+const float TAU = 6.283185307;
+float sat(float x) { return clamp(x,0.,1.); }
+float sq(float x) { return x*x; }
+vec2 perp(vec2 v) { return vec2(-v.y, v.x); }
+vec3 hash3(vec3 p) {
+    uvec3 a=uvec3(ivec3(p));
+    a=a*1664525u+1013904223u;
+    a.x+=a.y*a.z; a.y+=a.z*a.x; a.z+=a.x*a.y;
+    a^=a>>16u;
+    a.x+=a.y*a.z; a.y+=a.z*a.x; a.z+=a.x*a.y;
+    return vec3(a)*(1./4294967296.);
+}
+mat2 rot(float a) {
+    float c=cos(a), s=sin(a);
+    return mat2(c,s,-s,c);
+}
+float focal() {
+    return 1.28*clamp(.74+.15*uAspect,.79,1.24);
+}
+vec2 lensShift(){
+    return vec2(.206,.039)*(1.-smoothstep(.44,1.5,uAspect));
+}
+vec2 frame(vec2 v) {
+    return (v-.5)*vec2(uAspect,1.)/focal()+lensShift();
+}
+vec2 project(vec3 p) {
+    return (p.xy/max(p.z,.025)-lensShift())*focal()/vec2(uAspect,1.)+.5;
+}
+// Perspective derivative for a parcel carried by wind in world space.
+// With a negative z velocity, grains on opposite sides of the lens separate.
+vec2 projectedSpeed(vec2 v,float depth,vec3 velocity){
+    return (velocity.xy-frame(v)*velocity.z)*focal()/max(.055,depth);
+}
+// A small, zero-mean turnover field modifies the material coordinates.
+// Its time derivative is shared with the grain and filament integrators.
+vec3 rollField(vec3 material, bool derivative) {
+    vec4 v=textureLod(uCloud,material*.655+vec3(.21,.454,.613),0.)-.5;
+    float a=1.316*uTime+v.r*3.5;
+    float c=cos(a),s=sin(a);
+    vec3 p=v.bag;
+    vec3 q=vec3(v.g,v.a,-v.b);
+    float amplitude=.129*uStrength;
+    return amplitude*(derivative?1.316*(c*p-s*q):(s*p+c*q));
+}
+vec3 sun() {
+    return normalize(vec3(1.,mix(.51,.35,uMode),mix(.81,.51,uMode)));
+}
+`,
+"sky": String.raw`// Henyey-Greenstein phase, with both rays pointing away from the camera.
+float phase(float ct,float g) {
+    float k=max(.001,1.+g*g-2.*g*ct);
+    return (1.-g*g)/(k*sqrt(k));
+}
+vec3 deepDust(vec3 rd) {
+    vec3 sunRay=normalize(vec3(.402,.183,1.));
+    float f=phase(dot(normalize(rd),sunRay),.67);
+    vec3 p=rd*3.7-uTravel;
+    vec4 advected=textureLod(uCloud,p*.18+vec3(.275,.416,.308),0.)-.5;
+    float w=.61*advected.b+.27*advected.g;
+    return (vec3(.222,.075,.027)+vec3(.147,.079,.029)*f)*exp(2.2*w)*mix(1.,.24,uMode);
+}
+`,
+"solver": String.raw`// Velocities are measured in picture heights per second. Finite differences
+// account for the different voxel size along the depth axis.
+ivec3 voxel() {
+    vec2 tile=floor(gl_FragCoord.xy/uSim.xy);
+    return ivec3(mod(gl_FragCoord.xy,uSim.xy),tile.x+tile.y*uSim.z);
+}
+ivec2 address(ivec3 i) {
+    ivec3 q=clamp(i,ivec3(0),ivec3(simCount())-1);
+    int w=int(uSim.z);
+    return q.xy+ivec2(q.z%w,q.z/w)*ivec2(uSim.xy);
+}
+vec4 fetch(sampler2D tex,ivec3 i) {
+    return texelFetch(tex,address(i),0);
+}
+vec3 spacing() {
+    return simCount()/(domain()*padding*uSim.y);
+}
+vec3 location() { return fromGrid((vec3(voxel())+.5)/simCount()); }
+float falloff(vec3 c) {
+    vec3 q=toGrid(c);
+    vec3 a=min(q,1.-q)*simCount();
+    return smoothstep(.0,2.5,min(min(a.x,a.y),a.z));
+}
+const ivec3 X=ivec3(1,0,0), Y=ivec3(0,1,0), Z=ivec3(0,0,1);
+`,
+"speck": String.raw`#version 300 es
+precision highp float;
+in vec2 footprint;
+flat in vec4 pigment;
+flat in float stretch;
+out vec4 result;
+void main(){
+    vec2 delta=vec2(max(0.,abs(footprint.x)-stretch),footprint.y);
+    float u=footprint.x/(1.+stretch);
+    float a=pigment.a*exp(-2.94*dot(delta,delta)-.611*u*u);
+    result=vec4(pigment.rgb*a,a);
+}
+`,
+"temporal": String.raw`// Use the extinction-weighted depth to reproject wind motion. Limit history
+// to the local range when high speed flow reveals new material.
+void main() {
+    vec4 cur=texture(uColor,uv);
+    float z=max(.35,cur.w);
+    if(uDt<=0. || uFrame<1.5) {
+        result=mix(cur,texture(uPrev,uv),uOptions.x);
+        return;
+    }
+    vec4 air=airAt(uv,z);
+    vec2 delta=carrier(uv,z,air).xy*uDt/vec2(uAspect,1.);
+    vec4 last=texture(uPrev,uv-delta);
+    vec2 e=1./uSize;
+    vec3 m=vec3(0.),m2=vec3(0.);
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+        vec3 c=textureLod(uColor,uv+vec2(x,y)*e,0.).xyz;
+        m+=c; m2+=c*c;
+    }
+    m*=1./9.;
+    vec3 sigma=sqrt(max(vec3(0.),m2*(1./9.)-m*m));
+    vec3 r=1.76*sigma+vec3(.004,.0018,.0008);
+    vec3 prior=clamp(last.rgb,m-r,m+r);
+    float high=sat(air.w*1.16+length(air.xyz)*1.7);
+    float mismatch=smoothstep(.08,.65,abs(last.w-z)/z);
+    float keep=mix(.857,.44,high)-mismatch*.18;
+    float residual=smoothstep(.042,.26,sigma.r/(.039+m.r));
+    vec3 color=mix(cur.rgb,m,.32+.10*high+.461*residual);
+    result=vec4(mix(color,prior,min(keep,uOptions.x)),mix(cur.w,last.w,.45));
+}
+`,
+"transport": String.raw`// Backtrace the material map along the same trajectory as the grains.
+// Store offsets in world space. A change in depth also changes the position
+// of the ray in XY, which is significant for wind coming toward the eye.
+void main() {
+    vec3 c=location();
+    vec4 flow=texelFetch(uFlow,ivec2(gl_FragCoord.xy),0);
+    vec3 back=backtrace(c,flow);
+    vec4 old=airSample(uWarp,back);
+    float root=.30+1.50*c.z;
+    float vz=flow.z*3.*root/.55;
+    vec3 local=vec3(flow.xy*(root*root/focal())+frame(c.xy)*vz,vz);
+    local+=uVelocity*(.47*flow.w);
+    vec3 moved=old.xyz*exp(-uDt*1.21)+uDt*local;
+    moved*=min(1.,(.058+.17*root)/(length(moved)+1.e-5));
+    float energy=mix(flow.w,old.w,exp(-uDt*19.));
+    result=vec4(moved,energy)*falloff(c);
+}
+`,
+"triangle": String.raw`#version 300 es
+precision highp float;
+out vec2 uv;
+void main() {
+    uv=vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2));
+    gl_Position=vec4(uv*2.0-1.0,0.0,1.0);
+}
+`,
+"veil": String.raw`// Two thin media in the foreground carry winding filaments of airborne sand.
+// Red and blue are near density and entrainment, green and alpha farther back.
+vec2 sheet(float depth, bool front) {
+    vec4 flow=airAt(uv,depth);
+    vec2 velocity=carrier(uv,depth,flow).xy;
+    vec3 q=materialAt(uv,depth);
+    vec4 a=grainsAt(q),b=gritAt(q,a);
+    vec3 fine=q*6.15+.412*vec3(a.ba,a.g)+.143*vec3(b.ba,b.r);
+    vec4 c=volumeNoise(fine);
+    vec3 along=normalize(uVelocity);
+    vec4 prev=volumeNoise(fine-.205*along);
+    vec4 wake=gritAt(q-.041*along,a);
+    // Grains move in intermittent, wind-aligned strands inside broader
+    // gusts. Backtrace along the local velocity even as the heading turns.
+    vec2 alongScreen=velocity*inversesqrt(dot(velocity,velocity)+.004);
+    vec3 dir=vec3(alongScreen,0.);
+    vec4 feed=volumeNoise(fine+vec3(.19,.508,.752));
+    vec4 tail=volumeNoise(fine+vec3(.19,.508,.752)-dir*.071);
+    vec4 origin=volumeNoise(q*.427+.227);
+    float envelope=sat(.512+.94*a.r+.33*a.g+.35*origin.a);
+    float d=.434+.58*b.r+.36*b.g+.44*c.r+.27*prev.r+.31*wake.r+.39*wake.g+.63*a.b;
+    float streamers=.42*feed.r+.30*tail.r+.21*feed.g;
+    float sand=envelope*smoothstep(.015,.93,d+streamers);
+    sand*=1.05+.23*origin.r;
+    vec2 departure=uv-velocity*uDt/vec2(uAspect,1.);
+    vec2 span=velocity*min(.015,uDt*.39)/vec2(uAspect,1.);
+    vec4 old=.36*textureLod(uVeil,departure,0.)
+            +.32*textureLod(uVeil,departure-span,0.)
+            +.32*textureLod(uVeil,departure+span,0.);
+    vec2 dye=front?old.rb:old.ga;
+    // The edge of the frame only introduces material on inflow. During
+    // head-on wind a parcel must be free to leave across every border.
+    vec2 inbound=mix(1.-departure,departure,greaterThan(velocity,vec2(0.)));
+    float nearBoundary=min(inbound.x*uAspect,inbound.y);
+    float e=flow.w*sat(.38+1.76*b.g+1.17*c.r);
+    // Transport the fine material deposited by the resolved grains.
+    // Several nearby grains make a visible strand, an isolated one fades.
+    vec4 medium=textureLod(uPowder,uv,0.);
+    vec2 packet=front?medium.rb:medium.ga;
+    float powder=1.-exp(-dot(packet,vec2(1.36,1.16)));
+    sand=mix(sand,powder,.21+.21*sat(flow.w));
+    e+=powder*flow.w*.20;
+    vec2 seed=vec2(sand,e);
+    float keep=smoothstep(-.002,.019,nearBoundary)*(1.-uOptions.y);
+    float decay=mix(6.2,4.4,sat(flow.w));
+    vec2 next=mix(seed,dye,keep*exp(-uDt*vec2(decay,4.09)));
+    next.x=mix(next.x,powder,(1.-exp(-uDt*1.01))*keep);
+    return next;
+}
+void main(){
+    vec2 closeDust=sheet(.306,true);
+    vec2 farDust=sheet(.671,false);
+    result=vec4(closeDust.x,farDust.x,closeDust.y,farDust.y);
+}
+`,
+"volume": String.raw`// A camera frustum volume is stored in an atlas of z slices. Square-root
+// spacing keeps more velocity samples in the fast moving air close to us.
+// Extend the air simulation beyond the view. A wake convects off the
+// screen before the edge conditions can damp its velocity and displacement.
+const vec3 padding=vec3(1.166,1.166,1.);
+vec3 domain() { return vec3(uAspect,1.,.55); }
+vec3 toGrid(vec3 c) { return (c-.5)/padding+.5; }
+vec3 fromGrid(vec3 c) { return (c-.5)*padding+.5; }
+vec3 simCount() { return vec3(uSim.xy,uSim.z*uSim.w); }
+float sliceAt(float z) { return (sqrt(max(0.,z))-.30)/1.5; }
+vec2 sliceTile(float j) { return vec2(mod(j,uSim.z),floor(j/uSim.z)); }
+vec4 airSample(sampler2D tex,vec3 c) {
+    vec2 xy=clamp(toGrid(c).xy,.5/uSim.xy,1.-.5/uSim.xy);
+    float n=uSim.z*uSim.w;
+    float z=clamp(c.z*n-.5,0.,n-1.0001);
+    float a=floor(z);
+    return mix(textureLod(tex,(sliceTile(a)+xy)/uSim.zw,0.),
+               textureLod(tex,(sliceTile(a+1.)+xy)/uSim.zw,0.),z-a);
+}
+// A single velocity drives the depth slices, dust filaments, particles and
+// reprojection. XY is in picture heights per second and Z in world units.
+vec3 carrier(vec2 v,float z,vec4 flow) {
+    vec3 material=vec3(frame(v),1.)*z-uTravel;
+    vec3 wind=uVelocity*(1.+.47*flow.w)+rollField(material,true);
+    return vec3(projectedSpeed(v,z,wind)+flow.xy,
+                wind.z+flow.z*3.*sqrt(max(.09,z))/.55);
+}
+vec4 airAt(vec2 v,float z) {
+    return uStir>0.?airSample(uFlow,vec3(v,sliceAt(z))):vec4(0.);
+}
+// Divide by the derivative of world depth with respect to slice position.
+vec3 backtrace(vec3 c,vec4 flow) {
+    float root=.30+1.50*c.z;
+    vec3 speed=carrier(c.xy,root*root,flow);
+    return c-uDt*speed/vec3(domain().xy,3.*root);
+}
+vec4 displace(vec3 p,vec2 v) {
+    if(uStir<=0.)return vec4(p,0.);
+    vec4 w=airSample(uWarp,vec3(v,sliceAt(p.z)));
+    float edge=max(abs(v.x-.5),abs(v.y-.5));
+    w*=1.-smoothstep(.533,.583,edge);
+    return vec4(p-w.xyz,w.w);
+}
+`
+});
+
+/** Self-contained WebGL2 volumetric sandstorm. No remote assets or libraries. */
+class Sandstorm {
+  constructor(canvas) {
+    this.canvas=canvas;
+    const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false,powerPreference:"high-performance",preserveDrawingBuffer:false});
+    this.fullPrecision=!!g?.getExtension("EXT_color_buffer_float");
+    if(!g||(!this.fullPrecision&&!g.getExtension("EXT_color_buffer_half_float")))
+      throw new Error("Sandstorm needs WebGL 2 with floating-point color buffers. Enable hardware acceleration and reload.");
+    this.limit=g.getParameter(g.MAX_TEXTURE_SIZE);
+    g.disable(g.DEPTH_TEST);g.disable(g.BLEND);g.disable(g.DITHER);
+    this.programs={};this.textures={};
+    this.time=0;this.frame=0;this.mode=0;this.wind=1;this.glow=1;this.strength=1;this.grain=1;
+    this.target=[0,0];this.aim=[0,0];
+    this.travel=[0,0,0];this.velocity=[0,0,-.326];this.traced=0;
+    this.jitter=[0,0];this.options=[0,0,0,0];this.mouse=[-1,-1,-1,-1];this.motion=[0,0,0,0];
+    this.grid=[128,96,12,8];this.dt=0;
+    this.shader("atlas");
+    this.shader("density",["field","dust","volume"]);this.shader("light",["field","dust"]);
+    this.shader("temporal",["volume"]);this.shader("finish",["field","sky"]);
+    this.shader("veil",["field","volume","sand"]);
+    this.noise();
+    this.shader("integrate",["volume","sand"]);
+    this.shader("packet",["volume","sand"],"","packet","deposit");
+    this.shader("speck",["volume","sand","field"],"","speck","grain");
+    this.stir=0;
+    for(const k of ["advect","differential","pressure","project","transport"])this.shader(k,["volume","solver"]);
+
+  }
+  shader(name,includes=[],defines="",tag=name,vertex=null) {
+    const g=this.gl;
+    const compile=(kind,src)=>{
+      const h=g.createShader(kind);
+      g.shaderSource(h,src);g.compileShader(h);
+      if(!g.getShaderParameter(h,g.COMPILE_STATUS)){
+        throw new Error(name+" "+g.getShaderInfoLog(h));
+      }
+      return h;
+    };
+    const program=g.createProgram();
+    const source=[GLSL.shared,defines,...includes.map(k=>GLSL[k]),GLSL[name]].join("\n");
+    const vertexSource=vertex?[GLSL.shared.replace("in vec2 uv;","").replace("layout(location=0) out vec4 result;",""),defines,...includes.map(k=>GLSL[k]),GLSL[vertex]].join("\n"):GLSL.triangle;
+    const vs=compile(g.VERTEX_SHADER,vertexSource),fs=compile(g.FRAGMENT_SHADER,vertex?GLSL[name]:source);
+    g.attachShader(program,vs); g.attachShader(program,fs);
+    g.linkProgram(program);g.deleteShader(vs);g.deleteShader(fs);
+    if(!g.getProgramParameter(program,g.LINK_STATUS)) throw new Error(name+" "+g.getProgramInfoLog(program));
+    const samplers={},values=[];
+    for(let i=0;i<g.getProgramParameter(program,g.ACTIVE_UNIFORMS);i++){
+      const {name:key,type}=g.getActiveUniform(program,i);
+      const loc=g.getUniformLocation(program,key);
+      const v=key[1].toLowerCase()+key.slice(2);
+      if(type===g.SAMPLER_2D||type===g.SAMPLER_3D) samplers[v]=loc;
+      else values.push([v,loc,({[g.FLOAT]:"uniform1f",[g.FLOAT_VEC2]:"uniform2fv",[g.FLOAT_VEC3]:"uniform3fv",[g.FLOAT_VEC4]:"uniform4fv"})[type]]);
+    }
+    this.programs[tag]={program,samplers,values};
+  }
+  alloc(key,w,h,format,wrap,data) {
+    const g=this.gl;
+    let old=this.textures[key];
+    if(old){g.deleteTexture(old.tex);if(old.fb)g.deleteFramebuffer(old.fb);}
+    const tex=g.createTexture(), target=g.TEXTURE_2D;
+    g.bindTexture(target,tex);
+    g.texStorage2D(target,1,format||g.RGBA16F,w,h);
+    const filter=format===g.RGBA32F?g.NEAREST:g.LINEAR;
+    g.texParameteri(target,g.TEXTURE_MIN_FILTER,filter);
+    g.texParameteri(target,g.TEXTURE_MAG_FILTER,filter);
+    g.texParameteri(target,g.TEXTURE_WRAP_S,wrap||g.CLAMP_TO_EDGE);
+    g.texParameteri(target,g.TEXTURE_WRAP_T,wrap||g.CLAMP_TO_EDGE);
+    if(data)g.texSubImage2D(target,0,0,0,w,h,g.RGBA,g.UNSIGNED_BYTE,data);
+    const fb=g.createFramebuffer();
+    g.bindFramebuffer(g.FRAMEBUFFER,fb);
+    g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,target,tex,0);
+    if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw new Error("Could not allocate "+key);
+    return this.textures[key]={tex,w,h,fb,target};
+  }
+  draw(tag,out,bindings={},overrides={}) {
+    const g=this.gl,{program,values,samplers}=this.programs[tag], textures=this.textures;
+    const dst=out?textures[out]:{w:this.canvas.width,h:this.canvas.height,fb:null};
+    this.size=[dst.w,dst.h];
+    g.bindFramebuffer(g.FRAMEBUFFER,dst.fb);
+    g.viewport(0,0,dst.w,dst.h);
+    g.useProgram(program);
+    let i=0;
+    for(const [key,location] of Object.entries(samplers)){
+      const src=textures[bindings[key]||key];
+      if(!src)throw new Error("Missing in "+tag+": "+key);
+      g.activeTexture(g.TEXTURE0+i);
+      g.bindTexture(src.target,src.tex);
+      g.uniform1i(location,i++);
+    }
+    for(const [key,loc,fn] of values){
+      const v=overrides[key]??this[key];
+      if(v===undefined)throw new Error("Missing uniform "+key);
+      g[fn](loc,v);
+    }
+    if(tag==="speck"||tag==="packet"){
+      g.clearColor(0,0,0,0);
+      g.clear(g.COLOR_BUFFER_BIT);
+      g.enable(g.BLEND);
+      g.blendFunc(g.ONE,tag==="packet"?g.ONE:g.ONE_MINUS_SRC_ALPHA);
+      g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,this.count);
+      g.disable(g.BLEND);
+    }else g.drawArrays(g.TRIANGLES,0,3);
+  }
+  // Ulichney-style void-and-cluster ranking on a torus. This small seed tile
+  // is generated locally and advanced through a different phase each frame.
+  ranks(random) {
+    const n=64,N=n*n,mask=n-1;
+    const bits=new Uint8Array(N),energy=new Float64Array(N),rank=new Uint8Array(N);
+    const taps=[];
+    for(let y=-5;y<=5;y++)for(let x=-5;x<=5;x++)taps.push([x,y,Math.exp(-(x*x+y*y)/(2*1.46*1.46))]);
+    const adjust=(i,sign)=>{
+      bits[i]=sign>0?1:0;
+      const x=i%64,y=i>>6;
+      for(const [dx,dy,w] of taps)energy[((y+dy)&mask)*n+((x+dx)&mask)]+=sign*w;
+    };
+    const extreme=occupied=>{
+      let best=-Infinity,index=0;
+      for(let i=0;i<N;i++)if(bits[i]===occupied){
+        const q=occupied?energy[i]:-energy[i];
+        if(q>best){best=q;index=i;}
+      }
+      return index;
+    };
+    const start=N>>3;
+    for(let j=0;j<start;){
+      const i=(random()<<4)|(random()&15);
+      if(!bits[i]){adjust(i,1);j++;}
+    }
+    for(let n=0;n<start;n++){
+      const i=extreme(1);adjust(i,-1);
+      const j=extreme(0);adjust(j,1);
+      if(i===j)break;
+    }
+    const seed=bits.slice(),field=energy.slice();
+    for(let j=start-1;j>=0;j--){const i=extreme(1);rank[i]=j>>4;adjust(i,-1);}
+    bits.set(seed);energy.set(field);
+    for(let j=start;j<N;j++){const i=extreme(0);rank[i]=j>>4;adjust(i,1);}
+    return rank;
+  }
+  noise() {
+    const g=this.gl;
+    let s=2676321;
+    const rnd=()=>{s^=s<<13;s^=s>>>17;s^=s<<5;return s&255;};
+    const data=Uint8Array.from({length:256*256*4},rnd);
+    const ranks=this.ranks(rnd);
+    for(let y=0;y<256;y++)for(let x=0;x<256;x++)
+      data[(y*256+x)*4+1]=ranks[(y%64)*64+x%64];
+    this.alloc("noise",256,256,g.RGBA8,g.REPEAT,data);
+    const N=128;
+    const atlas=this.alloc("tiles",16*N,8*N,g.RGBA8);
+    this.draw("atlas","tiles",{},{grid:[N,16,8,1]});
+    const tex=g.createTexture(),target=g.TEXTURE_3D;
+    g.bindTexture(target,tex);
+    g.texStorage3D(target,1,g.RGBA8,N,N,N);
+    for(const axis of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T,g.TEXTURE_WRAP_R])g.texParameteri(target,axis,g.REPEAT);
+    g.texParameteri(target,g.TEXTURE_MIN_FILTER,g.LINEAR);
+    g.texParameteri(target,g.TEXTURE_MAG_FILTER,g.LINEAR);
+    for(let z=0;z<N;z++)g.copyTexSubImage3D(target,0,0,0,z,(z%16)*N,(z>>4)*N,N,N);
+    g.deleteFramebuffer(atlas.fb);g.deleteTexture(atlas.tex);delete this.textures.tiles;
+    this.textures.cloud={tex,target};
+
+  }
+  // A point on the unit disk is a heading on the forward hemisphere.
+  // Integrate the path. A change of direction must never rotate old texture
+  // coordinates or relocate particles that are already airborne.
+  setDirection(x,y,instant=false) {
+    const k=Math.max(1,Math.hypot(x,y));
+    this.target=[x/k,y/k];
+    if(instant)this.aim=this.target.slice();
+  }
+  updateWind(dt) {
+    if(!this.time){this.travel=[0,0,0];this.traced=0;}
+    const blend=1-Math.exp(-Math.min(.1,dt/Math.max(.001,this.wind))*12.5);
+    const a=this.aim;
+    for(let i=0;i<2;i++){
+      a[i]+=blend*(this.target[i]-a[i]);
+      if(Math.abs(this.target[i]-a[i])<.0005)a[i]=this.target[i];
+    }
+    const r=Math.min(1,Math.hypot(...a)),angle=r*Math.PI*.5;
+    const g=1+.083*Math.sin(.76*this.time)+.052*Math.sin(2.65*this.time);
+    const speed=.188*Math.sin(angle)*g/Math.max(1e-8,r);
+    const z=-.326*Math.cos(angle)*g;
+    const k=Math.min(1,Math.max(0,(this.aspect-.44)/1.06));
+    const shift=(1-k*k*(3-2*k))*z;
+    this.velocity=[a[0]*speed+.206*shift,a[1]*speed+.039*shift,z];
+    const elapsed=this.time-this.traced;
+    this.traced=this.time;
+    for(let i=0;i<3;i++)this.travel[i]+=this.velocity[i]*elapsed;
+  }
+  resetAir() {
+    const g=this.gl;
+    this.stir=0;
+    const ny=[72,112,144,160][this.quality];
+    const [tx,ty]=[[4,4],[6,4],[6,5],[8,5]][this.quality];
+    const nx=Math.min(Math.floor(this.limit/tx),ny*4,Math.max(48,Math.round(ny*this.aspect)));
+    this.sim=[nx,ny,tx,ty];
+    for(const k of ["flow","next","warp","moved","aux","pressure","temp"]){
+      this.alloc(k,nx*tx,ny*ty,(k==="pressure"||k==="temp")?g.R16F:g.RGBA16F);
+    }
+  }
+  advanceAir(dt,input) {
+    this.mouse=input?.segment||[-1,-1,-1,-1];
+    this.motion=input?.force||[0,0,0,0];
+    this.stir=this.motion[2]>0?5:Math.max(0,this.stir-dt);
+    if(!this.stir||dt<=0)return;
+    this.draw("advect","next");
+    this.draw("differential","aux",{flow:"next"});
+    const passes=this.quality===0?5:8;
+    for(let k=0;k<passes;k++){
+      this.draw("pressure","temp");
+      this.swap("pressure","temp");
+    }
+    this.draw("project","flow",{flow:"next"});
+    this.draw("transport","moved");
+    this.swap("warp","moved");
+  }
+  resize(w,h,scale=1,quality=1) {
+    w=Math.max(1,Math.round(w));h=Math.max(1,Math.round(h));
+    if(!Number.isInteger(quality)||quality<0||quality>3)throw new RangeError("Detail must be 0, 1, 2 or 3.");
+    if(!Number.isFinite(w+h)||Math.max(w,h)>this.limit)throw new RangeError("Invalid drawing size.");
+    if(this.limit<4640&&quality===3)quality=2;
+    if(this.limit<3616&&quality===2)quality=1;
+    this.canvas.width=w;this.canvas.height=h;this.view=[w,h];this.aspect=w/h;
+    this.frame=0;this.quality=quality;
+    this.resetAir();
+    this.grid=[[112,80,12,8],[160,112,12,10],[224,152,16,11],[288,184,16,14]][quality];
+    const g=this.gl,grid=this.grid;
+    const steps=[36,52,77,146][quality],ds=[1.68,1.21,.818,.465][quality];
+    this.marchTag="march"+quality;
+    if(!this.programs[this.marchTag])this.shader("march",["sky","field","dust","volume"],"#define STEPS "+steps+"\n#define STEP_SCALE "+ds.toFixed(3),this.marchTag);
+    this.alloc("map",(grid[0]+2)*grid[2],(grid[1]+2)*grid[3]);
+    this.alloc("shadow",(grid[0]+2)*grid[2],(grid[1]+2)*grid[3]);
+
+    this.count=Math.max(256,Math.round([39000,76000,108000,152000][quality]*Math.min(1.35,this.aspect/1.78)));
+    for(const k of ["grains","newGrains"])this.alloc(k,256,Math.ceil(this.count/256),this.fullPrecision?g.RGBA32F:g.RGBA16F);
+    this.alloc("specks",w,h);
+    const powderHeight=Math.min(h,[157,232,295,360][quality]);
+    this.alloc("powder",Math.max(1,Math.round(powderHeight*this.aspect)),powderHeight);
+    const veilHeight=Math.min(h,[360,576,768,1080][quality]);
+    for(const k of ["veil","newVeil"])this.alloc(k,Math.max(1,Math.round(veilHeight*this.aspect)),veilHeight);
+    this.scaleVolume(scale);
+  }
+  scaleVolume(scale) {
+    const [w,h]=this.view;
+    if(!Number.isFinite(scale)||scale<=0||Math.round(scale*Math.max(w,h))>this.limit)
+      throw new RangeError("Invalid volume scale.");
+    this.samples=0;
+    for(const k of ["color","history","prev"])this.alloc(k,Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+  }
+  swap(a,b){
+    const t=this.textures;
+    [t[a],t[b]]=[t[b],t[a]];
+  }
+  render(dt=0,still=false,input) {
+    if(!this.view)throw new Error("Call resize before rendering.");
+    if(!Number.isFinite(dt)||dt<0)throw new RangeError("Expected a nonnegative time step in seconds.");
+    this.time+=dt;this.dt=dt;this.updateWind(dt);
+    const fn=this.frame++;
+    if(!still||!fn){
+      this.advanceAir(dt,input);
+      if(dt>0||!fn) {
+        this.draw("integrate","newGrains",{before:"moved"},{options:[0,fn?0:1,0,0]});
+        this.swap("grains","newGrains");
+        this.draw("packet","powder",{lastGrains:"newGrains"});
+        this.draw("veil","newVeil",{},{options:[0,fn?0:1,0,0]});
+        this.swap("veil","newVeil");
+      }
+      this.draw("density","map");
+      this.draw("light","shadow");
+    }
+    this.jitter=fn?[(fn*.754877666)%1-.5,(fn*.569840296)%1-.5]:[0,0];
+    this.draw(this.marchTag,"color");
+    this.samples=still?this.samples+1:Math.min(8,this.samples+1);
+    this.options=[Math.min(still?1:.86,1-1/this.samples),0,0,0];
+    this.draw("temporal","history");
+    this.draw("speck","specks",{color:"history",lastGrains:"newGrains"});
+    this.draw("finish",null,{color:"history"});
+    this.swap("history","prev");
+  }
+  dispose() {
+    const g=this.gl;
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+    g.useProgram(null);
+    for(const {fb,tex} of Object.values(this.textures)){
+      if(fb)g.deleteFramebuffer(fb);
+      g.deleteTexture(tex);
+    }
+    for(const {program} of Object.values(this.programs))g.deleteProgram(program);
+    this.textures={};this.programs={};this.view=null;
+  }
+}
+
+
+const canvas = document.getElementById("storm");
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const coarse = matchMedia("(pointer: coarse)");
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+let storm;
+let running = !reduce.matches;
+let raf = 0, lastFrame = 0, pausedSteps = 0, resizeTimer, cursorTimer;
+let autoQ = coarse.matches ? 0 : 1, area = 0, measured = 0, elapsed = 0;
+let pointer = null, inputAge = Infinity, locked = false;
+
+function steer(x, y) {
+  if (Math.abs(y) < .086 * Math.abs(x)) y = 0;
+  if (Math.abs(x) < .086 * Math.abs(y)) x = 0;
+  const radius = Math.hypot(x, y);
+  const gain = radius < .113 ? 0 : clamp((radius - .113) / .887, 0, 1) / radius;
+  storm.setDirection(x * gain, y * gain);
+}
+
+// A sweep only disturbs the air. Dragging also steers the wind unless locked.
+function record(e, down = false, up = false) {
+  if (!running || !storm || !e.isPrimary) return;
+  if (pointer?.pressed && pointer.id !== e.pointerId) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+  const y = clamp(1 - (e.clientY - rect.top) / rect.height, 0, 1);
+  if (!pointer || pointer.id !== e.pointerId || down || (!pointer.pressed && inputAge > 1.7)) {
+    pointer = {id:e.pointerId, x, y, oldX:x, oldY:y, pressed:false, dirty:false};
+  }
+  if (!locked && (down || pointer.pressed)) {
+    const unit = .414 * Math.min(rect.width, rect.height);
+    steer((x - .5) * rect.width / unit, (y - .5) * rect.height / unit);
+  }
+  pointer.x = x;
+  pointer.y = y;
+  pointer.dirty = true;
+  if (down) pointer.pressed = true;
+  if (up) {
+    pointer.released = pointer.pressed;
+    pointer.pressed = false;
+  }
+  inputAge = 0;
+}
+
+function sample(dt) {
+  if (!pointer) return;
+  const p = pointer;
+  inputAge += dt;
+  const down = p.pressed || p.released;
+  const drive = down || p.dirty ? 1 : Math.exp(-inputAge * 5);
+  if (drive < .007) {
+    pointer = null;
+    return;
+  }
+  const vx = (p.x - p.oldX) * storm.aspect / Math.max(.006, dt);
+  const vy = (p.y - p.oldY) / Math.max(.006, dt);
+  const segment = [p.oldX, p.oldY, p.x, p.y];
+  const force = [vx, vy, drive, down ? 1 : 0];
+  p.oldX = p.x;
+  p.oldY = p.y;
+  p.dirty = false;
+  if (p.released) pointer = null;
+  return {segment, force};
+}
+
+function sizeScene() {
+  if (!storm) return;
+  const px = canvas.clientWidth, py = canvas.clientHeight;
+  const scale = Math.min(clamp(devicePixelRatio || 1, 1, 2),
+    Math.sqrt((coarse.matches ? 1680000 : 3686400) / Math.max(1, px * py)),
+    Math.min(4096, storm.limit) / Math.max(1, px, py));
+  const w = Math.max(2, Math.round(px * scale)), h = Math.max(2, Math.round(py * scale));
+  area = Math.min(w * h, coarse.matches ? 259200 : autoQ ? 810000 : 372000);
+  storm.resize(w, h, Math.sqrt(area / (w * h)), autoQ);
+  lastFrame = elapsed = measured = 0;
+  if (!pointer?.pressed) pointer = null;
+  if (!running) drawStill();
+}
+
+function calibrate(dt) {
+  if (dt <= 0 || dt > .18 || storm.frame < 28) return;
+  elapsed += dt;
+  measured++;
+  if (elapsed < 1.8 || measured < 18) return;
+  const ms = 1000 * elapsed / measured;
+  let target = area;
+  if (ms > 21) target *= clamp(16.7 / ms, .59, .85);
+  else if (ms < 17.3) target *= 1.1;
+  const pixels = canvas.width * canvas.height;
+  const ceiling = Math.min(pixels, autoQ ? 1060000 : 450000);
+  const minimum = Math.min(pixels, autoQ ? 390000 : 116000);
+  if (ms > 29 && autoQ && area <= minimum * 1.1) {
+    autoQ = 0;
+    sizeScene();
+    return;
+  }
+  target = clamp(target, minimum, ceiling);
+  if (Math.abs(target / area - 1) > .065) {
+    area = target;
+    storm.scaleVolume(Math.sqrt(area / pixels));
+  }
+  elapsed = measured = 0;
+}
+
+function later() {
+  if (storm && !raf && !document.hidden) raf = requestAnimationFrame(loop);
+}
+
+function loop(stamp) {
+  raf = 0;
+  if (!storm || document.hidden || storm.gl.isContextLost()) return;
+  const gap = lastFrame ? (stamp - lastFrame) * .001 : 0;
+  lastFrame = stamp;
+  try {
+    if (running) {
+      const dt = clamp(gap || 1/60, .001, .055);
+      storm.render(dt * storm.wind, false, sample(dt));
+      calibrate(gap);
+      later();
+    } else if (pausedSteps > 0) {
+      storm.render(0, pausedSteps !== 7);
+      if (--pausedSteps) later();
+    }
+    if (storm.frame) canvas.style.visibility = "visible";
+  } catch (error) {
+    fallback(error);
+  }
+}
+
+function drawStill() {
+  if (!storm) return;
+  storm.samples = 0;
+  pausedSteps = 7;
+  later();
+}
+
+function play(value) {
+  running = value;
+  lastFrame = 0;
+  pointer = null;
+  if (running) later();
+  else drawStill();
+}
+
+function fallback(error) {
+  cancelAnimationFrame(raf);
+  raf = 0;
+  canvas.style.visibility = "hidden";
+  storm?.dispose();
+  storm = null;
+  if (error) console.warn("Sorra", error.message);
+}
+
+function init() {
+  try {
+    storm = new Sandstorm(canvas);
+    sizeScene();
+    play(running);
+  } catch (error) {
+    fallback(error);
+  }
+}
+
+canvas.addEventListener("pointerdown", e => {
+  if (!storm || !e.isPrimary || e.button !== 0) return;
+  if (!running) play(true);
+  canvas.setPointerCapture(e.pointerId);
+  record(e, true);
+});
+canvas.addEventListener("pointermove", e => {
+  if (e.pointerType === "mouse") {
+    canvas.style.cursor = "auto";
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => { canvas.style.cursor = "none"; }, 1350);
+  }
+  if (e.pointerType !== "touch" || pointer?.pressed) record(e);
+});
+canvas.addEventListener("pointerup", e => record(e, false, true));
+canvas.addEventListener("pointerleave", () => {
+  if (!pointer?.pressed && !pointer?.released) pointer = null;
+});
+canvas.addEventListener("pointercancel", () => { pointer = null; });
+window.addEventListener("blur", () => { pointer = null; });
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    try { sizeScene(); } catch (error) { fallback(error); }
+  }, 125);
+});
+window.addEventListener("keydown", e => {
+  if (!storm || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  switch (e.code) {
+    case "Space": play(!running); break;
+    case "KeyL": locked = !locked; break;
+    case "KeyC": case "Home": storm.setDirection(0, 0); break;
+    case "ArrowLeft": storm.setDirection(-1, 0); break;
+    case "ArrowRight": storm.setDirection(1, 0); break;
+    case "ArrowUp": storm.setDirection(0, 1); break;
+    case "ArrowDown": storm.setDirection(0, -1); break;
+    case "KeyF":
+      if (document.fullscreenEnabled) {
+        const task = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+        task?.catch(() => {});
+      }
+      break;
+    default: return;
+  }
+  e.preventDefault();
+});
+document.addEventListener("visibilitychange", () => {
+  pointer = null;
+  lastFrame = 0;
+  if (!document.hidden) (running ? later : drawStill)();
+});
+reduce.addEventListener("change", e => { if (e.matches) play(false); });
+canvas.addEventListener("webglcontextlost", e => {
+  e.preventDefault();
+  cancelAnimationFrame(raf);
+  raf = 0;
+  canvas.style.visibility = "hidden";
+  storm = null;
+});
+canvas.addEventListener("webglcontextrestored", init);
+init();
