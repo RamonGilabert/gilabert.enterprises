@@ -34,7 +34,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     useProgram: active => program = active, getAttribLocation: () => 0,
     bindAttribLocation(p, slot, name) {
       if (slot === 0) p.attribute = name;
-      else assert.equal(name, slot === 1 ? 'a_span' : 'a_rest');
+      else assert.equal(name, slot === 1 ? 'a_span' : 'a_life');
     },
     enableVertexAttribArray(slot) { if (slot > 0) extra |= 1 << slot; },
     disableVertexAttribArray(slot) { if (slot > 0) extra &= ~(1 << slot); },
@@ -42,7 +42,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     bufferData(target, values, usage) {
       if (usage !== gl.DYNAMIC_DRAW) return;
       assert(values.every(Number.isFinite), 'Every point in the uploaded path is finite');
-      assert(values.length <= 960 * 72, 'The path buffer is bounded');
+      assert(values.length <= 960 * 60, 'The path buffer is bounded');
       buffer.path = values.slice();
     },
     clear() { cleared = true; },
@@ -125,9 +125,9 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
         assert.equal(program.u_still, reduced ? 1 : 0);
         assert.deepEqual(program.u_frame, [width, height], 'Drawing uses the visible viewport');
         assert(count >= 6 && count % 6 === 0 && first % 6 === 0, 'One quad per sample');
-        assert((first+count) * 12 <= buffer.path.length);
+        assert((first+count) * 10 <= buffer.path.length);
         map = framebuffer.color;
-        curve = {points: buffer.path, first: first * 12, count: count / 6};
+        curve = {points: buffer.path, first: first * 10, count: count / 6};
         cleared = false;
         return;
       }
@@ -452,9 +452,9 @@ for (const type of ['mouse', 'touch']) {
 function pointsOf(draw) {
   const {points, first, count} = draw.curve;
   return Array.from({length: count}, (_, i) => {
-    const j = first + i * 72;
+    const j = first + i * 60;
     return {x: points[j], y: points[j+1], birth: points[j+2], arc: points[j+3],
-      relaxedX: points[j+8], relaxedY: points[j+9], release: points[j+10], phase: points[j+11]};
+      dx: points[j+6], dy: points[j+7], release: points[j+8], phase: points[j+9]};
   });
 }
 
@@ -486,8 +486,6 @@ for (const type of ['touch', 'mouse']) {
     'A backward stroke keeps both heights at the same longitude');
   assert(points.every(p => Math.abs(p.release-lifted) < .001 && p.phase === points[0].phase),
     'Every point in the gesture shares the same release time and flow');
-  assert(points.some(p => Math.hypot(p.relaxedX-p.x, p.relaxedY-p.y) > .012),
-    'The second curve softens sharp turns after release');
   assert(points.at(-1).birth > points[0].birth, 'Each section has its own start time');
   assert(points.every((p, i) => !i || Math.hypot(p.x - points[i-1].x, p.y - points[i-1].y) < .025),
     'Even very fast strokes are resampled without holes');
@@ -508,7 +506,7 @@ for (const type of ['touch', 'mouse']) {
   assert(next.slice(0,points.length).every(p => Math.abs(p.release-lifted) < .001));
   assert(next.slice(points.length).every(p => p.release > lifted && p.phase !== points[0].phase),
     'Subsequent gestures have independent clocks and flow');
-  app.step(818);
+  app.step(18 * 60 - 22);
   assert(app.last().curve && app.last().curve.count === next.length - points.length,
     'Only the oldest sheet retires when its release clock expires');
   app.step(32);
@@ -521,8 +519,30 @@ for (const type of ['touch', 'mouse']) {
   app.step(2);
   assert.equal(app.last().curve.count, 960);
   assert.equal(app.last().seeds.length, 0);
-  app.step(850);
+  app.step(18 * 60 + 10);
   assert(!app.last().curve && quiet(app.last()), 'An interrupted curve fades and stops');
+}
+
+// Releasing at the tip never moves an already drawn knot, even after
+// a pause at a tight corner or a change of direction.
+for (const type of ['touch', 'mouse']) {
+  const app = boot({width: 820, height: 520, coarse: type === 'touch'});
+  app.step(210);
+  app.event('pointerdown', 65, 275, type);
+  for (const [x,y] of [[211,135],[506,355],[537,281],[515,273]]) {
+    app.event('pointermove', x, y, type);
+    app.step(9);
+  }
+  app.step(70);
+  const shape = draw => pointsOf(draw).map(({release, ...point}) => point);
+  const active = shape(app.last());
+  app.event('pointerup', 515, 273, type);
+  app.step(2);
+  const lifted = shape(app.last());
+  assert(lifted.length > active.length, 'The tip is exposed on release');
+  assert.deepEqual(lifted.slice(0,active.length), active, 'No jump when the tip lights up');
+  app.step(230);
+  assert.deepEqual(shape(app.last()), lifted, 'Only the shader advances the released light');
 }
 
 const penKeys = boot();
@@ -573,6 +593,8 @@ held.event('pointerup', 800, 440);
 held.step(330);
 assert(held.last().curve && !held.last().seeds.length);
 held.step(530);
+assert(held.last().curve, 'Soft light still reaches adjacent folds after fourteen seconds');
+held.step(240);
 assert(!held.last().curve);
 
 const multiple = boot({width: 390, height: 664, extraY: 126, coarse: true});
@@ -657,4 +679,4 @@ for (const geometry of [
   app.step(300 - 10);
   checkFirstMeteor(app);
 }
-console.log('PASS: release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');
+console.log('PASS: stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');

@@ -49,7 +49,7 @@
       float span = clamp(.65+.206*u_frame.x/u_frame.y,.807,1.28);
       return .5+(field-vec2(0.,.5))*vec2(.645/span,.54);
     }
-    float skyTime(float seconds) { return 6.12 + (seconds-12.)*.093; }
+    float skyTime(float seconds) { return 6.12 + (seconds-12.)*.119; }
     vec2 project(vec2 uv, float t, out vec4 air) {
       float aspect = u_frame.x/u_frame.y;
       float y = uv.y;
@@ -63,13 +63,19 @@
       vec2 field = vec2(9.*x - t*.16, 3.4*y + .16*t);
       float twist = noise(field + vec2(eddy, longWave)*1.64);
       float fine = noise(field * 2.16 + vec2(twist*.95,eddy*.7));
-      float warp = .055*(longWave-.5) + .044*(eddy-.5) + .015*(twist-.5);
-      float u = x + warp + .009*(fine-.5);
-      float v = y + .054*(longWave-.5) + .044*(eddy-.5) + .043*(twist-.5)+.015*(fine-.5);
+      // A broad current passes through the sky. Every curtain, including
+      // freshly drawn light, is projected through the same moving field.
+      float dt = t-6.12;
+      float tide = noise(vec2(1.65*x+.78*y+.84*dt, 3.17-.31*dt));
+      float lift = noise(vec2(2.28*x-.93*dt+6.8, 2.2+.91*y+.23*dt));
+      float warp = .050*(longWave-.5) + .039*(eddy-.5) + .014*(twist-.5);
+      float u = x + warp + .009*(fine-.5) + (.073+.033*y)*(tide-.5);
+      float v = y + .048*(longWave-.5) + .037*(eddy-.5) + .041*(twist-.5)
+               + .014*(fine-.5) + .080*(lift-.5);
       air = vec4(x, longWave, eddy, twist);
       return vec2(u,v);
     }
-    // Use one description of the six lower edges for both shading and flow.
+    // The same six lower edges govern illumination and absorption.
     // The main curtain folds back over itself twice.
     struct Folds {
       vec3 front;
@@ -81,15 +87,28 @@
     };
     float gaussian(float x) { return exp(-x*x); }
     float root(float v) { return sqrt(.5*(v + sqrt(v*v+.001))); }
-    Folds folds(float u, float x, float t) {
-      float left = .059 + .056*sin(t*.93) + .011*sin(t*1.85);
-      float right = .198 + .023*cos(t*.85);
+    Folds folds(float u, float x, float clock) {
+      // Broad folds evolve independently of the much finer rays.
+      float t = 6.12 + 1.55*(clock-6.12);
+      float roll = clock-6.12;
+      float left = .059 + .052*sin(t*.93) + .010*sin(t*1.85);
+      float right = .198 + .023*cos(t*.85) + .027*sin(1.86*roll);
+      // The forward curtain also sweeps sideways as the fold opens.
+      float sweep = .019*sin(2.55*roll-.95) + .009*sin(1.24*roll-.5);
+      left += sweep;
+      right += sweep;
+      // Leave enough room for the inner fold to turn, even when the
+      // two ends travel towards one another.
+      float spacing = right-left-.119;
+      float open = .5*(sqrt(spacing*spacing+.0012)-spacing);
+      left -= .44*open;
+      right += .56*open;
       float q = (u-left) / (right-left);
       float a = root(q), b = root(1.-q);
       float begin = smoothstep(-.164,.081,q);
       float end = 1. - smoothstep(.92,1.155,q);
-      float rise = .511 + .063*sin(t*.77);
-      float dip = .303 + .041*sin(t*.92);
+      float rise = .511 + .063*sin(t*.77) + .023*sin(roll*1.98);
+      float dip = .303 + .041*sin(t*.92) - .035*sin(roll*1.37);
       float brim = rise + .164*a + .024*q*q + .35*q*q*q + .033*q*sin(q*6.+t*.4);
       float turn = mix(rise,dip,a/(a+b));
       float tail = dip - .232*b + .074*(1.-q);
@@ -98,15 +117,15 @@
       float inside = begin*end*(.24+.35*gaussian(q/.32)+.22*gaussian((1.-q)/.32));
       // Spread the light where projection compresses a steep edge.
       float compressed = 1.-smoothstep(.085,.17,right-left);
-      float depth = 1.06+(.47+.45*compressed)*smoothstep(.50,1.02,q);
+      float depth = 1.06+(.50+.55*compressed)*smoothstep(.50,1.02,q);
 
-      float west = t-5.68;
+      float west = t-5.68 + .36*sin(roll*1.47);
       float s = u + .253 - .049*sin(west*.75+.27);
       float lip = .338 + .069*sin(9.*s - .4+west*.72) + .044*cos(22.*s+west*.50);
       lip += 5.28*s*s + .046*sin(16.*s+.4+west*.79) + .02*sin(27.*s+west*.81);
-      float luminous = (.69+.29*sin(22.*s+west*.91+1.8)) * (1.-smoothstep(.052,.187,s));
-      float caustic = .188+.039*cos(x*8.-.2+t*.63)+.029*sin(x*17.3+t*.56);
-      float east = u-.419-.043*cos(t*.6);
+      float luminous = (.69+.29*sin(22.*s+west*1.39+1.60)) * (1.-smoothstep(.052,.187,s));
+      float caustic = .188+.039*cos(x*8.-.2+t*.63)+.036*sin(x*17.3+t*.56+roll*1.05);
+      float east = u-.419-.043*cos(t*.6)+.036*sin(roll*1.94);
       return Folds(vec3(brim,turn,tail),
         vec3(lip,caustic+1.07*(x+.28)*(x+.28),.207+.045*sin(t+1.3)+7.6*east*east+.43*east),
         vec3(nearEdge,inside,farEdge*.64),
@@ -120,123 +139,88 @@
   // rate. The sky shader resolves the fine structure at sky resolution.
   const trailVertex = fieldSource + `
     uniform float u_still;
-    attribute vec4 a_knot;  // position, time of contact, distance along curve
-    attribute vec4 a_span;  // corner of quad, step along curve
+    attribute vec4 a_knot;   // position, time of contact, distance along curve
+    attribute vec4 a_span;   // corner of quad, step along curve
+    attribute vec2 a_life;   // release time and phase
     varying vec2 v_local;
     varying vec4 v_mass;
-    attribute vec4 a_rest;  // relaxed curve, release time and phase
     varying vec2 v_rise;
 
-    // Project onto the local normal of each fold. A weighted neighbourhood
-    // avoids switching abruptly between two nearby, differently tilted arcs.
-    vec3 attraction(float y, vec3 edge, vec3 slope, vec3 light) {
-      vec3 dy = clamp(y-edge-.012,vec3(-.8),vec3(.8));
-      slope = clamp(slope,vec3(-38.),vec3(38.));
-      vec3 k = 1./(1.+slope*slope);
-      vec3 distance2 = dy*dy*k;
-      vec3 w = light*exp(-distance2*47.)*(1.-smoothstep(vec3(.19),vec3(.44),abs(dy)));
-      vec3 toward = dy*k*w;
-      return vec3(dot(toward,slope),-dot(toward,vec3(1.)),dot(w,vec3(1.)));
+    // Measure how much of this stroke already lies in a luminous sheet.
+    // This controls the lifetime of its rim, never its position.
+    float occupancy(vec2 p, float x, float t) {
+      Folds r = folds(p.x,x,t);
+      vec3 a = clamp((p.y-r.front-.056)/vec3(.206,.144,.174),-4.,4.);
+      vec3 b = clamp((p.y-r.sides-.064)/vec3(.222,.206,.176),-4.,4.);
+      return dot(r.frontLight,exp(-a*a)) + dot(r.sideLight,exp(-b*b));
     }
-    vec3 between(float y, Folds a, Folds b) {
-      return attraction(y,.5*(a.front+b.front),(b.front-a.front)*50.,
-                        .5*(a.frontLight+b.frontLight))
-           + attraction(y,.5*(a.sides+b.sides),(b.sides-a.sides)*50.,
-                        .5*(a.sideLight+b.sideLight));
-    }
-    vec3 neighbours(vec2 p, float x, float t) {
-      // Average three adjacent normals. Approaching a steep fold should
-      // turn the new curtain gradually, even across a very tight bend.
-      Folds a = folds(p.x-.03,x-.03,t);
-      Folds b = folds(p.x-.01,x-.01,t);
-      Folds c = folds(p.x+.01,x+.01,t);
-      Folds d = folds(p.x+.03,x+.03,t);
-      vec3 f = .25*(between(p.y,a,b)+between(p.y,c,d))+.50*between(p.y,b,c);
-      return f/(.24+f.z);
-    }
-
     void main() {
       float age = max(0.,u_time-a_knot.z);
       float t = skyTime(u_time);
       float s = a_knot.w;
-      float released = a_rest.z < 0. ? 0. : max(0.,u_time-a_rest.z);
-      float freeTime = u_still > .5 ? 0. : released;
-      float relax = 1.-exp(-.38*freeTime*freeTime);
-      float flow = freeTime*freeTime/(freeTime+1.25);
+      float released = a_life.x < 0. ? 0. : max(0.,u_time-a_life.x);
+      float settle = smoothstep(0.,8.4,released);
       vec4 air;
-      vec2 uv = mix(a_knot.xy,a_rest.xy,relax*.86);
-      vec2 point = project(uv,u_still > .5 ? t : skyTime(a_knot.z),air);
-      float gust = noise(vec2(4.4*s+t*.35, .61*t+2.));
-      float flutter = noise(vec2(13.8*s-t*.8, t*.49));
-      float life = .67*gust + .33*flutter;
-      float passing = noise(vec2(7.4*s-.46*flow,t*.64-.22*flow));
-      life = mix(life,passing,.51*relax);
-      vec2 stepUV = a_span.zw;
-      float joining = 0.;
+      vec2 point = project(a_knot.xy,u_still > .5 ? t : skyTime(a_knot.z),air);
+      float bank = noise(vec2(4.6*s+t*.73, .41*t+2.));
+      float wisp = noise(vec2(13.8*s-t*.83, t*.59));
+      float life = .67*bank + .33*wisp;
+      float joined = 0.;
       if (u_still < .5) {
-        // Small, irregular pleats emerge along the stroke while it forms.
-        float unfurl = smoothstep(0.,.77,age);
-        point.y += (.021+.018*unfurl)*(gust-.5)+.012*(flutter-.5)
-                 + (.005+.008*unfurl)*sin(17.*s+.81*t+gust);
-        if (freeTime > 0.) {
-          // Broad flow carries the sheet while a smaller fold travels along it.
-          float phase = a_rest.w;
-          float shear = 4.2*s + .29*flow - phase;
-          float longWave = 5.7*s + .53*flow + .73*t + .38*sin(shear);
-          float ripple = 12.2*s - .60*flow + .64*sin(shear+.9);
-          float current = 3.1*point.x + 2.3*point.y + phase + .21*flow;
-          float side = cos(phase) > 0. ? 1. : -1.;
-          vec2 drift = vec2(.068*side,.037+.032*sin(current));
-          drift *= 1.-exp(-.55*flow);
-          drift.x += relax*(.042*sin(longWave)+.011*sin(ripple));
-          drift.y += relax*(.062*cos(longWave-.6)+.015*sin(ripple+t)
-                           +.014*(flutter-.5));
-          // Carry the tangent with the travelling fold. Stretched sections
-          // keep their continuity and compressed sections stay translucent.
-          float slope = 5.7 + 1.596*cos(shear);
-          float rate = 12.2 + 2.688*cos(shear+.9);
-          vec2 tangent = vec2(.042*slope*cos(longWave)+.011*rate*cos(ripple),
-                             -.062*slope*sin(longWave-.6)+.015*rate*cos(ripple+t));
-          stepUV += .84*relax*length(stepUV)*tangent;
-          vec3 nearFold = neighbours(point+drift,air.x+drift.x,t);
-          float settle = smoothstep(.2,6.6,freeTime);
-          joining = settle*nearFold.z;
-          point += drift + 1.12*settle*nearFold.xy;
-        }
+        // Ridges form as the rays come up. Once free, the light coasts
+        // in the same field as the older curtains. There is no return force.
+        float unfurl = smoothstep(.08,1.72,age);
+        point.y += (.024+.021*unfurl)*(bank-.5)+.010*(wisp-.5)
+                 + (.005+.006*unfurl)*sin(15.*s+.46*t+bank);
+        float elapsed = released - 2.7*(1.-exp(-released/2.7));
+        // The wind varies in space. Each section inherits its direction
+        // once, so small currents can shear a veil without tugging it back.
+        float wind = noise(vec2(point.x*3.1+air.z,point.y*1.81+.26*a_life.y));
+        float vertical = .008-.016*smoothstep(.19,.75,point.y);
+        point += elapsed * vec2(-.0037-.0085*wind,vertical+.012*(air.y-.5)+.008*(air.z-.5));
+        float density = .50*occupancy(point,air.x,t)
+                      + .25*occupancy(point+vec2(.044,0.),air.x+.044,t)
+                      + .25*occupancy(point-vec2(.044,0.),air.x-.044,t);
+        joined = (1.-exp(-1.86*density))*(.36+.64*settle);
       }
 
-      // Give steep and vertical gestures a finite width. Normalise each
-      // layer by the distance crossed so a turn never becomes a hot spot.
+      // The fourth channel carries light a little farther than the
+      // visible rim. A nearby curtain can pick it up before edges cross.
+      vec2 stepUV = a_span.zw;
       float steep = abs(stepUV.y)/max(.00001,length(stepUV));
       float crosswind = (.30-.56*smoothstep(-.16,.15,point.x))*pow(steep,4.);
-      float width = .011 + .0017*steep + .0015*relax + .0027*joining;
-      float height = .47 + .74*life + .115*relax;
-      vec2 offset = vec2(a_span.x*3.25*width, (.29+.51*a_span.y)*height);
+      float width = .0116 + .0013*steep + .0025*settle + .001*joined;
+      float height = .47 + .64*life + .065*settle;
+      vec2 offset = vec2(a_span.x*6.8*width, (.205+.575*a_span.y)*height);
       v_local = vec2(offset.x/width, offset.y/height);
       offset.x += crosswind*offset.y;
-      vec4 across = ((stepUV.x-crosswind*stepUV.y)*.56419/width) / vec4(1.,1.13,1.24,1.54);
-      vec4 up = (stepUV.y/height) / vec4(.042,.148,.208,.365);
+      vec4 across = ((stepUV.x-crosswind*stepUV.y)*.56419/width) / vec4(1.,1.13,1.24,3.25);
+      vec4 up = (stepUV.y/height) / vec4(.049,.166,.241,.397);
       vec4 mass = sqrt(across*across + up*up);
 
-      // First the low edge catches, then rays climb the curtain. At the
-      // end the bright folds go quiet before the last diffuse green.
-      float wait = .13*(1.-life);
-      float rise = smoothstep(0.,.13+wait*.41,age);
-      float grow = smoothstep(wait,.74+wait,age);
-      // A slow drawing remains legible until release. The oldest rays
-      // soften first while younger light continues flowing into the sky.
-      float lived = released + min(2.,max(0.,age-released)*.37);
-      float late = 1.71*gust + .87*flutter;
-      vec4 fade = 1.-smoothstep(vec4(4.4,4.9,4.7,5.6)+late,
-                               vec4(10.7,11.35,10.8,12.2)+.68*late,vec4(lived));
-      vec4 share = mix(vec4(1.),vec4(.58,.79,1.08,1.18),joining);
-      v_mass = mass * fade * share * (.34+.76*life+.08*relax)
-             * vec4(.39*rise+.61*grow, .25*rise+.75*grow, grow, .32*rise+.68*grow);
+      // A faint edge answers the hand. The full veil builds in patches,
+      // then the rim dissolves while the neighbouring rays stay lit.
+      float wait = .046+.26*(1.-life);
+      float rise = smoothstep(0.,.19+wait*.60,age);
+      float grow = smoothstep(wait,1.26+wait+.34*(1.-bank),age);
+      float lived = released + min(1.8,max(0.,age-released)*.28);
+      float late = 1.95*bank + .94*wisp;
+      vec4 fade = 1.-smoothstep(vec4(3.83,4.55,5.6,8.1)+late,
+                               vec4(10.7,12.7,14.2,15.95)+.67*late,vec4(lived));
+      // Vary the exchange along the sheet. As one pocket clears, the
+      // glow it carried is passed to the surrounding rays.
+      float exchange = noise(vec2(5.3*s-.17*released+.21*t, a_life.y+.55*t));
+      float shed = smoothstep(.28,6.8,released) * smoothstep(.12,.88,exchange);
+      vec4 share = vec4((1.-.24*settle-.52*joined)*(1.-.85*shed),
+                        (1.-.14*settle-.45*joined)*(1.-.51*shed),
+                        (1.-.08*settle-.23*joined)*(1.-.29*shed),
+                         .15+.59*settle+.25*joined+.44*shed);
+      v_mass = mass * fade * share * (.225+.91*life)
+             * vec4(.32*rise+.68*grow, .24*rise+.76*grow, grow, .10*rise+.90*grow);
       v_rise = vec2(age,wait);
       if (u_still > .5) {
-        // The reduced-motion sky runs at one quarter speed.
-        v_mass = mass*.53*(1.-smoothstep(.45,1.25,age));
-        v_rise = vec2(2.,0.);
+        v_mass = mass*vec4(.53,.53,.53,.22)*(1.-smoothstep(.45,1.25,age));
+        v_rise = vec2(3.,0.);
       }
       gl_Position = vec4(2.*sheetUV(point+offset)-1.,0.,1.);
     }
@@ -248,14 +232,14 @@
     varying vec2 v_rise;
     void main() {
       float x = v_local.x, y = v_local.y;
-      vec4 dx = x / vec4(1.,1.13,1.24,1.54);
-      vec4 dy = (y-vec4(.0,.046,.155,.053)) / vec4(.024,.121,.167,.218);
+      vec4 dx = x / vec4(1.,1.13,1.24,3.25);
+      vec4 dy = (y-vec4(.0,.049,.157,.051)) / vec4(.028,.135,.183,.271);
       vec4 density = exp(-dx*dx-dy*dy);
       density.g *= smoothstep(-.062,.023,y);
       density.b *= smoothstep(-.018,.22,y);
       float delay = v_rise.y + max(0.,y)*1.32;
-      density.gb *= .24+.76*smoothstep(delay,delay+.62,v_rise.x);
-      density.a *= smoothstep(-.22,-.06,y);
+      density.gb *= .18+.82*smoothstep(delay,delay+.97,v_rise.x);
+      density.a *= smoothstep(-.37,-.12,y);
       gl_FragColor = v_mass * density;
     }
   `;
@@ -325,7 +309,17 @@
       float a = tap.z - lag;
       return -tap.w * spread * smoothstep(-.14,.66,a) * (1.-smoothstep(.69,4.22,a));
     }
-    float warmth;
+    float warmth, sharedRays;
+    // A current travels through irregular pockets of fine rays. All
+    // layers at the same magnetic longitude catch it at the same time.
+    float current(vec2 field, float t, float eddy) {
+      float dt = t-6.12;
+      float ribbon = field.x + .014*(eddy-.5);
+      float pocket = noise(vec2(9.7*ribbon+.94*dt+4.,field.y*1.25-.83*dt));
+      float fine = noise(vec2(105.*ribbon-2.6*dt,field.y*3.36+1.21*dt));
+      sharedRays = (fine-.5)*(.37+.26*pocket);
+      return .71 + .62*smoothstep(.14,.87,pocket);
+    }
 
     // Fine filaments resolve in small groups, with gaps of diffuse light.
     float hair(float arc, float z, float veil, float t) {
@@ -333,7 +327,7 @@
     }
     float threads(float strands, float mist, float fine, float veil) {
       float bank = .65+.53*veil;
-      return ((strands-.5)*.64 + (fine-.5)*.41)*bank + (mist-.5)*.40;
+      return ((strands-.5)*.53 + (fine-.5)*.33 + sharedRays)*bank + (mist-.5)*.39;
     }
     float response(float strands, float mist, float veil) {
       float fiber = smoothstep(.16,.86,.47*strands + .32*mist + .21*veil);
@@ -380,10 +374,10 @@
       return color * energy;
     }
 
-    // The draw pass stores optical density only. Resolve strands in the
-    // same projected field as the sky, including through crossing folds.
-    vec3 drawnSheet(vec2 field, float t) {
-      if (u_drawing < .5) return vec3(0.);
+    // The narrow part holds a new edge in the dark. The wide part feeds
+    // the existing curtains, retaining their colours and fine structure.
+    vec3 drawnSheet(vec2 field, float t, vec3 resident) {
+      if (u_drawing < .5) return resident;
       float x = field.x, y = field.y;
       float pool = noise(vec2(x*8.3+t*.32, y*2.1-.19*t));
       float arc = x+.016*(pool-.5)+.008*sin(y*8.+x*14.+.67*t);
@@ -395,13 +389,26 @@
       vec4 layer = texture2D(u_sheet,uv);
       float light = .50*pool+.32*veil+.18*mist;
       float detail = threads(strands,mist,fine,veil);
-      vec3 edge = vec3(.32,1.03,.47)*layer.r*(.35+1.41*light*light+.18*mist+.22*detail);
+      float overlap = 1.-exp(-4.8*max(0.,resident.g-.024));
+      vec3 edge = vec3(.33,1.02,.46)*layer.r*(.28+1.45*light*light+.22*mist+.27*detail);
       vec3 body = vec3(.064,1.05,.465)*layer.g*(.26+1.18*light*light)*(1.+.88*detail);
-      vec3 rays = vec3(.036,.39,.385)*layer.b*(.20+.72*light*light)*(1.+.49*detail);
-      vec3 haze = vec3(.021,.159,.138)*layer.a*(.41+light);
+      vec3 rays = vec3(.036,.39,.385)*layer.b*(.20+.72*light*light)*(1.+.58*detail);
+      vec3 haze = vec3(.021,.099,.092)*(.11*layer.a+.46*layer.b)*(.37+light);
       float charge = response(strands,mist,veil);
-      return (edge + body + rays + haze)*(1.+warmth*(.78+.37*strands))
-           + vec3(.22,1.,.55)*charge*(layer.g+.4*layer.b)*max(0.,.6+detail);
+      vec3 fresh = (edge*(1.-.62*overlap) + body + rays + haze)*(1.+warmth*(.78+.37*strands));
+      fresh += vec3(.22,1.,.55)*charge*(layer.g+.4*layer.b)*max(0.,.6+detail);
+      fresh *= (1.-.90*overlap)/(1.+.34*fresh.g);
+
+      // Follow the neighbouring rays beyond the painted edge. The fourth
+      // channel dissipates last, so the final light belongs to the sky.
+      vec2 side = vec2(.038,.022*(pool-.5));
+      vec2 lift = vec2(.006*(veil-.5),.076);
+      float carry = .32*layer.a+.21*(texture2D(u_sheet,uv-side).a+texture2D(u_sheet,uv+side).a)
+                  + .14*texture2D(u_sheet,uv-lift).a+.12*texture2D(u_sheet,uv+lift).a;
+      float deposit = carry*2.15 + .35*layer.g + .24*layer.b + .21*layer.r;
+      vec3 received = resident * deposit / (.66+.53*deposit+.83*resident.g);
+      received *= .96+.39*sharedRays;
+      return resident + received + fresh;
     }
 
     // A tap starts a sheet at a fixed position in the magnetic field.
@@ -440,6 +447,7 @@
       vec2 field = project(uv,t,air);
       float x = air.x, longWave = air.y, eddy = air.z, twist = air.w;
       float u = field.x, v = field.y;
+      float lightOn = current(field,t,eddy);
       excitation = illumination(field);
       vec4 a = classify(v_seed0,0.), b = classify(v_seed1,1.), c = classify(v_seed2,2.);
       vec4 d = classify(v_seed3,3.), e = classify(v_seed4,4.), f = classify(v_seed5,5.);
@@ -458,13 +466,6 @@
       vec3 young = newSheet(field,a,t)+newSheet(field,b,t)+newSheet(field,c,t)
                  + newSheet(field,d,t)+newSheet(field,e,t)+newSheet(field,f,t);
       aurora += young/(1.+1.8*aurora.g+.45*young.g);
-      vec3 drawn = drawnSheet(field,t);
-      // At an intersection the brighter sheet lends its own fine rays
-      // and colour to the new light, so two edges can become one.
-      float share = .84*smoothstep(.075,.67,aurora.g);
-      vec3 commonLight = aurora * drawn.g/(.16+aurora.g);
-      drawn = mix(drawn,commonLight,share)/(1.+.49*aurora.g+.32*drawn.g);
-
       // A long exposure softens the farthest part of each veil.
       float cloud = noise(vec2(6.*x,4.*y)+t*.04);
       float vapor = noise(vec2(24.*x,16.*y)+cloud*2.);
@@ -486,8 +487,8 @@
       float decay = .12+.88*smoothstep(-.14,.32,low+.106*(twist-.5));
       float opening = .53*longWave+.29*eddy+.18*cloud;
       float reveal = smoothstep(.035+.27*opening,.72+.28*opening,u_intro);
-      // A gesture during the opening has its own response time.
-      color += (aurora*reveal + drawn)*decay*transmission;
+      // Drawing can begin before the surrounding sky has lit up.
+      color += drawnSheet(field,t,aurora*reveal)*lightOn*decay*transmission;
       color = 1. - exp(-color*edge);
       color += (hash(gl_FragCoord.xy+13.7)-.5)*(3.9/255.);
       gl_FragColor = vec4(color,1.);
@@ -665,37 +666,38 @@
 
   // Resample the stroke by distance. Keep only a bounded history, even
   // through repeated scribbles, and upload the curve only when it changes.
-  const capacity = 960, stride = 6 * 12, traceLife = 14;
+  const capacity = 960, stride = 6 * 10, traceLife = 18;
   const vertices = new Float32Array(capacity * stride);
   const corners = [-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1];
   const knots = [];
   let first = 0, dirty = false, pen = null;
   let trail, trailBuffer, mapTexture, mapFrame, mapWidth, mapHeight;
-  function addKnot(x, y, birth, arc, dx, dy, taper = 1) {
+  function sample(x, y, birth, arc, dx, dy, taper = 1) {
+    return {x, y, birth, arc, dx, dy, taper, stroke: pen, size: Math.hypot(dx,dy)};
+  }
+  function addKnot(point) {
     if (first) { knots.splice(0, first); first = 0; }
     if (knots.length === capacity) knots.shift();
-    knots.push({x, y, birth, arc, dx, dy, taper, stroke: pen, size: Math.hypot(dx,dy)});
+    knots.push(point);
     dirty = true;
   }
 
-  // Two scales of the same curve. The close fit tracks the hand. On
-  // release the sheet eases towards a longer arc, preserving turns.
+  // Include the unlit tip in the fit while drawing. Lifting now reveals
+  // the taper without relocating the last few points already on screen.
   function uploadCurve() {
     let offset = 0;
+    const reach = .083;
+    const samples = pen?.span ? knots.concat(feather(1)) : knots;
     for (let i = 0; i < knots.length; ++i) {
       const knot = knots[i];
       let x = 0, y = 0, dx = 0, dy = 0, total = 0;
-      let softX = 0, softY = 0, softTotal = 0;
-      const last = Math.min(knots.length, i + 30);
-      for (let j = Math.max(0, i - 29); j < last; ++j) {
-        const p = knots[j];
+      const last = Math.min(samples.length, i + 21);
+      for (let j = Math.max(0, i - 20); j < last; ++j) {
+        const p = samples[j];
         if (p.stroke !== knot.stroke) continue;
-        const d = p.arc - knot.arc;
-        if (Math.abs(d) > .143) continue;
-        const broad = (1 - (d/.143)**2)**2 * p.size;
-        softX += p.x * broad; softY += p.y * broad; softTotal += broad;
-        if (Math.abs(d) >= .055 || Math.abs(p.birth - knot.birth) > .34) continue;
-        const w = (1 - (d/.055)**2)**2;
+        const d = (p.arc - knot.arc) / reach;
+        if (Math.abs(d) >= 1) continue;
+        const w = (1 - d*d)**2;
         const weight = p.size * w;
         x += p.x * weight; y += p.y * weight;
         dx += p.dx * w; dy += p.dy * w;
@@ -708,7 +710,6 @@
         vertices[offset++] = knot.birth; vertices[offset++] = knot.arc;
         vertices[offset++] = corners[j]; vertices[offset++] = corners[j + 1];
         vertices[offset++] = dx * power; vertices[offset++] = dy * power;
-        vertices[offset++] = softX / softTotal; vertices[offset++] = softY / softTotal;
         vertices[offset++] = knot.stroke.release; vertices[offset++] = knot.stroke.phase;
       }
     }
@@ -728,7 +729,7 @@
   function feather(direction) {
     const {x, y, arc, tx, ty, span} = pen;
     const curl = .97 * Math.sin(7.8*arc);
-    if (Math.hypot(tx, ty) < .1) return;
+    if (Math.hypot(tx, ty) < .1) return [];
     const tip = [];
     const steps = 12 + Math.round(2*Math.cos(arc*4.1));
     let u = x, v = y;
@@ -737,12 +738,11 @@
       const dx = direction*.008*(tx*Math.cos(a) - ty*Math.sin(a));
       const dy = direction*.008*(tx*Math.sin(a) + ty*Math.cos(a));
       const weight = 1 - f*f*(3 - 2*f);
-      tip.push([u+.5*dx/span, v+.5*dy, time, arc + direction*(i+.5)*.008,
-        dx*direction, dy*direction, weight]);
+      tip.push(sample(u+.5*dx/span, v+.5*dy, time, arc + direction*(i+.5)*.008,
+        dx*direction, dy*direction, weight));
       u += dx/span; v += dy;
     }
-    if (direction < 0) tip.reverse();
-    for (const point of tip) addKnot(...point);
+    return direction < 0 ? tip.reverse() : tip;
   }
 
   function extendStroke(x, y, end = false) {
@@ -762,20 +762,20 @@
       pen.span = span;
       pen.arc = pen.phase = phase();
       pen.time = time;
-      feather(-1);
+      feather(-1).forEach(addKnot);
     }
     const steps = Math.ceil(distance / .009);
     const elapsed = Math.min(.05, time - pen.time);
     for (let i = 0; i < steps; ++i) {
       const f = (i + .5) / steps;
-      addKnot(pen.x + du * f, pen.y + dv * f, time - elapsed * (1 - f),
-        pen.arc + distance * f, du * span / steps, dv / steps);
+      addKnot(sample(pen.x + du * f, pen.y + dv * f, time - elapsed * (1 - f),
+        pen.arc + distance * f, du * span / steps, dv / steps));
     }
     pen.x = u; pen.y = v; pen.arc += distance; pen.time = time;
   }
 
   function createMap() {
-    trail = link(trailVertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still'], 'a_span', 'a_rest');
+    trail = link(trailVertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still'], 'a_span', 'a_life');
     trailBuffer = gl.createBuffer();
     dirty = true;
     mapTexture = gl.createTexture();
@@ -824,9 +824,9 @@
     if (dirty) uploadCurve();
     gl.enableVertexAttribArray(1);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 48, 0);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 48, 16);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 48, 32);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 40, 0);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 40, 16);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 40, 32);
     gl.drawArrays(gl.TRIANGLES, first * 6, (knots.length - first) * 6);
     gl.disableVertexAttribArray(1);
     gl.disableVertexAttribArray(2);
@@ -1092,7 +1092,7 @@
   function release(id, complete = false) {
     if (contact !== id) return;
     if (complete && tap) tapSky(tap.x, tap.y);
-    else if (complete && pen?.span && !paused) feather(1);
+    else if (complete && pen?.span && !paused) feather(1).forEach(addKnot);
     liftPen();
     tap = hand = contact = null;
     schedule();

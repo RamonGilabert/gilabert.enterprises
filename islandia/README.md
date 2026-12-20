@@ -10,20 +10,21 @@ The digits fade in place until 80 ms before the first tick, which falls on the f
 
 ## Interaction
 
-Drag the mouse or a finger to draw the lower edge of an aurora. Rays rise from the curve as you go. You can double back, cross the same spot or start a second stroke. When you lift, each curve relaxes and drifts into the surrounding folds. The older parts soften first. The fine rays and diffuse green fade at different rates over the next 14 seconds.
+Drag the mouse or a finger to draw the lower edge of an aurora. Rays rise from the curve as you go. You can double back, cross the same spot or start a second stroke. When you lift, the curve keeps its shape and begins a slow drift. The edge breaks up in patches as nearby folds pick up its light. The last glow fades within 18 seconds of release.
 
-Move the pointer to brighten existing strands. Tap or click a lit area to send light through the strands already there, including those you drew. Tap dark sky to grow a new curtain. A tap allows 12 CSS pixels of movement. Six taps can be active at once, each for up to ten seconds. The original auroras, stars and meteors keep their own motion.
+Move the pointer to brighten existing strands. Tap or click a lit area to send light through the strands already there, including those you drew. Tap dark sky to grow a new curtain. A tap allows 12 CSS pixels of movement. Six taps can be active at once, each for up to ten seconds. The original auroras continue to move on their own. The stars and meteors keep their own timing.
 
 Focus the sky to use the arrow keys. Press and release Enter to tap, or hold it while using the arrows to draw. Space pauses or resumes the sky. Pausing freezes existing curtains and prevents new ones. Local brightening still works.
 
 ## Rendering
 
 - One full-screen triangle renders the sky. A single point draw renders the starfield. Each active meteor reuses the same 192 points in the static star buffer.
-- The shader projects the main fold in three branches, with independent sheets on either side. Two-dimensional noise breaks up the bright rim and disperses fine rays into broader folds above it. The airglow and the lower folds taper independently and continue beyond the visible edge.
+- The shader projects the main fold in three branches, with independent sheets on either side. The curtains sway and turn at different speeds. A common current carries their rays and the light you draw. Two-dimensional noise breaks up the bright rim and disperses fine rays into broader folds above it. The airglow and the lower folds taper independently and continue beyond the visible edge.
 - Both WebGL shader stages use the same projection into the aurora’s magnetic field. The vertex shader projects the current contact and two smoothed samples of its recent path. The fragment shader uses strand density to control the response. Hovering leaves the sky’s geometry alone.
-- The renderer resamples a drag by distance and stores up to 960 short segments. Each sample has a close fit to the hand and a broader curve that smooths sharp turns. The two ends taper along their tangents. The stroke shares a release time and a phase, while each segment keeps its own age.
-- On release, a travelling fold carries each segment toward the broader curve. The vertex shader samples the slopes and brightness of the same six ambient edges used by the sky shader. A weighted average of nearby directions guides the curve into the existing light. Its lower rim softens as it joins, leaving higher rays and airglow.
-- While a stroke is visible, one additional WebGL draw builds a field of optical densities for its rim, body, high rays and haze. Its texture is 512 × 320 on desktop and 384 × 320 on touch devices. The sky shader resolves fine filaments at the sky’s resolution and merges the light with existing folds. Idle frames skip this draw. If the field framebuffer is unavailable, the ambient sky, hover and tap still work.
+- The renderer resamples a drag by distance and fits one smooth curve to at most 960 segments. An unlit extension along the tangent keeps the tip in place when the finger lifts. Each segment has its own age. Segments in a stroke share a release time and phase.
+- Each released segment starts from rest and drifts with the local current. The vertex shader samples the six ambient folds to estimate how much light surrounds the segment. Where the folds overlap, the new rim dissolves sooner and the existing strands brighten.
+- One extra WebGL draw stores the rim, body, high rays and light available to nearby folds in a four-channel texture. The sky shader samples the fourth channel above, below and on both sides of the curve. This lets light travel into neighbouring strands and linger after the original rim fades. Fine rays across all layers share a moving pattern of bright and dim patches.
+- The texture is 512 × 320 on desktop and 384 × 320 on touch devices. The sky shader resolves fine filaments at the sky’s resolution. Idle frames skip the extra draw. If the field framebuffer is unavailable, the ambient sky, hover and tap still work.
 - After drawing the auroras and before adding stars, the renderer copies a 2 × 2 patch under each tap into a 12 × 2 texture. The sky shader checks its green light without reading pixels back to the CPU. A tap in light briefly increases emission in nearby strands. In dark sky it anchors a new curtain whose ends spread and fade at different speeds.
 - The shader spreads the luminous rim over a wider area where a steep fold would otherwise look like a narrow line.
 - The aurora has a budget of 950,000 pixels on desktop and 520,000 on touch devices. At higher display resolutions a separate texture holds the current sky. After scaling it to the screen, the renderer draws pinpoints directly at device resolution, up to 3× and 8.4 million pixels on desktop or 4.25 million on touch devices. Under sustained load, only the aurora resolution drops. Matching resolutions skip the texture pass. If the sky framebuffer is unavailable, both layers use the lower resolution.
@@ -32,7 +33,7 @@ Focus the sky to use the arrow keys. Press and release Enter to tap, or hold it 
 - Reduced motion skips the opening, shooting stars and tap curtains. The ambient sky drifts more slowly. Dragging draws a dimmer curtain in place, with no animated growth. It fades within five seconds.
 - If WebGL is unavailable, a still of the shader fills the viewport.
 
-Run `node islandia/verify.cjs` for scheduling, gestures, release timing, tap sampling, rendering budgets and resource checks. These use a strict mock GL context. Check the actual page in a browser to verify rendering on the GPU.
+Run `node islandia/verify.cjs` for scheduling, gestures, position continuity at release, fade timing, tap sampling, rendering budgets and resource checks. These use a strict mock GL context. Check the actual page in a browser to verify rendering on the GPU.
 
 ## Every visual update
 
