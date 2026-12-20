@@ -378,6 +378,7 @@ float body(vec3 p, out vec3 detail) {
     vec3 rel=p-frontTravel();
     vec2 halfFrame=.5*vec2(uAspect,1.)/focal();
     rel.xy=(p.xy-lensShift()*p.z-uTrack.xy/frontScale)/halfFrame;
+    vec3 passage=rel;
     rel+=vec3(cell.ba,cell.g)*vec3(.41,.59,.24);
     rel+=vec3(v.ba,v.g)*vec3(.379,.365,.205);
     rel+=vec3(curl.ba,curl.r)*vec3(.182,.239,.109);
@@ -409,13 +410,54 @@ float body(vec3 p, out vec3 detail) {
     // preserves texture in gaps, with wisps occasionally cutting across.
     float distant=-.352+.336*smoothstep(1.04,3.04,p.z)+.138*v.r+.129*mainBillows.b;
     float d=smoothMax(hull+.93*detailMass,distant+.692*detailMass,.138);
-    // Edge-on wind carries an unbroken field of transverse shear layers.
-    float slope=.55*b.y+.123*b.x+.084*cell.g;
-    float edge=.083*sin(7.1*slope-2.76*b.z+1.57*v.b);
-    float driftMass=detailMass+edge-.208+.133*(p.z-1.)+.057*uSquall.y;
-    d=mix(d,driftMass,uTrack.z);
+    // Sheared curtains of coarse dust fold in toward the path from above
+    // and below. Their irregular openings lie in the material, so a gust
+    // can carry the eye under a lip, around it, or right through it.
+    float phaseZ=passage.z+.23*cell.r+.097*curl.a;
+    vec2 arc=passage.xy+cell.ba*vec2(.252,.318)+.218*v.ba+.15*curl.ba;
+    arc+=vec2(.139*sin(2.44*phaseZ-1.15),.14*sin(2.05*phaseZ+1.73));
+    arc=rot(.4*sin(1.47*phaseZ+.667)-.16)*arc;
+    arc.x+=.26*arc.y*sin(2.77*phaseZ+.423);
+    float gathering=.5+.5*sin(1.523*phaseZ-1.03)+.19*uSquall.y;
+    float width=.747+.222*sin(3.14*phaseZ+.42)+.195*cell.g-.212*gathering;
+    float height=.881+.223*sin(3.67*phaseZ-1.92)+.169*v.b-.286*gathering;
+    float flankDist=abs(arc.x)-width+.057*sin(5.3*arc.y+4.7*phaseZ);
+    float brow=abs(arc.y+.24*arc.x)-height+.091*cos(4.43*arc.x+2.85*phaseZ);
+    // One ledge folds across the other. Their crests approach from
+    // opposite heights and are eroded by the same eddies as the banks.
+    float foldAngle=phaseZ*3.73+.79*arc.x+.34*mainBillows.b;
+    float curlTop=sin(foldAngle);
+    float curlBase=sin(phaseZ*4.816-arc.x*1.16+1.36);
+    float upper=arc.y+.237*arc.x-.837+.359*curlTop+.124*cos(6.19*phaseZ-arc.y*2.3);
+    float lower=-arc.y+.188*arc.x-.953-.359*curlBase+.154*sin(6.18*phaseZ+arc.y*2.5);
+    float ledges=smoothMax(upper,lower,.23);
+    ledges-=.268*abs(arc.x+.18*curl.a);
+    float cover=smoothMax(flankDist,brow,.363);
+    float billows=cover*.446+.914*detailMass+.125*mainBillows.b+.127*folds.g;
+    float outside=.094-.75*max(0.,cover-.228)+.739*detailMass+.208*v.g+.149*curl.g;
+    float foldsIn=smoothMin(billows,outside,.093);
+    float fingers=.43*ledges+.817*detailMass+.111*mainBillows.g+.127*curl.r;
+    fingers=smoothMin(fingers,.082+.551*detailMass-.771*max(ledges-.17,0.),.131);
+    foldsIn=smoothMax(foldsIn,fingers,.098);
+    d=smoothMax(d,foldsIn,.093);
+    // On a sideways course, crests in the moving air sweep across
+    // the glass. Their phase is independent of the steering angle, so
+    // changing direction never snaps an existing crest to a new angle.
+    if(uTrack.z>0.){
+        float slope=.55*b.y+.123*b.x+.084*cell.g;
+        float edge=.089*sin(7.1*slope-2.76*b.z+1.57*v.b);
+        float driftMass=detailMass+edge-.135+.179*(p.z-.802)+.064*uSquall.y;
+        float rib=.12*sin(4.86*r.x+1.65*r.y+2.31*r.z+2.1*curl.b);
+        rib+=.102*cos(6.43*r.y-2.45*r.z+1.93*mainBillows.a);
+        float crest=.296*(p.z-1.014)+.883*detailMass+.112*folds.g;
+        crest+=rib+.104*v.r+.047*uSquall.y;
+        // Leave room behind a crest for scattered light to reach its edge.
+        crest=smoothMin(crest,.119-.591*(p.z-.687)+.51*detailMass+.18*curl.b,.119);
+        float crosswind=smoothMax(driftMass,crest,.104);
+        d=mix(d,crosswind,uTrack.z);
+    }
     d+=.024*uSquall.y+.006*uSquall.z;
-    d=smoothMin(d,1.06*(p.z-.278),.182);
+    d=smoothMin(d,1.27*(p.z-.235),.159);
     return d;
 }
 float entrain(vec3 p,float e) {
@@ -501,17 +543,24 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     shadow+=.23*densityOf(texture(uVeil,at+.128*offset));
     vec2 local=exp(-max(vec2(0.),shadow*1.27+thickness*.047));
     vec2 exposure=vec2(atPoint(uShadow,dir*(airDepth.x/frontScale)).x,atPoint(uShadow,dir*(airDepth.y/frontScale)).x);
-    vec2 light=exp(-exposure*.103);
+    vec2 light=exp(-exposure*.119);
     vec2 toward=dir.xy-vec2(.363,.179);
     float d2=dot(toward,toward);
     float f=phase(dot(normalize(dir),sun()),.49);
     float core=1./(1.+35.*d2);
-    vec3 key=vec3(.577,.244,.094)*(.31+.414*f);
+    vec3 key=vec3(.577,.269,.119)*(.31+.414*f);
     key+=vec3(.51,.225,.078)*core;
-    vec3 fill=vec3(.041,.0143,.0066)*(.72+.37*f);
+    vec3 fill=vec3(.028,.0111,.0057)*(.72+.37*f);
     vec2 amount=1.-exp(-thickness);
-    vec3 mid=fill+key*(.159+.77*light.y)*local.y;
-    vec3 close=fill+key*(.096+.69*light.x)*local.x;
+    vec3 mid=fill+key*(.065+.695*light.y)*local.y;
+    vec3 close=fill+key*(.035+.59*light.x)*local.x;
+    vec2 scatter=exp(-vec2(.33,.235)*max(thickness-.33,0.));
+    mid*=scatter.y;
+    close*=scatter.x;
+    // Broken sunlight scattered through the near dust clings to the
+    // ridges where a blown-out sheet thins toward the light.
+    float ridge=smoothstep(-.34,.461,thickness.x-shadow.x);
+    close+=vec3(.139,.068,.022)*ridge*(.23+.75*light.x)*local.x;
     base=mix(base,mid,amount.y);
     base=mix(base,close,amount.x);
     return base;
@@ -544,10 +593,13 @@ void main() {
     float vignette=dot(uv-.5,uv-.5);
     float sunFalloff=dot(frame(uv)-vec2(.36,.18),frame(uv)-vec2(.36,.18));
     rgb*=uGlow*(1.-.58*vignette)*mix(1.11,.81,smoothstep(.16,.93,sunFalloff));
-    rgb*=1.-.156*uSquall.y;
+    rgb*=1.-.164*uSquall.y;
+    // The portrait crop looks through a more strongly backlit part of
+    // the storm. Compensate for the higher fraction of sun-facing rays.
+    rgb*=mix(.771,1.,smoothstep(.58,1.51,uAspect));
     // Lift the toe off black and let the hottest dust roll into pale straw.
     float key=smoothstep(.055,.73,rgb.r);
-    rgb*=.66+.64*key;
+    rgb*=.718+.591*key;
     rgb*=mix(vec3(.93,.81,.92),vec3(1.072,1.,.91),key);
     rgb+=vec3(.00083,.0028,.0041);
     vec3 col=pow(clamp(film(rgb),0.,1.),vec3(1./2.2));
@@ -638,6 +690,10 @@ void main() {
     float haze=dot(densityOf(fog),through);
     opacity*=visibility*forward*exp(-.47*haze-.53*dust*sat(z*1.7)*(.72+uSquall.y));
 
+    // Clumps shed a few coarse fragments just in front of the viewer.
+    // Their visibility still follows the intervening dust above.
+    float rush=(1.-smoothstep(.15,.43,z))*smoothstep(.25,.82,dust+.25*gather);
+    opacity*=1.09+.65*rush;
     // Transmitted light through pale quartz, diffuse light on the rough
     // faces and a small directional reflection where a facet lines up.
     float clear=smoothstep(.414,.974,seed.z);
@@ -650,7 +706,10 @@ void main() {
     vec3 mineral=mix(vec3(.466,.182,.051),vec3(.607,.354,.162),rock.x);
     vec3 transmitted=light.rgb*(.081+.733*clear);
     float diffuse=.032+.070*sunward;
-    vec3 body=vec3(.006,.0026,.0013)+transmitted+
+    float backlight=sqrt(max(.0,light.r))*.37;
+    float skim=rush*smoothstep(.48,.967,abs(dot(halfVec,tangent)));
+    vec3 rimLight=(skim*.173+.048*backlight*rush)*vec3(1.,.52,.257);
+    vec3 body=vec3(.006,.0026,.0013)+transmitted+rimLight+
               mineral*sky*(diffuse+clear*(.487+.407*facing));
     vec3 glint=vec3(.924,.623,.302)*exposed*gloss*(.12+.92*sq(rand.z))*(.29+.71*clear);
     body=mix(body+glint,light.rgb,.215*fold);
@@ -665,7 +724,7 @@ void main() {
     vec2 dir=vec2(dot(toward,axis),dot(toward,across));
     float detail=sqrt(resolved);
     // A rough light-facing shoulder is visible even on dark grit.
-    facet=mineral*sky*(.229+.58*clear)*detail+glint;
+    facet=mineral*sky*(.229+.58*clear)*detail+glint+rimLight*.68;
     lighting=vec4(dir,detail,dot(face,dir));
     shape=vec4(stretch,resolved,face.x,face.y);
     vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
@@ -802,7 +861,7 @@ void main() {
     float wide=phase(dot(rd,L),.37);
     vec3 direct=vec3(1.09,.487,.193)*(.24+.19*min(4.,rim))*mix(1.,.71,uMode);
     vec3 indirect=vec3(.312,.11,.038)*(.41+.245*wide)*mix(1.,.55,uMode);
-    vec3 ambient=mix(vec3(.032,.012,.005),vec3(.017,.0076,.0052),uMode);
+    vec3 ambient=mix(vec3(.016,.0068,.0035),vec3(.009,.0036,.0024),uMode);
     float weightZ=0.;
     float ds=.036;
     for(int i=0;i<STEPS;i++){
@@ -828,16 +887,15 @@ void main() {
         if(d>-.114&&d<.238) {
             vec3 billow=q-.02076*frontTravel();
             vec4 lump=volumeNoise(billow*vec3(1.36,3.17,1.78));
-            details=dot(lump.rg,vec2(.121,.073));
+            details=dot(lump.rg,vec2(.146,.091));
             vec3 thread=q+.018*vec3(lump.ba,lump.r)+.02365*frontTravel();
             vec4 grit=volumeNoise(thread*vec3(3.86,9.1,5.67));
-            details+=dot(grit.rg,vec2(.069,.046));
-#ifdef PHONE
-            details+=.031*volumeNoise(q*16.91-.33*frontTravel()).r;
+            details+=dot(grit.rg,vec2(.083,.054));
+            if(pos.z<1.32){
+                vec4 closeGrain=volumeNoise(thread*vec3(9.32,20.71,14.6)+.108*grit.bag);
+                details+=dot(closeGrain.rg,vec2(.052,.033))*(1.-smoothstep(.71,1.32,pos.z));
+            }
             details*=smoothstep(-.114,-.066,d)*(1.-smoothstep(.162,.238,d));
-#else
-            if(STEPS>60)details+=.034*volumeNoise(q*16.91-.33*frontTravel()).r;
-#endif
         }
         d+=details;
         float rho=sigma(d);
@@ -853,12 +911,22 @@ void main() {
             float regional=max(.0,light.g-light.a*.022);
             float far=max(.0,light.r-light.g);
             float tau=local+regional*.38;
-            float broad=exp(-.071*far);
-            float thin=exp(-.73*tau-.33*far);
-            float thick=exp(-.263*tau);
+            float broad=exp(-.049*far);
+            float thin=exp(-.85*tau-.256*far);
+            float thick=exp(-.43*tau);
             float occl=exp(-.43*local);
             float rise=smoothstep(-.56,.62,dir.x+.53*dir.y);
             vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.441+.735*rise)*(direct*thin+indirect*(.106+.91*broad)*(.78*thick+.22*occl));
+            // Sunlight scattered through surrounding dust reaches the
+            // lip of a billow more readily than a deeply recessed fold.
+            float curlShade=exp(-.35*regional-.585*local);
+            float lip=smoothstep(-.062,.078,d-nearSample);
+            vec3 bounce=vec3(.77,.339,.147)*(.54+.74*rise);
+            radiance+=bounce*(.253+.747*broad)*curlShade*(.194+2.12*lip);
+            // The nearest dust is largely in the shadow of the uprush.
+            // Hold the warm light in the recesses behind its silhouette.
+            float shade=1.-smoothstep(.24,.982,pos.z);
+            radiance*=1.-shade*(.429+.216*(1.-broad));
             float trans=exp(-rho*stepLen/rd.z);
             float a=T*(1.-trans);
             col+=a*radiance;
@@ -882,8 +950,8 @@ void main() {
     float disc=1.-smoothstep(.000025,.000058,angle2);
     float halo=1./(1.+517.*angle2);
     float scatter=1./(1.+36.*angle2);
-    float directSun=9.6*disc+.83*halo+.42*scatter;
-    col+=vec3(1.,.654,.315)*directSun*pow(T,.39)*exp(-2.35*uSquall.y);
+    float directSun=5.11*disc+.53*halo+.21*scatter;
+    col+=vec3(1.,.654,.315)*directSun*pow(T,.77)*exp(-3.08*uSquall.y);
     // Thin dust fills the gaps between dense billows and catches light
     // transmitted along the same rays as the volumetric shadows.
     float range=weightZ+T*zEnd;
@@ -905,7 +973,7 @@ void main() {
     rays*=1./float(shafts);
     vec3 fogLight=ambient*1.43+direct*rays.x*.33+indirect*rays.y*.455;
     fogLight+=bg*(.13+.15*rays.y);
-    col=mix(col,fogLight,1.-exp(-(.16+.155*uSquall.y)*range/rd.z));
+    col=mix(col,fogLight,1.-exp(-(.15+.117*uSquall.y)*range/rd.z));
     result=vec4(col,range*frontScale);
 }
 `,
@@ -1364,6 +1432,15 @@ vec2 sheet(float depth, float spanZ, bool front) {
     float powder=1.-exp(-dot(packet,vec2(1.62,1.36)));
     mass+=.15*powder+.132*flow.w;
     strands+=powder*(.21+.31*flow.w)+.19*flow.w;
+    // As we run through a bank, material breaking away from its surface
+    // enters the faster near currents. Sample the bank a short distance
+    // upstream in the same 3D coordinates the particles travel in.
+    vec3 point=vec3(frame(v),1.)*depth-uVelocity*(front?.164:.082);
+    float wall=atPoint(uMap,point/frontScale).r;
+    float skim=smoothstep(-.164,.107,wall+.034*b.r);
+    float gritLoad=skim*skim*(.84+.32*uSquall.y)*(.29+.54*band+.33*grit);
+    mass+=gritLoad*(front?.41:.355);
+    strands+=gritLoad*(.207+.42*grit+.13*powder);
     // Transport the accumulated grains through this interval. The dust
     // changes faster when air passes through the interval head-on.
     // Follow the previous position at its previous depth. The incoming
@@ -1878,13 +1955,14 @@ class Sandstorm {
           this.swap("grains","newGrains");
         }
       }
+      // The leading folds supply loose sand to the two nearby currents.
+      this.draw("density","map");
       if(dt>0||!fn) {
         this.draw("packet","powder",{lastGrains:"newGrains"});
         this.dt=dt;
         this.draw("veil","newVeil",{},{options:[0,fn?0:1,0,0]});
         this.swap("veil","newVeil");
       }
-      this.draw("density","map");
       this.draw("light","shadow");
     }
     this.dt=dt;
