@@ -604,6 +604,9 @@ for (const hz of [60, 120]) {
   }
   const held = pointsOf(app.last());
   assert.equal(held.at(-1).free, 0, 'The latest contact stays anchored');
+  const tip = held.at(-1);
+  assert(Math.abs(tip.x * 900 - 660) < 12 && Math.abs(tip.y * 600 - 410) < 1,
+    'Smoothing a slow straight line keeps the tip under the hand');
   const earlier = held.findLast(p => p.arc < held.at(-1).arc - .15);
   assert.equal(earlier.free, 1, 'Earlier light moves before release');
   assert(held.every(p => p.free >= 0 && p.free <= 1 && p.delay >= 0),
@@ -616,6 +619,10 @@ for (const hz of [60, 120]) {
   app.step(hz / 30);
   const resumed = pointsOf(app.last());
   for (let i = 0; i < held.length; ++i) {
+    const {x, y, dx, dy} = resumed[i];
+    const p = held[i];
+    assert(x === p.x && y === p.y && dx === p.dx && dy === p.dy,
+      'Resuming in another direction cannot pull or tilt an existing fold');
     assert(Math.abs(flow(held[i],now)-flow(resumed[i],now)) < .055,
       'Resuming cannot replay the time spent holding the tip');
   }
@@ -784,4 +791,4 @@ for (const geometry of [
   app.step(300 - 10);
   checkFirstMeteor(app);
 }
-console.log('PASS: drift before lift, stationary tip, continuous resume, bounded light history, isolated crossings, stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');
+console.log('PASS: drift before lift, stationary tip, stable turns after a pause, bounded light history, isolated crossings, stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');

@@ -240,19 +240,20 @@
       // part eases into motion. The rest keeps its existing pace.
       float tip = released - .94*(1.-exp(-released/.94));
       float drift = max(0.,age*a_flow.x-a_flow.y) + (1.-a_flow.x)*tip;
-      // Limit the span of sky motion sampled across the narrow tip. A
-      // long hold should still sample neighbouring moments of the sky.
-      float span = drift*inversesqrt(1.+age*age/64.);
+      // Ease each section into the sky's current once the hand passes.
+      float coast = drift - .48*(1.-exp(-drift/.48));
+      // Bound the separation of neighbouring rays through a long hold.
+      float span = coast*inversesqrt(1.+age*age/49.);
       float then = u_still > .5 ? t : skyTime(u_time-span);
       vec4 air;
       vec2 point = project(a_knot.xy,then,air);
       float dt = t-6.12;
-      // The long curl gathers finer rays along the arc as it rolls.
-      float billow = noise(vec2(3.67*s+1.84*dt+.37*a_life.y,2.34+.74*dt));
-      float roll = noise(vec2(6.72*s+1.69*dt+.78*billow,8.5+.55*a_life.y-.84*dt));
+      // Broad variations in the sheet also control its fine rays.
+      float billow = noise(vec2(3.24*s+.86*dt+.37*a_life.y,2.34+.57*dt));
+      float roll = noise(vec2(5.82*s+.93*dt+.51*billow,8.5+.55*a_life.y-.54*dt));
       float bank = noise(vec2(4.6*s+t*.73, .41*t+2.));
       float wisp = noise(vec2(13.8*s-t*.83+.42*(roll-.5), t*.59));
-      float life = .52*bank + .24*wisp + .24*billow;
+      float life = .53*bank + .14*wisp + .33*billow;
       vec3 pickup = vec3(0.);
       #ifdef PICKUP
       if (a_life.w > 0. && age < 7.6) pickup = carried(age);
@@ -262,7 +263,6 @@
       float crest = pickup.z;
       float plume = noise(vec2(8.6*s-.57*t,a_life.y+.42*t));
       float crown = smoothstep(.24,.83,.56*plume+.19*bank+.25*roll);
-      float pleat = sin(20.*s+.59*t+1.8*plume+bank);
       vec2 stepUV = a_span.zw;
       float steep = abs(stepUV.y)/max(.00001,length(stepUV));
       float turn = pow(steep,4.);
@@ -270,16 +270,11 @@
       if (u_still < .5) {
         Banks now = banksAt(t);
         vec2 motion = bankMotion(point,banksAt(then),now);
-        float unfurl = 1.-exp(-2.7*span);
-        point += .84*motion;
-        point.x += unfurl*((.034+.032*turn)*(roll-.5)+.012*(billow-.5));
-        // A stationary fingertip opens a low, soft fan. Keep the taller
-        // rays behind it and let them rise as the contact moves on.
-        held = smoothstep(.07,.68,age)*(1.-smoothstep(.01,.54,span));
-        point.y += (.019+.031*unfurl)*(bank-.5)+.015*(wisp-.5)
-                 + (.005+.011*unfurl)*sin(13.*s+.46*t+bank)
-                 + .009*pleat+.019*(plume-.5)
-                 + unfurl*(.077*(billow-.5)+.047*(roll-.5));
+        // Only the broad bank and a slow swell move the lower edge.
+        // The faster variations are confined to brightness and height.
+        point += .74*motion;
+        point.y += (.014+.036*smoothstep(0.,2.4,span))*(billow-.5);
+        held = smoothstep(.16,.86,age)*(1.-smoothstep(.01,.32,drift));
         float elapsed = released - 2.7*(1.-exp(-released/2.7));
         float wind = noise(vec2(point.x*3.1+air.z,point.y*1.81+.26*a_life.y));
         float vertical = .008-.016*smoothstep(.19,.75,point.y);
@@ -293,13 +288,13 @@
       // The fourth channel carries light a little farther than the
       // visible rim. A nearby curtain can pick it up before edges cross.
       float pocket = pocketAt(point.x+.014*(air.z-.5),point.y,dt);
-      float crosswind = (.30-.56*smoothstep(-.16,.15,point.x))*turn;
-      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light+.0095*held;
-      float height = .37+.41*life+.32*crown+.065*settle+.13*light+.21*pocket;
-      // A small shear high in the curtain lets the upper rays open out.
+      float crosswind = (.18-.34*smoothstep(-.16,.15,point.x))*turn;
+      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light+.006*held;
+      float height = .48+.36*life+.22*crown+.065*settle+.13*light+.17*pocket;
+      // Let the taller rays open gently behind the contact.
       if (u_still < .5) {
-        height *= 1.-.29*held;
-        crosswind += (.16*(pocket-.5)+.125*(billow-.5))*smoothstep(.04,1.12,age);
+        height *= 1.-.19*held;
+        crosswind += .044*(pocket-.5)*smoothstep(.04,1.52,age);
       }
       vec2 offset = vec2(a_span.x*6.8*width, (.205+.575*a_span.y)*height);
       v_local = vec2(offset.x/width, offset.y/height);
@@ -332,21 +327,21 @@
       float fluting = noise(vec2(8.55*s-t*.64-.58*(1.-exp(-age))+.67*(roll-.5),a_life.y*.45+t*.35));
       float flare = smoothstep(.26,.73,.50*fluting+.30*wisp+.20*pocket);
       float pulse = smoothstep(.18,.77,.46*roll+.34*pocket+.20*wisp);
-      vec4 form = vec4((.17*rise+.83*grow)*(.19+.57*beads+.59*flare),
+      vec4 form = vec4((.17*rise+.83*grow)*(.26+.51*beads+.51*flare),
                        .61*rise+.39*gather, .36*rise+.64*gather, .22*rise+.78*grow);
       // Captured mint light gathers near the folds first. Bluer light
       // lifts into the tips, where it lingers after the crest passes.
       vec4 energy = vec4(.36,.66,.82,.74)*light + vec4(1.21,.88,.60,.46)*crest;
       energy.rb *= vec2(1.28-.55*pickup.y,.78+.70*pickup.y);
       vec4 emission = form * (.196+.81*life);
-      emission.r *= .51+.59*flare+.37*pulse;
-      emission.gb *= vec2(.80+.44*pulse,.73+.59*pulse);
+      emission.r *= .60+.47*flare+.33*pulse;
+      emission.gb *= vec2(.85+.34*pulse,.80+.45*pulse);
       emission.gb += form.gb * (.12*(1.-smoothstep(.22,.56,life)));
       emission += energy*mix(form, vec4(rise), vec4(.91,.74,.49,.45));
-      emission *= 1.-held*vec4(.53,.34,.38,.12);
+      emission *= 1.-held*vec4(.38,.24,.26,.12);
       v_mass = mass * fade * share * emission;
       v_rise = vec2(age,wait);
-      float lift = .012 + (.038+.018*gather)*crown+.031*pleat+.059*(roll-.5);
+      float lift = .014 + (.019+.007*gather)*crown+.009*(roll-.5);
       v_fold = vec3(lift, .45*flare+.33*crown+.22*pulse, crest);
       if (u_still > .5) {
         v_mass = mass*vec4(.53,.53,.53,.22)*(1.-smoothstep(.45,1.25,age));
@@ -538,7 +533,7 @@
       float mist = noise(vec2(arc*43.+t*.41, y*5.3+pool));
       float strands = noise(vec2(arc*139.+t*.71, y*6.4+veil*.72));
       float fine = hair(arc,y,veil,t);
-      vec2 uv = sheetUV(field + vec2(.005*(veil-.5),.035*(veil-.5)+.012*(mist-.5)));
+      vec2 uv = sheetUV(field + vec2(.003*(veil-.5),.018*(veil-.5)+.005*(mist-.5)));
       vec4 layer = texture2D(u_sheet,uv)*vec4(2.,1.30,1.,1.);
       float light = .50*pool+.32*veil+.18*mist;
       float detail = threads(strands,mist,fine,veil)*(.64+.30*veil);
@@ -851,21 +846,20 @@
     dirty = true;
   }
 
-  // Include the unlit tip in the fit while drawing. Lifting now reveals
-  // the taper without relocating the last few points already on screen.
+  // Smooth the arc under the advancing hand. Only a new section can
+  // use points just ahead of it. A turn cannot pull on settled light.
   function uploadCurve() {
     let offset = 0;
-    const reach = .083, releaseSpan = .116;
+    const reach = .086, fitTime = .15, releaseSpan = .116;
     // Resampling a long move can leave steps as short as half a step.
     const ahead = Math.ceil(2 * releaseSpan / stepSize) + 1;
-    const samples = pen?.span ? knots.concat(feather(1)) : knots;
     for (let i = 0; i < knots.length; ++i) {
       const knot = knots[i];
-      let x = 0, y = 0, dx = 0, dy = 0, total = 0;
+      let x = 0, y = 0, dx = 0, dy = 0, bias = 0, total = 0;
       let free = 0, delay = 0;
-      const last = Math.min(samples.length, i + 1 + ahead);
-      for (let j = Math.max(0, i - 20); j < last; ++j) {
-        const p = samples[j];
+      const last = Math.min(knots.length, i + 1 + ahead);
+      for (let j = Math.max(0, i - ahead); j < last; ++j) {
+        const p = knots[j];
         if (p.stroke !== knot.stroke) {
           if (j > i) break;
           continue;
@@ -883,12 +877,23 @@
         if (distance > releaseSpan) break;
         const d = distance / reach;
         if (Math.abs(d) >= 1) continue;
-        const w = (1 - d*d)**2;
+        // A new taper never moves an existing point. Let only the
+        // first fraction of a second round a bend as the veil forms.
+        if (distance > 0 && p.taper !== 1) continue;
+        const later = Math.max(0, p.birth - knot.birth) / fitTime;
+        if (later >= 1) continue;
+        const w = (1 - d*d)**2 * (1 - later*later)**2;
         const weight = p.size * w;
+        bias += distance * weight;
         x += p.x * weight; y += p.y * weight;
         dx += p.dx * w; dy += p.dy * w;
         total += weight;
       }
+      // The tip has more samples behind it than ahead. Correct most of
+      // that bias along the tangent to keep the light close to the hand.
+      const offsetAlongCurve = .84 * bias / total;
+      x -= offsetAlongCurve * dx / knot.stroke.span;
+      y -= offsetAlongCurve * dy;
       const tail = Math.min(1, (capacity - knots.length + i) / 44);
       const power = knot.size * knot.taper * tail / total;
       for (let j = 0; j < 12; j += 2) {
