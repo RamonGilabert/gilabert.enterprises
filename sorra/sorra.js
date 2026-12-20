@@ -6,7 +6,10 @@ void main() {
     vec3 c=location();
     vec4 here=texelFetch(uFlow,ivec2(gl_FragCoord.xy),0);
     vec3 back=backtrace(c,here);
-    vec4 state=airSample(uFlow,back)*exp(-vec4(1.41,1.41,2.18,1.47)*uDt);
+    // A gust disperses as it travels. Measure the distance in shorter
+    // screen sides so a crosswind never stretches a touch across a phone.
+    float travel=length((back.xy-c.xy)*domain().xy)/min(1.,uAspect);
+    vec4 state=airSample(uFlow,back)*exp(-vec4(4.91,4.91,5.67,5.9)*uDt-5.67*travel);
     vec3 vel=state.xyz;
     float energy=state.w;
     if(uMotion.z>0.){
@@ -14,12 +17,14 @@ void main() {
         vec2 local=(c.xy-uMouse.xy)*domain().xy;
         float along=sat(dot(local,stroke)/max(1.e-7,dot(stroke,stroke)));
         float speed=length(uMotion.xy);
-        float fast=1.-exp(-1.32*speed);
+        float fast=1.-exp(-1.32*speed/min(1.,uAspect));
         float contact=uMotion.w;
-        float radius=.096+.047*fast+.026*contact;
+        // Size the stroke from the shorter side in both orientations.
+        // Retain enough samples for a tight roll on small phone grids.
+        float radius=max(2.56/uSim.y,min(1.,uAspect)*(.049+.016*fast+.017*contact+.009*max(0.,1.-uAspect)));
         vec2 d=local-stroke*along;
-        float amp=uMotion.z*uStrength*(.70+.81*fast);
-        if(dot(d,d)<sq(radius*2.8)){
+        float amp=uMotion.z*uStrength*(1.23+.82*fast+.19*contact);
+        if(dot(d,d)<sq(radius*1.82)){
             float a=1.19+c.z*2.72+uTime*1.47;
             vec3 coord=c*domain()*vec3(1.,1.,.40)-uTravel;
             vec4 n=textureLod(uCloud,coord*1.41,0.)-.5;
@@ -27,24 +32,24 @@ void main() {
             vec2 off=vec2(cos(a),sin(1.17*a))*.173+n.ba*.36;
             vec2 x=d/radius-off;
             float r2=dot(x,x);
-            float kernel=exp(-1.43*r2);
-            float core=exp(-4.*r2);
+            float kernel=exp(-1.37*r2)*(1.-smoothstep(1.16,2.32,r2));
+            float core=kernel*exp(-2.74*r2);
             float w=amp*(.85+.19*sin(.68*a+1.2));
             float dp=min(.095,length(stroke));
             vec2 direction=uMotion.xy/max(.08,speed);
-            float spin=sin(a+.85)*.68+.94+.86*n.b;
+            float spin=sin(a+.85)*.49+1.32+.85*n.b;
             vec3 axis=normalize(vec3(uVelocity.xy-lensShift()*uVelocity.z,uVelocity.z));
             vec3 arm=vec3(x,.36*cos(1.31*a));
             vec3 twist=-cross(axis,arm)*spin;
             twist.z*=.106;
-            twist.xy+=.50*perp(x)*sin(a*1.31);
+            twist.xy+=perp(x)*(.87+.36*sin(a*1.31));
             vec3 force=vec3(n.ba,n.g*.64)+.44*vec3(f.ba,f.g*.65);
-            float drive=uDt*(1.16+4.23*fast+1.52*contact)+1.06*dp;
+            float drive=uDt*(3.03+6.37*fast+3.79*contact)+1.05*dp;
             // A gust pushes material downwind as well as turning it.
             vec3 push=axis*vec3(.36,.36,.042);
             vel+=w*kernel*drive*(push+twist+1.16*force*vec3(1.,1.,.42));
-            vel.xy+=direction*w*(.75*kernel+.71*core)*dp*1.55;
-            energy+=w*(.7*kernel+.3*core)*(uDt*(1.37+7.08*fast+1.77*contact)+3.75*dp);
+            vel.xy+=direction*w*(.53*kernel+.56*core)*dp*1.27;
+            energy+=w*(.7*kernel+.3*core)*(uDt*(4.83+12.47*fast+6.71*contact)+3.37*dp);
         }
     }
     vel*=min(1.,1.30/(length(vel)+1.e-5));
@@ -99,13 +104,13 @@ void main() {
 #endif
     vec3 p=pos;
     vec2 v=project(p);
-    vec4 moved=displace(p,v);
-    p=moved.xyz;
+    vec4 moved=displace(p*frontScale,v);
+    p=moved.xyz/frontScale;
     vec3 b;
-    float d=body(p,b)+entrain(p,moved.w);
+    float d=body(p,b)+entrain(moved.xyz,moved.w);
     // Store a small offset rather than a growing absolute world position.
     // This maintains subvoxel precision in the half-float cache.
-    result=vec4(d,b-pos+uTravel*1.013);
+    result=vec4(d,b-pos+frontTravel()*1.013);
 }
 `,
 "deposit": String.raw`// A resolved grain represents a packet of finer airborne sand. Deposit a
@@ -133,7 +138,7 @@ void main(){
     vec2 p=(corner-vec2(.24,0.))*ellipse;
     pos=veilUV(pos)+(axis*p.x+perp(axis)*p.y)/uSize;
     gl_Position=vec4(pos*2.-1.,0.,1.);
-    float intoFar=smoothstep(.213,.552,z);
+    float intoFar=smoothstep(airDepth.x,airDepth.y,z);
     float weight=alive*(1.-smoothstep(.76,1.18,z))*(.065+1.95*load*load);
     float area=uSize.x*uSize.y/float(uCount);
     float norm=area/(.862*ellipse.x*ellipse.y);
@@ -154,18 +159,18 @@ void main(){
 float body(vec3 p, out vec3 detail) {
     // Deform two slanted shear layers around moving rolls. The coordinate
     // offset stays finite even if the renderer runs for hours.
-    p-=rollField(p-uTravel,false);
+    p-=rollField(p*frontScale-uTravel,false)/frontScale;
     float chaos=.68+.32*uStrength;
-    vec3 drift=p-uTravel*.898;
+    vec3 drift=p-frontTravel()*.961;
     vec4 cell=volumeNoise(.153*drift+vec3(.368,.772,.189));
     float angle=cell.b*3.31;
     vec3 deflect=vec3(cell.a,-cell.r,cell.g)*.391;
     deflect.xy=rot(angle)*deflect.xy;
-    vec3 a=p+deflect-uTravel*.973;
-    vec3 b=p+deflect-uTravel*1.013;
-    vec4 v=volumeNoise((p-uTravel*.913)*.24+vec3(.727,.315,.725));
+    vec3 a=p+deflect-frontTravel()*.985;
+    vec3 b=p+deflect-frontTravel()*1.013;
+    vec4 v=volumeNoise((p-frontTravel()*.963)*.24+vec3(.727,.315,.725));
     vec3 off=vec3(v.ba,v.g)*.324;
-    vec4 curl=volumeNoise((p-uTravel*1.074)*.524+off*.55+vec3(.376,.139,.815));
+    vec4 curl=volumeNoise((p-frontTravel()*1.036)*.524+off*.55+vec3(.376,.139,.815));
     off+=.109*chaos*vec3(curl.ba,curl.r);
     // Turn the flow as the eddies roll around each other.
     off+=vec3(.068*v.g,-.023*curl.r,.074*curl.a);
@@ -180,7 +185,7 @@ float body(vec3 p, out vec3 detail) {
     vec4 folds=volumeNoise(vec3(k.x*.526,k.y*1.39+.15*k.x,k.z*.697)+vec3(.14,.86,.75));
     detail=k+vec3(folds.ba,folds.r)*.031*chaos;
     float z=q.z;
-    vec3 rel=q-uTravel;
+    vec3 rel=q-frontTravel();
     float slope=.55*rel.y+.123*rel.x+.084*cell.g;
     float edge=.079*sin(7.1*slope-2.76*rel.z+1.57*v.b);
     float bias=-.145+.121*(z-1.)-.079*(q.x+.44*q.y)+edge;
@@ -270,7 +275,7 @@ vec4 volumeNoise(vec3 p) { return textureLod(uCloud,p,0.)-.5; }
 }
 vec2 densityOf(vec4 v){
     float gust=uSquall.y;
-    vec2 strength=vec2(.63,1.08)*(.375+1.26*gust)*uSquall.w;
+    vec2 strength=vec2(.71,1.05)*(.54+.86*gust)*uSquall.w;
     return strength*(.074+v.rg*v.rg*(1.13+1.54*v.rg)+1.33*v.ba);
 }
 vec3 blowingSand(vec3 base,vec3 dir) {
@@ -282,7 +287,7 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     shadow+=.34*densityOf(texture(uVeil,at+.062*offset));
     shadow+=.23*densityOf(texture(uVeil,at+.128*offset));
     vec2 local=exp(-max(vec2(0.),shadow*1.27+thickness*.047));
-    vec2 exposure=vec2(atPoint(uShadow,dir*.238).x,atPoint(uShadow,dir*.528).x);
+    vec2 exposure=vec2(atPoint(uShadow,dir*(airDepth.x/frontScale)).x,atPoint(uShadow,dir*(airDepth.y/frontScale)).x);
     vec2 light=exp(-exposure*.103);
     vec2 toward=dir.xy-vec2(.363,.179);
     float d2=dot(toward,toward);
@@ -326,7 +331,7 @@ void main() {
     float vignette=dot(uv-.5,uv-.5);
     float sunFalloff=dot(frame(uv)-vec2(.36,.18),frame(uv)-vec2(.36,.18));
     rgb*=uGlow*(1.-.58*vignette)*mix(1.11,.81,smoothstep(.16,.93,sunFalloff));
-    rgb*=1.-.21*uSquall.y;
+    rgb*=1.-.156*uSquall.y;
     // Lift the toe off black and let the hottest dust roll into pale straw.
     float key=smoothstep(.055,.73,rgb.r);
     rgb*=.66+.64*key;
@@ -372,8 +377,10 @@ void main(){
     vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
     // Emphasize particles embedded in the front of each sunlit fold.
     // A small population still passes very close to the lens.
-    float visibility=smoothstep(-.093,.137,light.w-z);
-    float depthFraction=z/max(.36,light.w);
+    // Extinction-weighted depth describes a soft front. Allow grains
+    // inside the illuminated outer fold to remain visible.
+    float visibility=smoothstep(-.245,.095,light.w-z);
+    float depthFraction=z/max(.36,light.w+.086);
     float fold=smoothstep(.37,.96,depthFraction);
     float forward=1.-.58*smoothstep(.42,1.48,z);
     float opacity=e*visibility*(.31+.49*rand.x+.34*coarse)
@@ -381,9 +388,9 @@ void main(){
     opacity*=forward*(1.-.45*defocus);
     opacity*=1./sqrt(1.+.097*stretch);
     vec4 fog=textureLod(uVeil,veilUV(pos),0.);
-    vec4 medium=atPoint(uShadow,vec3(frame(pos),1.)*z);
-    float dust=mix(fog.r+.52*fog.b,fog.g+.52*fog.a,smoothstep(.213,.552,z));
-    dust=mix(dust,smoothstep(-.244,.084,medium.b),.77*smoothstep(.38,.93,z));
+    vec4 medium=atPoint(uShadow,vec3(frame(pos),1.)*(z/frontScale));
+    float dust=mix(fog.r+.52*fog.b,fog.g+.52*fog.a,smoothstep(airDepth.x,airDepth.y,z));
+    dust=mix(dust,smoothstep(-.244,.084,medium.b),.77*smoothstep(.38*frontScale,.93*frontScale,z));
     float cloud=sat(.39*concentration+1.20*dust+.17*energy+.14*fold);
     float illuminated=exp(-.128*medium.r);
     // Dense strands carry many visible grains while adjacent air can clear.
@@ -537,21 +544,21 @@ void main() {
         vec2 s1=coordInTile(grid.xy,floor(layer)+1.);
         float blend=fract(layer);
         vec4 field=mix(textureLod(uMap,s0,0.),textureLod(uMap,s1,0.),blend);
-        vec3 q=pos+field.yzw-uTravel*1.013;
+        vec3 q=pos+field.yzw-frontTravel()*1.013;
         float d=field.r;
         float details=0.;
         if(d>-.114&&d<.238) {
-            vec3 billow=q-.02076*uTravel;
+            vec3 billow=q-.02076*frontTravel();
             vec4 lump=volumeNoise(billow*vec3(1.36,3.17,1.78));
             details=dot(lump.rg,vec2(.121,.073));
-            vec3 thread=q+.018*vec3(lump.ba,lump.r)+.02365*uTravel;
+            vec3 thread=q+.018*vec3(lump.ba,lump.r)+.02365*frontTravel();
             vec4 grit=volumeNoise(thread*vec3(3.86,9.1,5.67));
             details+=dot(grit.rg,vec2(.069,.046));
 #ifdef PHONE
-            details+=.031*volumeNoise(q*16.91-.33*uTravel).r;
+            details+=.031*volumeNoise(q*16.91-.33*frontTravel()).r;
             details*=smoothstep(-.114,-.066,d)*(1.-smoothstep(.162,.238,d));
 #else
-            if(STEPS>60)details+=.034*volumeNoise(q*16.91-.33*uTravel).r;
+            if(STEPS>60)details+=.034*volumeNoise(q*16.91-.33*frontTravel()).r;
 #endif
         }
         d+=details;
@@ -562,7 +569,7 @@ void main() {
             vec4 light=mix(textureLod(uShadow,s0,0.),textureLod(uShadow,s1,0.),blend);
             vec4 ahead=vec4(0.,0.,light.a,sigma(light.a+.008));
             light.a=sigma(light.b+.008);
-            vec4 close=volumeNoise((q+L*.014-.02076*uTravel)*vec3(1.36,3.17,1.78));
+            vec4 close=volumeNoise((q+L*.014-.02076*frontTravel())*vec3(1.36,3.17,1.78));
             float nearSample=d+.443*(ahead.z-light.z)-.72*details+dot(close.rg,vec2(.101,.054));
             float local=.006*rho+.021*sigma(nearSample)+.028*ahead.a;
             float regional=max(.0,light.g-light.a*.022);
@@ -621,7 +628,7 @@ void main() {
     vec3 fogLight=ambient*1.43+direct*rays.x*.33+indirect*rays.y*.455;
     fogLight+=bg*(.13+.15*rays.y);
     col=mix(col,fogLight,1.-exp(-(.225+.25*uSquall.y)*range/rd.z));
-    result=vec4(col,range);
+    result=vec4(col,range*frontScale);
 }
 `,
 "packet": String.raw`#version 300 es
@@ -661,8 +668,11 @@ void main() {
     vec4 front=airSample(uFlow,vec3(location().xy,sliceAt(.875)));
     float entrained=(1.-exp(-uDt*4.6))*sat(front.w*1.46);
     v.xy=mix(v.xy,front.xy,entrained);
-    v*=min(1.,1.30/(length(v)+1.e-5));
-    result=vec4(v,min(1.2,s.w+uDt*length(curl)*1.67));
+    // Pressure is global, but the disturbance belongs to the air touched
+    // by the stroke. Do not let vorticity continually feed its own wake.
+    float support=smoothstep(.003,.069,s.w);
+    v*=support*min(1.,.94/(length(v)+1.e-5));
+    result=vec4(v,min(1.12,s.w+support*uDt*length(curl)*.45));
 }
 `,
 "sand": String.raw`// Fine suspended sand and resolved grains share the same local eddy field.
@@ -707,6 +717,12 @@ uniform sampler3D uCloud;
 uniform vec4 uGrid, uSim, uSquall;
 uniform vec3 uTravel, uVelocity;
 uniform vec4 uMouse, uMotion, uOptions;
+// The atlas is in units of the storm front. All flow, grain and
+// pointer coordinates are in world units. Move the dense suspended
+// sand closer without changing the speed or sizes of the grains.
+const float frontScale=.697;
+const vec2 airDepth=vec2(.222,.447);
+vec3 frontTravel(){return uTravel/frontScale;}
 const float PI = 3.141592654;
 const float TAU = 6.283185307;
 float sat(float x) { return clamp(x,0.,1.); }
@@ -786,7 +802,7 @@ float phase(float ct,float g) {
 vec3 deepDust(vec3 rd) {
     vec3 sunRay=normalize(vec3(.402,.183,1.));
     float f=phase(dot(normalize(rd),sunRay),.67);
-    vec3 p=rd*3.7-uTravel;
+    vec3 p=rd*3.7-frontTravel();
     vec4 advected=textureLod(uCloud,p*.18+vec3(.275,.416,.308),0.)-.5;
     float w=.61*advected.b+.27*advected.g;
     return (vec3(.222,.075,.027)+vec3(.147,.079,.029)*f)*exp(2.2*w)*mix(1.,.24,uMode);
@@ -846,14 +862,14 @@ void main(){
     float dev=sqrt(variance);
     float fine=smoothstep(.09,.49,(dev+abs(cur.r-mean.r))/(.075+mean.x));
     vec3 current=mix(cur.rgb,mean.rgb,.16+.432*fine);
-    float z=max(.38,mix(cur.w,mean.w,.28));
+    float z=max(.38*frontScale,mix(cur.w,mean.w,.28));
     if(uDt<=0.||uFrame<1.5){
         result=mix(vec4(current,z),textureLod(uPrev,uv,0.),uOptions.x);
         return;
     }
     vec4 air=airAt(uv,z);
     vec3 movement=carrier(uv,z,air);
-    float dt=uDt*z/max(.25,z-movement.z*uDt);
+    float dt=uDt*z/max(.25*frontScale,z-movement.z*uDt);
     vec2 before=uv-movement.xy*dt/vec2(uAspect,1.);
     vec4 last=textureLod(uPrev,before,0.);
     float change=smoothstep(.065,.44,abs(last.w+movement.z*uDt-z)/z);
@@ -869,7 +885,7 @@ void main(){
 // to the local range when high speed flow reveals new material.
 void main() {
     vec4 cur=texture(uColor,uv);
-    float z=max(.35,cur.w);
+    float z=max(.35*frontScale,cur.w);
     if(uDt<=0. || uFrame<1.5) {
         result=mix(cur,texture(uPrev,uv),uOptions.x);
         return;
@@ -911,10 +927,15 @@ void main() {
     float vz=flow.z*3.*root/.55;
     vec3 local=vec3(flow.xy*(root*root/focal())+frame(c.xy)*vz,vz);
     local+=uVelocity*(.47*flow.w);
-    vec3 moved=old.xyz*exp(-uDt*1.21)+uDt*local;
-    moved*=min(1.,(.058+.17*root)/(length(moved)+1.e-5));
+    float travel=length((back.xy-c.xy)*domain().xy)/min(1.,uAspect);
+    vec3 moved=old.xyz*exp(-uDt*5.73-5.67*travel)+uDt*local;
+    // Clamp projected deflection, allowing a parcel to move along
+    // the viewing ray without consuming the whole lateral allowance.
+    float limit=.061*min(uAspect,1.)*max(.18,root*root)/focal();
+    vec2 across=moved.xy-frame(c.xy)*moved.z;
+    moved*=min(1.,limit/(length(across)+1.e-5));
     float energy=mix(flow.w,old.w,exp(-uDt*19.));
-    result=vec4(moved,energy)*falloff(c);
+    result=vec4(moved,energy)*falloff(c)*smoothstep(.002,.049,energy);
 }
 `,
 "triangle": String.raw`#version 300 es
@@ -938,21 +959,27 @@ vec2 sheet(float depth, float spanZ, bool front) {
     vec4 flow=airAt(v,depth);
     vec2 velocity=carrier(v,depth,flow).xy;
     vec2 material=vec2(0.);
-    float noise=fract(textureLod(uNoise,gl_FragCoord.xy/256.,0.).g+.618034*uFrame);
+    // Anchor the stratified offsets in the moving material. Large,
+    // independently jittered depth samples shimmer when quickly moving
+    // sand reveals a new region before the old frame can be reused.
+    vec3 q=materialAt(v,depth);
+    vec4 a=grainsAt(q),b=gritAt(q,a);
+    vec2 jitter=clamp(.47*a.ba+.16*b.ba,vec2(-.21),vec2(.21));
     float weight=0.;
     for(int j=0;j<taps;j++){
         // Stagger samples within the interval to avoid parallel echoes
         // in a steep density gradient. Feather the ends of both regions.
-        float offset=(float(j)+mix(.5,fract(noise+.381966*float(j)),.59))/float(taps)-.5;
+        float offset=(float(j)+.5+jitter.x)/float(taps)-.5;
+        jitter=vec2(jitter.y,-jitter.x);
         float z=depth+spanZ*offset;
         float w=1.-2.37*offset*offset;
         weight+=w;
-        vec3 q=materialAt(v,z);
-        vec4 grains=grainsAt(q);
-        vec3 p=q+.102*vec3(grains.ga,grains.b);
+        vec3 here=materialAt(v,z);
+        vec4 grains=grainsAt(here);
+        vec3 p=here+.102*vec3(grains.ga,grains.b);
         p.y+=.102*p.x+.052*p.z+.033*grains.r;
         vec4 bank=volumeNoise(p*vec3(.526,2.72,.691)+vec3(.641,.886,.137));
-        vec3 r=q+.083*vec3(bank.ba,grains.a)+.065*vec3(grains.ba,grains.g);
+        vec3 r=here+.083*vec3(bank.ba,grains.a)+.065*vec3(grains.ba,grains.g);
         r.y+=.066*r.x+.024*r.z;
         vec4 edge=volumeNoise(r*vec3(1.61,7.4,2.19));
         float band=.311+.67*grains.r+.42*grains.b+1.13*bank.r+.56*bank.g;
@@ -960,8 +987,6 @@ vec2 sheet(float depth, float spanZ, bool front) {
         material+=w*vec2(smoothstep(-.008,.835,ridge),sat(.37+bank.b+1.3*edge.r+.62*grains.g));
     }
     material/=weight;
-    vec3 q=materialAt(v,depth);
-    vec4 a=grainsAt(q),b=gritAt(q,a);
     vec3 fine=q*5.86+.286*vec3(a.ba,a.g)+.16*vec3(b.ba,b.r);
     vec4 c=volumeNoise(fine);
     vec2 along=velocity*inversesqrt(dot(velocity,velocity)+.008);
@@ -983,10 +1008,10 @@ vec2 sheet(float depth, float spanZ, bool front) {
     // Transport the accumulated grains through this interval. The dust
     // changes faster when air passes through the interval head-on.
     vec2 departure=uv-velocity*uDt/veilSpan();
-    vec2 extent=velocity*min(.013,uDt*.36)/veilSpan();
-    vec4 trail=.48*textureLod(uVeil,departure,0.)
-               +.26*textureLod(uVeil,departure-extent,0.)
-               +.26*textureLod(uVeil,departure+extent,0.);
+    vec2 extent=velocity*min(.009,uDt*.26)/veilSpan();
+    vec4 trail=.62*textureLod(uVeil,departure,0.)
+               +.19*textureLod(uVeil,departure-extent,0.)
+               +.19*textureLod(uVeil,departure+extent,0.);
     vec2 old=front?trail.rb:trail.ga;
     vec2 inbound=mix(1.-departure,departure,greaterThan(velocity,vec2(0.)));
     inbound*=veilSpan();
@@ -995,8 +1020,8 @@ vec2 sheet(float depth, float spanZ, bool front) {
     return mix(vec2(mass,strands),old,keep*exp(-uDt*rate));
 }
 void main(){
-    vec2 nearAir=sheet(.238,.313,true);
-    vec2 farAir=sheet(.528,.359,false);
+    vec2 nearAir=sheet(airDepth.x,.273,true);
+    vec2 farAir=sheet(airDepth.y,.313,false);
     result=vec4(nearAir.x,farAir.x,nearAir.y,farAir.y);
 }
 `,
@@ -1229,7 +1254,7 @@ class Sandstorm {
   }
   updateWind(dt) {
     if(!this.time){this.travel=[0,0,0];this.traced=0;}
-    const blend=1-Math.exp(-Math.min(.1,dt/Math.max(.001,this.wind))*12.5);
+    const blend=1-Math.exp(-Math.min(.1,dt/Math.max(.001,this.wind))*7.8);
     const a=this.aim;
     for(let i=0;i<2;i++){
       a[i]+=blend*(this.target[i]-a[i]);
@@ -1266,7 +1291,7 @@ class Sandstorm {
   advanceAir(dt,input) {
     this.mouse=input?.segment||[-1,-1,-1,-1];
     this.motion=input?.force||[0,0,0,0];
-    this.stir=this.motion[2]>0?5:Math.max(0,this.stir-dt);
+    this.stir=this.motion[2]>0?1.4:Math.max(0,this.stir-dt);
     if(!this.stir||dt<=0)return;
     this.draw("advect","next");
     this.draw("differential","aux",{flow:"next"});
@@ -1520,7 +1545,8 @@ function steer(x, y) {
   storm.setDirection(x * gain, y * gain);
 }
 
-// A sweep only disturbs the air. Dragging also steers the wind unless locked.
+// A short stroke, hold, or small circle stirs the sand in place.
+// A longer directional drag also steers the wind unless locked.
 function record(e, down = false, up = false) {
   if (!running || !storm || !e.isPrimary) return;
   if (pointer?.pressed && pointer.id !== e.pointerId) return;
@@ -1528,11 +1554,22 @@ function record(e, down = false, up = false) {
   const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
   const y = clamp(1 - (e.clientY - rect.top) / rect.height, 0, 1);
   if (!pointer || pointer.id !== e.pointerId || down || (!pointer.pressed && inputAge > 1.7)) {
-    pointer = {id:e.pointerId, x, y, oldX:x, oldY:y, pressed:false, dirty:false};
+    pointer = {id:e.pointerId, x, y, oldX:x, oldY:y, startX:x, startY:y,
+      path:0, started:e.timeStamp, steering:false, pressed:false, dirty:false};
   }
-  if (!locked && (down || pointer.pressed)) {
-    const unit = .414 * Math.min(rect.width, rect.height);
-    steer((x - .5) * rect.width / unit, (y - .5) * rect.height / unit);
+  if (!locked && pointer.pressed) {
+    const short = Math.min(rect.width, rect.height);
+    const length = (dx, dy) => Math.hypot(dx * rect.width, dy * rect.height) / short;
+    pointer.path += length(x - pointer.x, y - pointer.y);
+    const distance = length(x - pointer.startX, y - pointer.startY);
+    if (distance > .235 && distance > pointer.path * .83) pointer.steering = true;
+    const tap = up && pointer.path < .036 && e.timeStamp - pointer.started < 330;
+    const center = length(x - .5, y - .5) < .065;
+    const edge = Math.min(x, 1 - x, y, 1 - y) < .091;
+    if (pointer.steering || (tap && (center || edge))) {
+      if (center) storm.setDirection(0, 0);
+      else steer((x - .5) * rect.width / (.414 * short), (y - .5) * rect.height / (.414 * short));
+    }
   }
   pointer.x = x;
   pointer.y = y;
@@ -1550,7 +1587,7 @@ function sample(dt) {
   const p = pointer;
   inputAge += dt;
   const down = p.pressed || p.released;
-  const drive = down || p.dirty ? 1 : Math.exp(-inputAge * 5);
+  const drive = down || p.dirty ? 1 : Math.exp(-inputAge * 21);
   if (drive < .007) {
     pointer = null;
     return;
