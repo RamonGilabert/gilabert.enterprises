@@ -60,15 +60,16 @@ class LiquidFlow {
   constructor(width,height,seed=1){
     this.width=width;this.height=height;
     this.random=rng((seed^0x718e2c41)>>>0);
-    this.nx=64;this.ny=52;this.nz=56;
+    this.nx=60;this.ny=48;this.nz=64;
     this.dx=width/this.nx;this.dy=height/this.ny;this.dz=PERIOD/this.nz;
+    this.depthScale=this.dz/144;
     this.size=3*this.nx*this.ny*this.nz;
     this.field=new Float32Array(this.size);
     this.back=new Float32Array(this.size);
     this.pool=[];this.wakes=[];
     this.q={x:0,y:0,z:0};
     this.ux=0;this.uy=0;this.uz=0;
-    this.time=0;this.interval=.081;
+    this.time=0;this.interval=.092;
     this.fill=0;this.elapsed=0;this.lastStir=-1;
     // Broad rolls, intersecting overturns, and short-lived whorls.
     // The finest swirls are extended in depth, like a vortex tube.
@@ -79,7 +80,7 @@ class LiquidFlow {
     ];
     for(let kind=0;kind<ranges.length;kind++){
       const band=ranges[kind];
-      for(let j=0;j<band[0];j++){
+      for(let j=0;j<Math.round(band[0]*this.nz/56);j++){
         const v={kind,band};
         this.reset(v,true);
         this.pool.push(v);
@@ -97,7 +98,7 @@ class LiquidFlow {
   reset(v,initial){
     const u=this.random,b=v.band;
     v.x=u()*this.width;v.y=u()*this.height;v.z=(u()-.5)*PERIOD;
-    v.r=mix(b[1],b[2],u());v.aspect=b[3]*(.83+.34*u());
+    v.r=mix(b[1],b[2],u());v.aspect=b[3]*(.83+.34*u())*this.depthScale;
     v.strength=mix(b[4],b[5],u());
     v.life=mix(b[6],b[7],u());v.age=initial?u()*v.life:0;
     const angle=TAU*u(),s=u()<.5?-1:1;
@@ -145,6 +146,7 @@ class LiquidFlow {
     const x=v.x/this.dx,y=v.y/this.dy,z=v.z/this.dz;
     const rx=radius/this.dx,ry=radius/this.dy,rz=radius*v.aspect/this.dz;
     const a=v.ax*gain,b=v.ay*gain,c=v.az*gain;
+    const rise=v.wake?v.aspect:v.aspect/this.depthScale;
     const sx=1/rx,sy=1/ry,sz=1/rz;
     const left=Math.ceil(z-rz),right=Math.floor(z+rz);
     for(let k=left;k<=right;k++){
@@ -165,7 +167,7 @@ class LiquidFlow {
           const l=(i-x)*sx,u=e-l*l,f=u*u*u;
           field[at]+=fx*f;
           field[at+1]+=(c*l+fy)*f;
-          field[at+2]+=(fz-b*l)*f*v.aspect;
+          field[at+2]+=(fz-b*l)*f*rise;
         }
       }
     }
@@ -271,14 +273,14 @@ function rng(seed){return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/429
 // Z increases away from the viewer. Each particle is a flat ink mark at
 // one depth. Crossing the lens swaps its place in the visible volume.
 const WIDTH=2560, HEIGHT=2080, HALF_X=WIDTH*.5, HALF_Y=HEIGHT*.5;
-const LENS=836,PERIOD=8064,FRAMING=.91;
+const LENS=836,PERIOD=13824,FRAMING=.91;
 function depthDelta(z,focus){
   const distance=z-focus;
   return distance-PERIOD*Math.round(distance/PERIOD);
 }
 // Look through most of the repeating volume in front of the eye. The
 // hidden seam lies behind the camera, well beyond the visible far fade.
-const NEAR=-565,FAR=6912;
+const NEAR=-565,FAR=12672;
 function forwardDelta(z,focus){
   const distance=z-focus;
   return distance-PERIOD*Math.floor((distance+757)/PERIOD);
@@ -288,14 +290,21 @@ const cube=r=>r*r*r;
 // Beyond the sharp water the viewing cone covers several periods of the
 // simulation. Give each extension a different origin and depth of visibility.
 // Project the real particles there, with the same velocity and lens scale.
-const sideWater=[];
+const sideWater=[],SLICE=960;
 {
   const u=rng(20167703);
-  for(let y=-3;y<=3;y++)for(let x=-3;x<=3;x++){
+  for(let y=-7;y<=7;y++)for(let x=-7;x<=7;x++){
     if(!x&&!y)continue;
     const a=WIDTH*x*.919,b=HEIGHT*y*.919;
-    const at=min(FAR,max(0,abs(a)-HALF_X,1.17*(abs(b)-HALF_Y))*.784-606);
-    sideWater.push({a,b,dx:(u()-.5)*WIDTH,dy:(u()-.5)*HEIGHT,at});
+    const at=min(FAR,max(0,abs(a)-HALF_X,1.17*(abs(b)-HALF_Y))*.784-894);
+    // Each lateral expanse reflects a different current and carries
+    // its actual velocity. The eye always translates in world space.
+    const sx=(2*x+y)%3?-1:1,sy=(x-2*y)%3?1:-1;
+    // A wide cone spans many periods. Select only the traces that
+    // can survive the water between the eye and this part of the cone.
+    const chance=min(1,(1310/max(1,at))**(1/.47)-.0015);
+    if(at>=FAR)continue;
+    sideWater.push({a,b,sx,sy,chance,dx:(u()-.5)*WIDTH,dy:(u()-.5)*HEIGHT,at});
   }
   sideWater.sort((a,b)=>a.at-b.at);
 }
@@ -303,13 +312,24 @@ const sideWater=[];
 // A given pocket fades as a unit, before the frame can cull it.
 function sightLines(index){
   const u=rng(Math.imul(index+12,0x95465237));
-  const reach=()=>min(9650,650+760/(.025+u())**.79);
-  const front=reach(),edges=[];
+  const reach=t=>1310/(.0015+t)**.47;
+  const front=reach(u()),edges=[];
   for(let i=0;i<sideWater.length;i++){
-    const p=sideWater[i],end=reach();
-    if(p.at<end)edges.push({region:p,end});
+    const p=sideWater[i],t=u();
+    if(t<p.chance)edges.push({region:p,end:reach(t)});
   }
-  return {front,edges};
+  // Sample whole slivers of a current. Selection is stable in world
+  // space and sorted into overlapping ranges to avoid scanning the ocean.
+  const layers=Array.from({length:Math.ceil((FAR+116)/SLICE)},()=>[]);
+  for(const entry of edges){
+    const start=max(0,Math.floor(entry.region.at/SLICE));
+    const stop=min(layers.length-1,Math.floor(entry.end/SLICE));
+    for(let k=start;k<=stop;k++)layers[k].push(entry);
+  }
+  // The current transports a patch of suspended matter with it.
+  // This concentration is stable across all views of that same water.
+  const clarity=smooth(.08,.92,u());
+  return {front,edges,layers,clarity};
 }
 function dropRadius(r){
   const d=max(0,r-3);
@@ -346,16 +366,17 @@ class Matter {
     this.scratch={x:0,y:0};
     this.contact=new Contact();
     this.groups=[];
+    this.farGroups=[];
     this.events={splits:0,merges:0,encounters:0,releases:0};
-    this.head=new Int32Array(65536);this.items=[];this.untilMix=0;this.band=0;
+    this.head=new Int32Array(65536);this.items=[];this.halo=[];this.untilMix=0;this.band=0;
     this.seed();
   }
   // The members of a thread are independent droplets. A thread retains its
   // mass but can change the number of droplets and which two are joined.
-  thread(x,y,z,r,heading=0,looseness=1){
+  thread(x,y,z,r,heading=0,looseness=1,view=sightLines(this.groups.length)){
     const u=this.random;
-    const cluster={x,y,z,r,heading,looseness,light:1,view:sightLines(this.groups.length),ox:x,oy:y,oz:z,seed:u()*12,list:[],next:0,budget:0,
-      vx:0,vy:0,vz:0,rest:0,lag:0,xx:0,xy:0,spin:0,extension:0};
+    const cluster={x,y,z,r,heading,looseness,light:1,view,ox:x,oy:y,oz:z,seed:u()*12,list:[],next:0,budget:0,
+      vx:0,vy:0,vz:0,rest:0,lag:0,xx:0,xy:0,spin:0,extension:0,zView:0};
     this.groups.push(cluster);
     return cluster;
   }
@@ -372,7 +393,7 @@ class Matter {
   seed(){
     const u=this.random,q=this.scratch;
     const jitter=()=>u()+u()+u()-1.5;
-    const nx=7,ny=6,nz=42;
+    const nx=7,ny=6,nz=72;
     // An irregular concentration of suspended material. Instead of
     // homogeneous dust, seed each trace along the local water velocity.
     // After release each pocket follows its own flow, including in Z.
@@ -386,11 +407,12 @@ class Matter {
       }
       return {x,y,z};
     };
+    let water;
     const pocket=(x,y,z,r,n,spread)=>{
       this.flow.sample(x+HALF_X,y+HALF_Y,z,q);
       const angle=Math.atan2(q.y,q.x)+jitter()*.83;
       x+=q.x*.56;y+=q.y*.56;z+=q.z*.37;
-      const g=this.thread(x,y,z,r,angle,.89+u()*.29);
+      const g=this.thread(x,y,z,r,angle,.89+u()*.29,water);
       this.drop(g,x,y,z,r);
       for(let i=1;i<n;i++){
         const radius=r*(.49+.36*u()**1.18);
@@ -407,6 +429,7 @@ class Matter {
         x=upstream.x;y=upstream.y;z=upstream.z;
         // A loose trail across a current. Fields overlap at different
         // depths without imposing a path or constraining any later motion.
+        water=sightLines(k*nx*ny+j*nx+i);
         const n=1+Math.floor(.58+u()**1.23*3.25);
         const turn=u()<.5?1:-1;
         const length=.95+.99*u(),scatter=24+u()*56;
@@ -674,11 +697,19 @@ class Matter {
     head.fill(-1);items.length=0;
     // Stagger the neighbourhood solve through the volume. Add a halo
     // beyond the slice so adjacent slices still exchange momentum.
-    let stop=0;
+    let stop=0,nearby=0;
+    const outside=this.halo;
     for(let halo=0;halo<2;halo++){
-      for(const g of this.groups){
-        const z=depthDelta(g.z,center);
-        if(halo?abs(z)>half+65||(z>=-half&&z<half):z< -half||z>=half)continue;
+      const groups=halo?outside:this.groups;
+      for(let id=0;id<(halo?nearby:groups.length);id++){
+        const g=groups[id];
+        if(!halo){
+          const z=depthDelta(g.z,center);
+          if(z< -half||z>=half){
+            if(abs(z)<=half+65)outside[nearby++]=g;
+            continue;
+          }
+        }
         for(const p of g.list){
           if(!halo){p.fx=p.fy=0;p.weight=1;}
           if(p.r<1.93)continue;
@@ -751,18 +782,20 @@ class Matter {
     const focus=eye?.focus||0;
     this.untilMix-=dt;
     if(this.untilMix<=0){
-      const spacing=PERIOD/6;
+      const spacing=PERIOD/10;
       this.couple(this.band*spacing,spacing*.5);
-      this.band=(this.band+1)%6;
-      this.untilMix=max(0,this.untilMix+.112/6);
+      this.band=(this.band+1)%10;
+      this.untilMix=max(0,this.untilMix+.18/10);
     }
     const pin=hand?.down&&hand.moved&&hand.selected;
     for(const g of this.groups){
       const particles=g.list;
       // Passes far outside the focal volume sample the water less often.
       // In between solves their velocity still transports them every frame.
-      const at=24*now+g.seed;
-      if(abs(depthDelta(g.z,focus))>659&&Math.floor(at)===Math.floor(at-24*dt)){
+      const range=abs(depthDelta(g.z,focus));
+      const cadence=range<1700?24:range<3300?16:11;
+      const at=cadence*now+g.seed;
+      if(range>659&&Math.floor(at)===Math.floor(at-cadence*dt)){
         g.lag+=dt;
         for(const p of particles){
           p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;p.timer-=dt;
@@ -893,34 +926,34 @@ class Matter {
   // Render background pockets through the widening field of view. The
   // world coordinates are fixed, even when the eye passes through focus.
   outskirts(frame,cam,g,z,k,transmission){
-    const elements=g.view.edges;
+    if(!g.view.edges.length)return;
+    const elements=g.view.layers[Math.floor(z/SLICE)];
     const width=(frame.clipX/k)*(1+z/LENS)+abs(z*cam.tiltX)+140;
     const height=(frame.clipY/k)*(1+z/LENS)+abs(z*cam.tiltY)+140;
-    const X=g.x-cam.x,Y=g.y-cam.y;
     for(let i=0;i<elements.length;i++){
       const {region:t,end}=elements[i];
       if(z<t.at)break;
       if(z>=end||abs(t.a)>width+HALF_X||abs(t.b)>height+HALF_Y)continue;
-      const dx=X+t.dx,dy=Y+t.dy;
+      const dx=t.sx*g.x-cam.x+t.dx,dy=t.sy*g.y-cam.y+t.dy;
       const a=dx-WIDTH*Math.round(dx/WIDTH),b=dy-HEIGHT*Math.round(dy/HEIGHT);
       const rx=a+t.a,ry=b+t.b;
       if(abs(rx)>width||abs(ry)>height)continue;
       const blend=1-smooth(.84,1,max(abs(a)/HALF_X,abs(b)/HALF_Y));
       if(blend<.001)continue;
-      const loss=transmission*blend*smooth(143,398,z)*(1-smooth(end*.67,end,z));
+      const loss=transmission*blend*smooth(143,398,z)*smooth(t.at,t.at+243,z)*(1-smooth(end*.67,end,z));
       if(loss<.006)continue;
       for(const p of g.list){
         const depth=z+(p.z-g.z),scale=k*projectZ(depth),r=p.r*scale;
-        if(r<.58*k||depth>FAR)continue;
-        const x=(rx+(p.x-g.x)+depth*cam.tiltX)*scale;
-        const y=(ry+(p.y-g.y)+depth*cam.tiltY)*scale;
+        if(r<.218*k||depth>FAR)continue;
+        const x=(rx+t.sx*(p.x-g.x)+depth*cam.tiltX)*scale;
+        const y=(ry+t.sy*(p.y-g.y)+depth*cam.tiltY)*scale;
         const margin=r*3.94+4.15*k+1.6;
         if(abs(x)>frame.clipX+margin||abs(y)>frame.clipY+margin)continue;
         frame.opacity=loss;
         const advance=p.vz/(LENS+depth);
-        frame.vx=.79*(scale*(p.vx+p.vz*cam.tiltX)-x*advance);
-        frame.vy=.79*(scale*(p.vy+p.vz*cam.tiltY)-y*advance);
-        frame.atom(x,y,r,p.ex,p.ey,p.scale,depth);
+        frame.vx=.79*(scale*(t.sx*p.vx+p.vz*cam.tiltX)-x*advance);
+        frame.vy=.79*(scale*(t.sy*p.vy+p.vz*cam.tiltY)-y*advance);
+        frame.atom(x,y,r,p.ex,p.ey*t.sx*t.sy,p.scale,depth);
       }
     }
   }
@@ -930,10 +963,26 @@ class Matter {
     frame.clear();frame.pixel=k;
     frame.clipX=width*.5;frame.clipY=height*.5;
     const time=this.time;
-    for(const g of this.groups){
-      const groupZ=forwardDelta(g.z,focus);
-      if(groupZ<NEAR-118||groupZ>FAR+115)continue;
-      const transmission=mix(1,.16+.84*g.light,smooth(142,612,groupZ));
+    // Put the detailed contours first so small points far away require
+    // no contact texture or per-fragment surface solve.
+    const groups=this.groups,far=this.farGroups;
+    const count=groups.length;
+    let end=count;
+    for(let i=0;i<end;i++){
+      const g=i<count?groups[i]:far[i-count];
+      let groupZ;
+      if(i<count){
+        groupZ=forwardDelta(g.z,focus);
+        if(groupZ<NEAR-118||groupZ>FAR+115)continue;
+        if(groupZ>788){
+          far[end-count]=g;g.zView=groupZ;end++;
+          continue;
+        }
+      }else groupZ=g.zView;
+      const water=mix(1,.21+.79*g.light,smooth(142,612,groupZ));
+      const plume=mix(1,.38+1.62*g.view.clarity,smooth(490,2310,groupZ));
+      const haze=1+.46*smooth(335,467,-groupZ);
+      const transmission=water*plume*haze;
       if(groupZ>143)this.outskirts(frame,cam,g,groupZ,k,transmission);
       const reach=g.view.front;
       if(groupZ>reach)continue;
@@ -956,7 +1005,7 @@ class Matter {
         const x=(ux-ox+z*cam.tiltX)*scale,y=(uy-oy+z*cam.tiltY)*scale;
         const margin=3.65*radius+1.6+(z< -80?max(0,scale-1.032*k)*106:4.15*k);
         if(abs(x)>width*.5+margin||abs(y)>height*.5+margin)continue;
-        if(z>590&&radius<k*.58)continue;
+        if(z>590&&radius<k*.218)continue;
         // Project the actual velocity, including foreshortening, so
         // only the edge travelling through this pixel needs filtering.
         const advance=p.vz/(LENS+z);
@@ -969,6 +1018,7 @@ class Matter {
         this.body(frame,g,p,x,y,z,radius,time);
       }
     }
+    far.length=end-count;
     frame.neighbours();
   }
 }
@@ -1016,17 +1066,21 @@ function optics(z,radius2,k,out,r=12*k){
   const close=max(0,mag-1.052+.011*oblique);
   const distant=max(0,.951+.012*oblique-mag);
   const spread=84*distant*distant/(distant+.148);
-  const cap=2.22*r/k+3.5;
+  // Preserve the blur through the middle distance. Farther out, the
+  // apparent diameter of each scattering patch contracts in perspective.
+  const scale=r/k;
+  const mid=smooth(360,1260,z),far=smooth(1110,4550,z);
+  const cap=mix(mix(2.22*scale+3.5,1.32*scale+1.045,mid),.98*scale+.72,far);
   const back=spread*cap/sqrt(spread*spread+cap*cap);
   out.circle=(84*close*close/(close+.168)+back)*k*(1+.105*oblique);
   const strength=smooth(2.3,9.1,r/(k*mag));
   out.gain=(1-smooth(1.79,3.056,mag))
     *(.37+.63*smooth(1.72,6.4,r/(k*mag)))
     *mix(1,.73+.27*strength,smooth(1.29,2.02,mag))
-    *mix(.31+.13*smooth(.2,.72,mag),1,smooth(.48,.949,mag))
-    *mix(1,.35+.65*strength,smooth(124,532,z))
-    *mix(1,smooth(.58,1.068,r/k),smooth(495,1100,z))
-    *(1-.34*smooth(1500,4900,z))*(1-smooth(5480,FAR,z));
+    *mix(.342+.114*smooth(.2,.72,mag),1,smooth(.48,.949,mag))
+    *mix(1,.413+.587*strength,smooth(124,532,z))
+    *mix(1,smooth(.218,.49,r/k),smooth(495,1100,z))
+    *(1-.145*smooth(1200,5850,z))*(1-smooth(10340,FAR,z));
   out.soft=smooth(.18,1.055,out.circle/r);
   out.shade=smooth(1.34,1.85,mag);
 }
@@ -1061,7 +1115,9 @@ void main(){
   float close=max(0.,mag-1.052+.011*oblique);
   float distant=max(0.,.951+.012*oblique-mag);
   float spread=84.*distant*distant/(distant+.148);
-  float cap=2.22*r/pixel+3.5;
+  float scale=r/pixel;
+  float mid=smoothstep(360.,1260.,z),farMix=smoothstep(1110.,4550.,z);
+  float cap=mix(mix(2.22*scale+3.5,1.32*scale+1.045,mid),.98*scale+.72,farMix);
   float back=spread*cap*inversesqrt(spread*spread+cap*cap);
   float coc=(84.*close*close/(close+.168)+back)*pixel*(1.+.105*oblique);
   float soft=smoothstep(.18,1.055,coc/r);
@@ -1073,10 +1129,10 @@ void main(){
   float gain=(1.-smoothstep(1.79,3.056,mag))
     *(.37+.63*smoothstep(1.72,6.4,r/(pixel*mag)))
     *mix(1.,.73+.27*strength,smoothstep(1.29,2.02,mag))
-    *mix(.31+.13*smoothstep(.2,.72,mag),1.,smoothstep(.48,.949,mag))
-    *mix(1.,.35+.65*strength,smoothstep(124.,532.,z))
-    *mix(1.,smoothstep(.58,1.068,r/pixel),smoothstep(495.,1100.,z))
-    *(1.-.34*smoothstep(1500.,4900.,z))*(1.-smoothstep(5480.,6912.,z));
+    *mix(.342+.114*smoothstep(.2,.72,mag),1.,smoothstep(.48,.949,mag))
+    *mix(1.,.413+.587*strength,smoothstep(124.,532.,z))
+    *mix(1.,smoothstep(.218,.49,r/pixel),smoothstep(495.,1100.,z))
+    *(1.-.145*smoothstep(1200.,5850.,z))*(1.-smoothstep(10340.,12672.,z));
   eye=vec4(coc,gain*motion.z,soft,oblique);
   float anis=length(form.xy);
   float bound=wash?r*(1.12+1.7*anis)+coc+1.6:locationR.w*(1.81+3.*anis)+1.36;
@@ -1200,7 +1256,7 @@ void main(){
 }`;
 // Tile index for contacts between flat marks at similar depths.
 class Projection {
-  constructor(capacity=32768){
+  constructor(capacity=40960){
     this.capacity=capacity;
     this.points=new Float32Array(capacity*8);
     this.motion=new Float32Array(capacity*4);
@@ -1216,13 +1272,14 @@ class Projection {
     this.binned=false;
     this.clear();
   }
-  clear(){this.n=0;this.opacity=1;}
+  clear(){this.n=0;this.sharp=0;this.opacity=1;}
   atom(x,y,r,a,b,weight,depth,size=r,primary=1){
     if(weight<.0001||r<.067)return;
     const bound=r*1.93*(1+Math.sqrt(a*a+b*b)*1.28);
     const margin=primary?bound+1.6+(depth< -36?max(0,projectZ(depth)-1.032)*106*this.pixel:depth>36?r*1.68+4.15*this.pixel:0):bound;
     if(Math.abs(x)>this.clipX+margin||Math.abs(y)>this.clipY+margin||this.n>=this.capacity)return;
     const id=this.n++,i=8*id;
+    if(depth<655)this.sharp=this.n;
     this.motion[id*4]=this.vx;this.motion[id*4+1]=this.vy;this.motion[id*4+2]=this.opacity;this.motion[id*4+3]=primary;
     const list=this.points;
     list[i]=x;list[i+1]=y;list[i+2]=size;list[i+3]=r;
@@ -1248,9 +1305,9 @@ class Projection {
     if(this.binned)return;
     // Index the full support of each kernel. A variable cell size
     // makes the broad phase cheap in both a sparse close-up and a wide shot.
-    const {points:p,bounds:b,n,head,seen,clipX,clipY}=this;
+    const {points:p,bounds:b,sharp:n,head,seen,clipX,clipY}=this;
     let {cellID,next}=this;
-    const density=clamp(Math.floor(Math.sqrt(n)*1.04),12,219);
+    const density=clamp(Math.floor(Math.sqrt(n)*1.56),12,219);
     const f=density/max(clipX*2,clipY*2);
     const columns=Math.ceil(clipX*2*f),rows=Math.ceil(clipY*2*f);
     head.fill(-1,0,columns*rows);seen.fill(-1,0,n);
@@ -1382,10 +1439,12 @@ class Light {
     gl.bindTexture(gl.TEXTURE_2D,this.data);
     gl.bindVertexArray(this.vao);
     if(frame.n){
-      gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,512,Math.ceil(frame.n/256),gl.RGBA,gl.FLOAT,frame.points);
+      if(frame.sharp){
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,512,Math.ceil(frame.sharp/256),gl.RGBA,gl.FLOAT,frame.points);
+        upload(this.links,frame.ids,32*frame.sharp);
+        upload(this.length,frame.count,frame.sharp);
+      }
       upload(this.pos,frame.points,8*frame.n);
-      upload(this.links,frame.ids,32*frame.n);
-      upload(this.length,frame.count,frame.n);
       upload(this.speed,frame.motion,4*frame.n);
       gl.uniform2f(g.span,cam.width,cam.height);
       gl.uniform1f(g.lens,LENS);
@@ -1393,7 +1452,7 @@ class Light {
       gl.uniform1f(g.pixel,pixel);
       gl.uniform3f(g.travel,(cam.pivot?.x||0)*LENS*pixel,(cam.pivot?.y||0)*LENS*pixel,clamp(cam.velocity||0,-680,680));
       gl.uniform1i(g.wash,0);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.n);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.sharp);
       gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR);
       gl.uniform1i(g.wash,1);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.n);
