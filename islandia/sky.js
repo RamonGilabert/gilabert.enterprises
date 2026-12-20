@@ -25,6 +25,23 @@
   const capacity = 960, stepSize = .009, lookback = 48;
   const columns = 64, rows = Math.ceil((capacity + lookback) / columns);
 
+  const hashSource = `
+    float hash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+  `;
+
+  // Round the final colour once, at display resolution. Stagger the
+  // thresholds so all three channels don't jump together in a gradient.
+  const displaySource = `
+    vec4 displayPixel(vec3 color, float threshold) {
+      vec3 dither = fract(threshold + vec3(1./3., 0., 2./3.)) - .5;
+      return vec4(color + dither/255., 1.);
+    }
+  `;
+
   // The same projection locates each pixel, the brush and the birth of
   // a new sheet. Contact coordinates are constant across the triangle,
   // so only the vertex stage needs to project them.
@@ -38,11 +55,7 @@
     varying vec4 v_seed0, v_seed1, v_seed2;
     varying vec4 v_seed3, v_seed4, v_seed5;
 
-    float hash(vec2 p) {
-      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-      p3 += dot(p3, p3.yzx + 33.33);
-      return fract((p3.x + p3.y) * p3.z);
-    }
+    ${hashSource}
     float noise(vec2 p) {
       vec2 i = floor(p), f = fract(p);
       f = f * f * (3.0 - 2.0 * f);
@@ -416,7 +429,8 @@
       v_seed5 = seedAtBirth(u_seed5);
     }
   `;
-  const skySource = fieldSource + `
+  const skySource = fieldSource + displaySource + `
+    uniform float u_composite;
     uniform vec2 u_resolution;
     uniform sampler2D u_sheet, u_samples;
     uniform float u_drawing;
@@ -653,8 +667,18 @@
       gl_FragColor = vec4(green,cool,v_history.xy);
       #else
       color = 1. - exp(-(color+emission)*edge);
-      color += (hash(gl_FragCoord.xy+13.7)-.5)*(3.9/255.);
-      gl_FragColor = vec4(color,1.);
+      float threshold = hash(gl_FragCoord.xy+13.7);
+      if (u_composite > .5) {
+        // Keep the brightness lost in the 8-bit sky texture in its
+        // unused alpha channel. It interpolates with the colour so the
+        // enlarged sky doesn't magnify the rounding pattern.
+        vec3 rgb = color*255.;
+        vec3 rounded = floor(rgb + threshold);
+        float residual = dot(rgb-rounded, vec3(.2126,.7152,.0722));
+        gl_FragColor = vec4(rounded/255., .5+.5*residual);
+      } else {
+        gl_FragColor = displayPixel(color, threshold);
+      }
       #endif
     }
   `;
@@ -777,9 +801,15 @@
   `;
   const screenFragment = `
     precision highp float;
-    uniform sampler2D u_sky;
+    uniform highp sampler2D u_sky;
     varying highp vec2 v_uv;
-    void main() { gl_FragColor = texture2D(u_sky, v_uv); }
+    ${hashSource}
+    ${displaySource}
+    void main() {
+      vec4 sky = texture2D(u_sky, v_uv);
+      float residual = 2.*sky.a-1.;
+      gl_FragColor = displayPixel(sky.rgb + residual/255., hash(gl_FragCoord.xy+13.7));
+    }
   `;
   let textureWidth, textureHeight;
   let screen, texture, framebuffer, skyWidth = 0, skyHeight = 0, composite = false;
@@ -1137,7 +1167,7 @@
   function initialize() {
     screen = texture = framebuffer = null;
     skyWidth = skyHeight = 0;
-    sky = link(vertexSource, skySource, 'a_position', skyUniforms);
+    sky = link(vertexSource, skySource, 'a_position', [...skyUniforms,'u_composite']);
     gl.useProgram(sky.program);
     gl.uniform1i(sky.u_sheet, 0);
     gl.uniform1i(sky.u_samples, 1);
@@ -1177,6 +1207,7 @@
       clearInput();
     }
     gl.useProgram(sky.program);
+    gl.uniform1f(sky.u_composite, composite ? 1 : 0);
     gl.uniform2f(sky.u_resolution, w, h);
     gl.uniform2f(sky.u_frame, w * visibleX, h * visibleY);
     gl.useProgram(stars.program);

@@ -183,6 +183,8 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       const [w, h] = program.u_resolution;
       assert(w > 0 && h > 0 && w * h <= skyBudget + 3000, 'Aurora stays within its rendering budget');
       assert.deepEqual(viewport, [w, h], 'Viewport matches the sky uniforms');
+      assert.equal(program.u_composite, framebuffer ? 1 : 0,
+        'Only an intermediate sky texture stores its brightness correction in alpha');
       if (w === canvas.width && h === canvas.height) {
         assert.equal(framebuffer, null, 'Matching resolutions skip the framebuffer');
       } else {
@@ -210,7 +212,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       assert(x >= 0 && x <= 1 && y >= 0 && y <= 1, 'Contact is inside the visible frame');
       assert(gain >= 0 && gain <= (reduced ? 0.12 : 0.32), 'Illumination stays within its limit');
       assert(radius > 0, 'The falloff radius is positive');
-      assert.deepEqual(Object.keys(sky).sort(), ['attribute', 'u_frame', 'u_intro', 'u_resolution', 'u_time'],
+      assert.deepEqual(Object.keys(sky).sort(), ['attribute', 'u_composite', 'u_frame', 'u_intro', 'u_resolution', 'u_time'],
         'Illumination and temporary auroras leave the ambient sky free of displacement and global gain');
       draws.push({curve, time: sky.u_time, intro: sky.u_intro, meteors: [], seeds, x, y, gain, radius, history,
         texture: framebuffer?.color, copied: false,
