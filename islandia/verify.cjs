@@ -8,12 +8,14 @@ const markup = fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
 assert(!/<(?:button|footer|input)\b/i.test(markup), 'No visible controls');
 
 function boot({reduced = false, coarse = false, width = 1200, height = 800,
-  extraX = 0, extraY = 0, hz = 60, dpr = 2, complete = true, vertexUnits = 8, historyComplete = true} = {}) {
+  extraX = 0, extraY = 0, hz = 60, dpr = 2, complete = true, vertexUnits = 8,
+  historyComplete = true, half = false, linear = true, renderable = true, halfComplete = true} = {}) {
   let clock = 0, id = 0, lastDraw = -1, program = null;
   let texture = null, framebuffer = null, viewport = [];
   let buffer, map, cleared = false, extra = 0, curve = null;
   let unit = 0, samples;
-  const captures = [], probes = [];
+  const captures = [], probes = [], fieldFormats = [];
+  const halfFloat = 0x8D61;
   const textures = new Set(), framebuffers = new Set();
   const frames = new Map(), draws = [], stars = [], constants = new Map();
   const cssWidth = width + 2 * extraX, cssHeight = height + 2 * extraY;
@@ -30,6 +32,12 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
   const gl = new Proxy({
     getShaderParameter: () => true, getProgramParameter: () => true,
     getParameter: name => name === gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS ? vertexUnits : 0,
+    getExtension(name) {
+      if (name === 'OES_texture_half_float') return half ? {HALF_FLOAT_OES: halfFloat} : null;
+      if (name === 'OES_texture_half_float_linear') return half && linear ? {} : null;
+      if (name === 'EXT_color_buffer_half_float') return half && renderable ? {} : null;
+      return null;
+    },
     getShaderPrecisionFormat: () => ({precision: 23}),
     createShader: () => ({}), createProgram: () => ({}), createBuffer: () => ({}),
     useProgram: active => program = active, getAttribLocation: () => 0,
@@ -69,8 +77,14 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       if (unit === 1) samples = t;
       else texture = t;
     },
-    texImage2D(target, level, format, w, h) {
-      (unit === 1 ? samples : texture).size = [w,h];
+    texImage2D(target, level, format, w, h, border, layout, type) {
+      const image = unit === 1 ? samples : texture;
+      image.size = [w,h];
+      image.type = type;
+      if (h === 320 && w === (coarse ? 384 : 512)) {
+        assert(type === gl.UNSIGNED_BYTE || type === halfFloat);
+        fieldFormats.push(type === halfFloat ? 'half' : 'byte');
+      }
     },
     readPixels() { assert.fail('Light sampling may not stall the CPU'); },
     copyTexSubImage2D(target, level, col, row, x, y, w, h) {
@@ -95,7 +109,8 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     bindFramebuffer: (_, f) => framebuffer = f,
     framebufferTexture2D(target, attachment, type, t) { framebuffer.color = t; },
     checkFramebufferStatus() {
-      const supported = complete && (historyComplete || framebuffer.color.size[0] !== 64);
+      const supported = complete && (historyComplete || framebuffer.color.size[0] !== 64)
+        && (halfComplete || framebuffer.color.type !== halfFloat);
       return supported ? gl.FRAMEBUFFER_COMPLETE : gl.FRAMEBUFFER_UNSUPPORTED;
     },
     getUniformLocation: (_, name) => name,
@@ -274,7 +289,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
   }
   function key(code, name = 'keydown') { listeners[name]({code, key: code === 'Space' ? ' ' : code, preventDefault() {}}); }
   function pause() { key('Space'); }
-  return {canvas, doc, draws, captures, probes, stars, frames, step, event, pause, key, preferReduced, last: () => draws.at(-1)};
+  return {canvas, doc, draws, captures, probes, stars, frames, fieldFormats, step, event, pause, key, preferReduced, last: () => draws.at(-1)};
 }
 
 function quiet(draw) { return draw.gain === 0; }
@@ -308,6 +323,20 @@ assert.equal(boot({width: 390, height: 844, coarse: true, dpr: 4}).canvas.width,
 assert(boot({width: 1024, height: 1366, coarse: true, dpr: 3}).last().copied, 'A large tablet upscales the sky');
 const fallback = boot({complete: false});
 assert(!fallback.last().copied && fallback.last().starCount > 0, 'An incomplete framebuffer falls back to a direct draw');
+for (const [support, formats] of [
+  [{half: true}, ['half']],
+  [{half: false}, ['byte']],
+  [{half: true, linear: false}, ['byte']],
+  [{half: true, renderable: false}, ['byte']],
+  [{half: true, halfComplete: false}, ['half', 'byte']],
+]) {
+  const app = boot(support);
+  assert.deepEqual(app.fieldFormats, formats, 'Use a filterable, renderable stroke texture');
+  app.event('pointerdown', 100, 300);
+  app.event('pointermove', 380, 350);
+  app.step(2);
+  assert(app.last().curve && app.probes.length, 'Both field formats support drawing and picking up light');
+}
 const busy = boot({hz: 30});
 const firstResolution = busy.last().resolution;
 busy.step(180);

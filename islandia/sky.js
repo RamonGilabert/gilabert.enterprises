@@ -162,7 +162,10 @@
       float inside = begin*end*(.24+.35*gaussian(q/.32)+.22*gaussian((1.-q)/.32));
       // Spread the light where projection compresses a steep edge.
       float compressed = 1.-smoothstep(.085,.17,right-left);
-      float depth = 1.06+(.50+.55*compressed)*smoothstep(.50,1.02,q);
+      float steep = smoothstep(.50,1.02,q);
+      float narrow = 1.-smoothstep(.45,1.17,u_frame.x/u_frame.y);
+      float depth = 1.06+(.50+.55*compressed+.48*narrow)*steep;
+      nearEdge *= 1.-.14*steep*narrow;
 
       float west = bank.west;
       float s = u + .253 - bank.westX;
@@ -178,7 +181,7 @@
     }
 
   `;
-  // Lay down a low-resolution map of the four layers of a drawn sheet.
+  // Accumulate a stroke as density in the same field as the ambient sky.
   // A segment contributes its length in the field, independent of event
   // rate. The sky shader resolves the fine structure at sky resolution.
   const trailVertex = fieldSource + `
@@ -302,18 +305,18 @@
       // visible rim. A nearby curtain can pick it up before edges cross.
       float pocket = pocketAt(point.x+.014*(air.z-.5),point.y,dt);
       float crosswind = (.18-.34*smoothstep(-.16,.15,point.x))*turn;
-      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light+.006*held;
+      float width = .0132+.0028*steep+.0028*settle+.0021*joined+.0015*light+.005*held;
       float height = .48+.36*life+.22*crown+.065*settle+.13*light+.17*pocket;
       // Let the taller rays open gently behind the contact.
       if (u_still < .5) {
         height *= 1.-.19*held;
         crosswind += .044*(pocket-.5)*smoothstep(.04,1.52,age);
       }
-      vec2 offset = vec2(a_span.x*6.8*width, (.205+.575*a_span.y)*height);
+      vec2 offset = vec2(a_span.x*9.*width, (.205+.575*a_span.y)*height);
       v_local = vec2(offset.x/width, offset.y/height);
       offset.x += crosswind*offset.y;
-      vec4 across = ((stepUV.x-crosswind*stepUV.y)*.56419/width) / vec4(1.,1.13,1.24,3.25);
-      vec4 up = (stepUV.y/height) / vec4(.049,.166,.241,.397);
+      vec4 across = ((stepUV.x-crosswind*stepUV.y)*.56419/width) / vec4(1.,1.18,1.5,4.45);
+      vec4 up = (stepUV.y/height) / vec4(.054,.177,.248,.437);
       vec4 mass = sqrt(across*across + up*up);
 
       // Veils are visible before the lower lip forms. Patches gather
@@ -372,22 +375,24 @@
     varying vec3 v_fold;
     void main() {
       float x = v_local.x, y = v_local.y;
-      vec4 dx = x / vec4(1.,1.13,1.24,3.25);
-      vec4 dy = (y-vec4(.0,.066,.152,.051)) / vec4(.023,.148,.211,.271);
+      // A ray has a single foot, even where the stroke turns back on
+      // itself. The dense part of the fold opens into the same plume.
+      float fold = smoothstep(.04,1.,v_fold.y+.42*v_fold.z);
+      float h = y - v_fold.x*fold;
+      vec4 dx = x / vec4(1.,1.18,1.5,4.45);
+      float up = max(0.,h);
+      float down = min(0.,h);
+      float spread = .039-.014*fold;
+      vec4 dy = vec4(h/spread, up/.167+down/.057, up/.252+down/.069, (h-.04)/.306);
       vec4 density = exp(-dx*dx-dy*dy);
-      density.g *= smoothstep(-.070,.024,y);
-      density.b *= smoothstep(-.024,.18,y);
-      // A quieter fold rises inside a few banks. Keep its leading edge
-      // soft and let the taller rays fill in behind it.
-      float lip = (y-v_fold.x)/(.018+.014*(1.-v_fold.y));
-      float silk = exp(-.91*x*x-lip*lip);
-      float fold = clamp(.06+.71*v_fold.y+.37*v_fold.z,0.,1.);
-      density.r = mix(density.r,1.19*silk,fold);
-      density.g += .39*silk*fold;
-      float delay = v_rise.y + max(0.,y)*(.89-.3*v_fold.z);
-      density.gb *= .57+.43*smoothstep(delay,delay+.79,v_rise.x);
-      density.a *= smoothstep(-.37,-.12,y);
-      // Leave headroom for overlapping rays in the 8-bit map.
+      float altitude = smoothstep(.0,.206,h);
+      float delay = v_rise.y + up*(.84-.27*v_fold.z);
+      float arrival = .57+.43*smoothstep(delay,delay+.79,v_rise.x);
+      density.r *= .81+.36*fold;
+      density.g *= (1.-.36*altitude)*arrival;
+      density.b *= (.08+.92*altitude)*arrival;
+      // A single continuous footprint shares energy with nearby rays.
+      density.a *= smoothstep(-.37,-.13,y)*(1.-smoothstep(6.,9.,abs(x)));
       gl_FragColor = v_mass * density * vec4(.50,.77,1.,1.);
     }
   `;
@@ -432,7 +437,8 @@
   const skySource = fieldSource + displaySource + `
     uniform float u_composite;
     uniform vec2 u_resolution;
-    uniform sampler2D u_sheet, u_samples;
+    uniform highp sampler2D u_sheet;
+    uniform sampler2D u_samples;
     uniform float u_drawing;
     uniform float u_intro;
 
@@ -471,122 +477,113 @@
       float a = tap.z - lag;
       return -tap.w * spread * smoothstep(-.14,.66,a) * (1.-smoothstep(.69,4.22,a));
     }
-    float warmth, sharedRays;
-    // A current travels through irregular pockets of fine rays. All
-    // layers at the same magnetic longitude catch it at the same time.
-    float current(vec2 field, float t, float eddy) {
+    // Evaluate the magnetic field once. Every fold crossing this pixel
+    // uses the same fine rays, including light from a finger or a tap.
+    float warmth, pocket, veil, mist, strands, detail;
+    void current(vec2 field, float t, float eddy) {
       float dt = t-6.12;
+      float y = field.y;
       float ribbon = field.x + .014*(eddy-.5);
-      float pocket = pocketAt(ribbon,field.y,dt);
-      float fine = noise(vec2(105.*ribbon-2.6*dt,field.y*3.36+1.21*dt));
-      sharedRays = (fine-.5)*(.37+.26*pocket);
-      return .71 + .62*smoothstep(.14,.87,pocket);
+      pocket = pocketAt(ribbon,y,dt);
+      float arc = ribbon + .014*(pocket-.5) + .009*sin(7.*y+11.*ribbon+.54*t);
+      veil = noise(vec2(17.6*arc-.25*t, y*2.7+.16*t));
+      mist = noise(vec2(38.5*arc+.38*t, y*4.2+.59*veil));
+      float thread = arc+.007*(mist-.5)+.006*(veil-.5);
+      strands = noise(vec2(115.*thread-1.32*dt,y*5.65+.62*t+.38*mist));
+      float fine = noise(vec2(259.*thread+1.33*t,y*7.6+.82*veil));
+      float tuft = smoothstep(.26,.77,.44*veil+.32*pocket+.24*mist);
+      detail = (.31*(mist-.5)+.51*(strands-.5)+.31*(fine-.5))*(.50+.76*tuft);
     }
-
-    // Fine filaments resolve in small groups, with gaps of diffuse light.
-    float hair(float arc, float z, float veil, float t) {
-      return noise(vec2(arc*239. + t*1.27, z*7.4 + veil*.93));
-    }
-    float threads(float strands, float mist, float fine, float veil) {
-      float bank = .65+.53*veil;
-      return ((strands-.5)*.53 + (fine-.5)*.33 + sharedRays)*bank + (mist-.5)*.39;
-    }
-    float response(float strands, float mist, float veil) {
-      float fiber = smoothstep(.16,.86,.47*strands + .32*mist + .21*veil);
-      vec3 weights = mix(vec3(.16,.34,.50),vec3(.64,.28,.08),fiber);
-      return dot(excitation,weights) * (.24+1.04*fiber);
-    }
-
-    // Fine rays disperse into the body of the sheet with altitude.
-    vec3 curtain(float h, float seed, float scale, float energy, float t) {
-      if (energy <= 0. || h < -1.1*scale || h > 2.9*scale) return vec3(0.);
+    // Store the density of the bright foot, green rays, blue tips and
+    // diffuse light. None of the individual folds has its own colour.
+    vec4 curtain(float h, float seed, float scale, float energy, float t) {
+      if (energy <= 0. || h < -1.1*scale || h > 2.9*scale) return vec4(0.);
       float z = h/scale;
-      float along = seed + t*.014;
-      float pool = noise(vec2(along*7.3 + .23*t, 1.4*z + t*.12 + 1.));
-      float arc = along + .012*(pool-.5) + .016*z*sin(12.*along + t*.68);
-      float veil = noise(vec2(arc*18.-t*.11, z*2.8 + t*.25+.32));
-      float mist = noise(vec2(arc*39.+t*.32, z*5.9 + pool + 2.1));
-      float strands = noise(vec2(arc*111. + t*.58, z*4.9 + veil*.74));
-      float light = .49*pool + .33*veil + .18*mist;
-      float v = z + .022*(veil-.5) + .007*(mist-.5) + .0015*(strands-.5);
-      float height = .116 + .197*light;
-      float softness = .026 + .028*(1.-veil);
-      float body = gaussian(v/mix(softness,height,smoothstep(-.02,.065,v)));
-      float haze = gaussian((v-.058)/.295);
-      float rim = gaussian((v-.007)/(.026+.026*mist));
-      float crest = gaussian((v-.003)/(.016+.022*pool));
-      float fine = hair(arc,z,veil,t);
-      float detail = threads(strands,mist,fine,veil);
-      float diffuse = .245 + 1.23*light*light;
-      float beam = gaussian((v-.084)/.185)*smoothstep(-.036,.024,v);
-      vec3 green = vec3(.065,1.115,.462);
-      vec3 blue = vec3(.049,.47,.50);
-      vec3 color = mix(green,blue,smoothstep(.018,.34,v)) * (body*diffuse*(1.+detail*beam));
-      color += vec3(.265,.70,.32)*rim*(.12 + 1.12*light*light + .27*detail);
-      color += vec3(.215,.39,.20)*crest*smoothstep(.28,.75,.45*pool+.55*veil);
-      color += vec3(.028,.166,.145)*haze*(.39+light);
-      // Denser strands answer first. Finer veils retain the light longer.
-      // Only the rays emit extra light, leaving both the rim and haze alone.
-      if (excitation.x + excitation.y + excitation.z > .0001) {
-        float charge = response(strands,mist,veil);
-        float rays = body * (.36+.88*beam) * (.54+.86*light);
-        color += mix(vec3(.245,1.10,.60),blue,smoothstep(.08,.33,v))*rays*charge;
-      }
-      color *= 1.+warmth*(.70+.25*veil+.33*strands);
-      return color * energy;
+      float pool = noise(vec2(seed*7.3+.332*t,1.4*z+.12*t+1.));
+      float arc = seed+.012*(pool-.5)+.016*z*sin(12.*seed+.85*t);
+      float pleat = noise(vec2(arc*18.+t*.142, z*2.8+.25*t+.32));
+      float light = .49*pool + .32*pleat + .14*veil + .05*mist;
+      float v = z + .024*(pleat-.5)+.006*(veil-.5)+.003*(mist-.5);
+      float height = .094+.237*light;
+      float thickness = .030+.027*(1.-pleat);
+      float column = gaussian(max(0.,v)/height+min(0.,v)/thickness);
+      float hot = gaussian((v-.005)/(.034+.012*(1.-light)));
+      float rim = hot*(.061+.81*light*light+.39*smoothstep(.25,.76,light));
+      float body = column*(.213+1.41*light*light);
+      float high = smoothstep(.023,.315,v);
+      float scatter = gaussian((v-.046)/.310)*(.083+.135*pool);
+      return energy*vec4(rim,1.115*body*(1.-high),.47*body*high,scatter);
     }
 
-    // The narrow part holds a new edge in the dark. The wide part feeds
-    // the existing curtains, retaining their colours and fine structure.
-    vec3 drawnSheet(vec2 field, float t, vec3 resident) {
-      if (u_drawing < .5) return resident;
-      float x = field.x, y = field.y;
-      float pool = noise(vec2(x*8.3+t*.32, y*2.1-.19*t));
-      float arc = x+.016*(pool-.5)+.008*sin(y*8.+x*14.+.67*t);
-      float veil = noise(vec2(arc*19.-.26*t, y*3.2+.18*t));
-      float mist = noise(vec2(arc*43.+t*.41, y*5.3+pool));
-      float strands = noise(vec2(arc*139.+t*.71, y*6.4+veil*.72));
-      float fine = hair(arc,y,veil,t);
-      vec2 uv = sheetUV(field + vec2(.003*(veil-.5),.018*(veil-.5)+.005*(mist-.5)));
-      vec4 layer = texture2D(u_sheet,uv)*vec4(2.,1.30,1.,1.);
-      float light = .50*pool+.32*veil+.18*mist;
-      float detail = threads(strands,mist,fine,veil)*(.64+.30*veil);
-      float overlap = 1.-exp(-4.8*max(0.,resident.g-.024));
-      float fan = smoothstep(.16,.85,.52*veil+.32*mist+.16*strands);
-      vec3 edge = vec3(.50,1.48,.728)*layer.r*(.39+1.32*light*light+.21*mist+.34*detail);
-      vec3 body = vec3(.058,1.09,.49)*layer.g*(.158+1.20*light*light+.115*fan)*(1.+.98*detail);
-      vec3 rays = vec3(.040,.50,.48)*layer.b*(.13+.79*light*light+.09*fan)*(1.+.68*detail);
-      vec3 haze = vec3(.021,.108,.10)*(.17*layer.a+.41*layer.b)*(.37+light);
-      float charge = response(strands,mist,veil);
-      vec3 fresh = (edge*(1.+.52*overlap) + body + rays + haze)*(1.+warmth*(.78+.37*strands));
-      fresh += vec3(.22,1.,.55)*charge*(layer.g+.4*layer.b)*max(0.,.6+detail);
-      fresh *= (1.-.81*overlap)/(1.+.34*fresh.g);
+    float focus(vec4 d) { return d.r+d.g+d.b; }
 
-      // Follow the neighbouring rays beyond the painted edge. The fourth
-      // channel dissipates last, so the final light belongs to the sky.
-      vec2 side = vec2(.038,.022*(pool-.5));
-      vec2 lift = vec2(.006*(veil-.5),.076);
-      float carry = .32*layer.a+.21*(texture2D(u_sheet,uv-side).a+texture2D(u_sheet,uv+side).a)
-                  + .14*texture2D(u_sheet,uv-lift).a+.12*texture2D(u_sheet,uv+lift).a;
-      float deposit = carry*2.15 + .35*layer.g + .24*layer.b + .21*layer.r;
-      vec3 received = resident * deposit / (.66+.53*deposit+.83*resident.g);
-      received *= .96+.39*sharedRays;
-      return resident + received + fresh;
+    // Crossings feed light into the profile already present. The edge of
+    // an incoming fold loses definition first, leaving the long rays.
+    vec4 joinLight(vec4 sky, vec4 incoming, float spill) {
+      float present = focus(sky)+.32*sky.a;
+      float incomingLight = focus(incoming);
+      float overlap = 1.-exp(-5.1*present);
+      float deposit = spill + .48*incomingLight;
+      float gain = deposit/(.72+1.52*deposit+.94*present);
+      incoming *= (1.-vec4(.96,.79,.68,.83)*overlap)/(1.+.49*incomingLight);
+      return sky*(1.+gain)+incoming;
+    }
+
+    vec4 drawnSheet(vec2 field, vec4 resident) {
+      if (u_drawing < .5) return resident;
+      vec2 uv = sheetUV(field+vec2(.002*(veil-.5),.014*(veil-.5)+.004*(mist-.5)));
+      vec4 stroke = texture2D(u_sheet,uv)*vec4(2.,1.30,1.,1.);
+      float light = .55*veil+.29*mist+.16*pocket;
+      // Sparse light disperses. Keep the fine structure in the dense
+      // core and avoid stamping a separate pattern on every faint tail.
+      float local = stroke.r+.71*stroke.g+.51*stroke.b;
+      float density = mix(.515,.18+1.59*light*light,local/(.21+local));
+      // Where rays overlap in the stroke map the foot recedes into the
+      // combined glow. Limit the buildup before resolving the colour.
+      float share = 1./(1.+.53*stroke.g+.76*stroke.b+1.11*stroke.a);
+      float rim = 1.55*stroke.r*(.22+.96*density)*(.11+.89*share);
+      float body = 1.26*stroke.g*density*(.67+.52*share);
+      float tips = .438*stroke.b*density*(.51+.73*share);
+      float scatter = (.029*stroke.a+.045*stroke.b+.08*stroke.g)*(.48+.68*share);
+      return joinLight(resident,vec4(rim,body,tips,scatter),1.81*stroke.a);
+    }
+
+    // Resolve the combined density once. In the faint outer light,
+    // the fine filaments give way gradually to one smooth glow.
+    vec3 radiance(vec4 d) {
+      float strength = focus(d);
+      float clear = smoothstep(.029,.365,strength);
+      float group = smoothstep(.14,.87,pocket)-.5;
+      float foot = smoothstep(.038,.42,d.r/(strength+.04));
+      float fibers = clear*detail*(1.-.49*foot);
+      float body = d.g*(1.+fibers);
+      float high = d.b*(1.+.69*fibers);
+      float bright = d.r*(1.+.39*fibers);
+      vec3 color = vec3(.465,1.,.443)*bright + vec3(.055,1.,.44)*body
+                 + vec3(.081,1.,.993)*high;
+      if (excitation.x + excitation.y + excitation.z > .0001) {
+        float fiber = smoothstep(.16,.86,.47*strands+.32*mist+.21*veil);
+        vec3 weights = mix(vec3(.16,.34,.50),vec3(.64,.28,.08),fiber);
+        float charge = dot(excitation,weights)*(.24+1.04*fiber);
+        color += charge*(vec3(.43,1.93,1.05)*body+vec3(.14,1.33,1.42)*high);
+      }
+      color *= (1.+warmth*(.71+.32*veil+.21*strands))*(1.+(.11+.57*clear)*group);
+      return color + vec3(.133,1.,.875)*d.a/(1.+1.17*d.a);
     }
 
     // A tap starts a sheet at a fixed position in the magnetic field.
     // Its two ends develop at different speeds, then thin out separately.
-    vec3 newSheet(vec2 field, vec4 seed, float t) {
+    vec4 newSheet(vec2 field, vec4 seed, float t) {
       float age = seed.z;
-      if (age < 0. || seed.w < 0.) return vec3(0.);
+      if (age < 0. || seed.w < 0.) return vec4(0.);
       float phase = seed.w;
       float wind = phase + .65*t;
       float side = sin(phase) < 0. ? -1. : 1.;
       float s = side*(field.x-seed.x) + .021*sin(age*.47);
       float d = (sqrt(s*s+.00016)-.0126) * mix(1.38,.87,smoothstep(-.04,.04,s));
-      if (d > .31) return vec3(0.);
+      if (d > .31) return vec4(0.);
       float start = d*(5.2+.87*cos(phase));
-      if (age < start) return vec3(0.);
+      if (age < start) return vec4(0.);
       float base = seed.y + .085*(1.-smoothstep(0.,.23,seed.y)) - .038*smoothstep(.82,1.,seed.y);
       float lip = base-.066 + .032*sin(wind+age*.29)
                 + (.53+.29*cos(phase))*s + 3.8*s*s + 9.4*s*s*s
@@ -614,7 +611,7 @@
       vec2 field = project(uv,t,air);
       float x = air.x, longWave = air.y, eddy = air.z, twist = air.w;
       float u = field.x, v = field.y;
-      float lightOn = current(field,t,eddy);
+      current(field,t,eddy);
       #ifdef PROBE
       excitation = vec3(0.);
       #else
@@ -626,7 +623,7 @@
                   + feed(field,d)+feed(field,e)+feed(field,f);
       warmth = pulse/(1.+.4*pulse);
       Folds r = folds(u,x,banksAt(t));
-      vec3 aurora = curtain(v-r.front.x,r.arc.x,r.depth,r.frontLight.x,t)
+      vec4 aurora = curtain(v-r.front.x,r.arc.x,r.depth,r.frontLight.x,t)
                   + curtain(v-r.front.y,r.arc.y,.70,r.frontLight.y,t)
                   + curtain(v-r.front.z,r.arc.z,.88,r.frontLight.z,t)
                   + curtain(v-r.sides.x,u+1.31,1.17,r.sideLight.x,(t-5.68)*.72)
@@ -634,9 +631,9 @@
                   + curtain(v-r.sides.z,u+8.7,.83,r.sideLight.z,t*.51);
 
       // Young sheets appear behind the brighter, established folds.
-      vec3 young = newSheet(field,a,t)+newSheet(field,b,t)+newSheet(field,c,t)
+      vec4 young = newSheet(field,a,t)+newSheet(field,b,t)+newSheet(field,c,t)
                  + newSheet(field,d,t)+newSheet(field,e,t)+newSheet(field,f,t);
-      aurora += young/(1.+1.8*aurora.g+.45*young.g);
+      aurora = joinLight(aurora,young,0.);
       // A long exposure softens the farthest part of each veil.
       float cloud = noise(vec2(6.*x,4.*y)+t*.04);
       float vapor = noise(vec2(24.*x,16.*y)+cloud*2.);
@@ -659,7 +656,7 @@
       float opening = .53*longWave+.29*eddy+.18*cloud;
       float reveal = smoothstep(.035+.27*opening,.72+.28*opening,u_intro);
       // Drawing can begin before the surrounding sky has lit up.
-      vec3 emission = drawnSheet(field,t,aurora*reveal)*lightOn*decay*transmission;
+      vec3 emission = radiance(drawnSheet(field,aurora*reveal))*decay*transmission;
       #ifdef PROBE
       // Store the light alone, before the sky, stars and dithering.
       float green = 1.-exp(-emission.g*edge);
@@ -1083,12 +1080,19 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     mapWidth = coarsePointer.matches ? 384 : 512;
     mapHeight = 320;
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, mapWidth, mapHeight, 0,
-      gl.RGBA, gl.UNSIGNED_BYTE, null);
+    // Accumulate weak contributions before rounding. The byte fallback
+    // uses the same density scale on WebGL devices without a float target.
+    const half = gl.getExtension('OES_texture_half_float');
+    const linear = half && gl.getExtension('OES_texture_half_float_linear');
+    const renderable = linear && gl.getExtension('EXT_color_buffer_half_float');
     mapFrame = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, mapFrame);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mapTexture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+    function allocate(type) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, mapWidth, mapHeight, 0, gl.RGBA, type, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mapTexture, 0);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    }
+    if (!(renderable && allocate(half.HALF_FLOAT_OES)) && !allocate(gl.UNSIGNED_BYTE)) {
       gl.deleteFramebuffer(mapFrame);
       mapFrame = null;
     }
