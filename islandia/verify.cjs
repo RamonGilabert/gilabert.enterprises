@@ -36,7 +36,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
     bindAttribLocation(p, slot, name) {
       if (slot === 0) p.attribute = name;
       else if (slot === 1 && p.attribute === 'a_probe') assert.equal(name, 'a_interval');
-      else assert.equal(name, slot === 1 ? 'a_span' : 'a_life');
+      else assert.equal(name, [null,'a_span','a_life','a_flow'][slot]);
     },
     enableVertexAttribArray(slot) { if (slot > 0) extra |= 1 << slot; },
     disableVertexAttribArray(slot) { if (slot > 0) extra &= ~(1 << slot); },
@@ -49,7 +49,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       }
       if (usage !== gl.DYNAMIC_DRAW) return;
       assert(values.every(Number.isFinite), 'Every point in the uploaded path is finite');
-      assert(values.length <= 960 * 72, 'The path buffer is bounded');
+      assert(values.length <= 960 * 84, 'The path buffer is bounded');
       buffer.path = values.slice();
     },
     clear() { cleared = true; },
@@ -145,7 +145,7 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
       }
       assert.equal(mode, gl.TRIANGLES);
       if (program.attribute === 'a_knot') {
-        assert(extra === 6 && (curve ? !cleared : cleared), 'Clear once before the first segment');
+        assert(extra === 14 && (curve ? !cleared : cleared), 'Clear once before the first segment');
         assert(framebuffers.has(framebuffer), 'The path is rendered offscreen');
         assert.notEqual(texture, framebuffer.color, 'Never sample the active field target');
         assert.deepEqual(viewport, framebuffer.color.size);
@@ -153,16 +153,16 @@ function boot({reduced = false, coarse = false, width = 1200, height = 800,
         assert.equal(program.u_still, reduced ? 1 : 0);
         assert.deepEqual(program.u_frame, [width, height], 'Drawing uses the visible viewport');
         assert(count >= 6 && count % 6 === 0 && first % 6 === 0, 'One quad per sample');
-        assert((first+count) * 12 <= buffer.path.length);
+        assert((first+count) * 14 <= buffer.path.length);
         if (curve) {
           assert.equal(framebuffer.color, map);
           assert.equal(probes.at(-1).previous, curve.count);
-          assert.equal(first * 12, curve.first + curve.count * 72, 'Draw each segment exactly once');
+          assert.equal(first * 14, curve.first + curve.count * 84, 'Draw each segment exactly once');
           assert.equal(buffer.path, curve.points);
           curve.count += count / 6;
         } else {
           map = framebuffer.color;
-          curve = {points: buffer.path, first: first * 12, count: count / 6};
+          curve = {points: buffer.path, first: first * 14, count: count / 6};
         }
         cleared = false;
         return;
@@ -489,10 +489,10 @@ for (const type of ['mouse', 'touch']) {
 function pointsOf(draw) {
   const {points, first, count} = draw.curve;
   return Array.from({length: count}, (_, i) => {
-    const j = first + i * 72;
+    const j = first + i * 84;
     return {x: points[j], y: points[j+1], birth: points[j+2], arc: points[j+3],
       dx: points[j+6], dy: points[j+7], release: points[j+8], phase: points[j+9],
-      slot: points[j+10], history: points[j+11]};
+      slot: points[j+10], history: points[j+11], free: points[j+12], delay: points[j+13]};
   });
 }
 
@@ -587,6 +587,42 @@ for (const [vertexUnits, historyComplete] of [[0,true], [8,false], [8,true]]) {
   assert.equal(app.probes.length, pickup ? 1 : 0);
   assert.equal(points.filter(p => p.history === 1).length, pickup ? 2 : 0);
   if (!pickup) assert(points.every(p => p.history === 0), 'Drawing works without a light history');
+}
+
+// A new contact gradually lets the preceding light join the moving sky.
+// Integrate only time during which that light was free to move.
+for (const hz of [60, 120]) {
+  const app = boot({width: 900, height: 600, hz});
+  app.step(hz*4);
+  app.event('pointerdown',120,190);
+  for (let x = 130; x <= 660; x += 10) {
+    app.event('pointermove',x,190);
+    app.step(hz / 20);
+  }
+  function flow(point, time) {
+    return Math.max(0, (time - point.birth)*point.free - point.delay);
+  }
+  const held = pointsOf(app.last());
+  assert.equal(held.at(-1).free, 0, 'The latest contact stays anchored');
+  const earlier = held.findLast(p => p.arc < held.at(-1).arc - .15);
+  assert.equal(earlier.free, 1, 'Earlier light moves before release');
+  assert(held.every(p => p.free >= 0 && p.free <= 1 && p.delay >= 0),
+    'Motion uses a bounded fraction of time since contact');
+  assert(held.some(p => p.free > .25 && p.free < .75), 'There is a gradual handoff');
+  app.step(hz*5);
+  const now = app.last().time;
+  assert(flow(earlier,now)>5 && flow(held.at(-1),now) === 0);
+  app.event('pointermove',780,290);
+  app.step(hz / 30);
+  const resumed = pointsOf(app.last());
+  for (let i = 0; i < held.length; ++i) {
+    assert(Math.abs(flow(held[i],now)-flow(resumed[i],now)) < .055,
+      'Resuming cannot replay the time spent holding the tip');
+  }
+  app.event('pointerup',780,290);
+  app.step(2);
+  assert.deepEqual(pointsOf(app.last()).slice(0,resumed.length).map(p=>[p.free,p.delay]),
+    resumed.map(p=>[p.free,p.delay]), 'Lifting cannot reset motion already under way');
 }
 
 // Releasing at the tip never moves an already drawn knot, even after
@@ -748,4 +784,4 @@ for (const geometry of [
   app.step(300 - 10);
   checkFirstMeteor(app);
 }
-console.log('PASS: bounded light history, isolated crossings, stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');
+console.log('PASS: drift before lift, stationary tip, continuous resume, bounded light history, isolated crossings, stable curve on lift, release clocks, GPU tap sampling, single shooting stars, native starfield, adaptive sky, framebuffer fallback, 60/120 Hz, no controls, pixel budgets, touch alignment, overscan, local illumination without displacement, temporary auroras, drawing, backtracking, coalesced events, bounded buffers, taps, swipes, release, cancellation, keyboard, pause, visibility, reduced motion.');

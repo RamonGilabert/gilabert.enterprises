@@ -58,6 +58,10 @@
       float span = clamp(.65+.206*u_frame.x/u_frame.y,.807,1.28);
       return .5+(field-vec2(0.,.5))*vec2(.645/span,.54);
     }
+    // Bright groups travel at the same magnetic longitude across veils.
+    float pocketAt(float ribbon, float y, float dt) {
+      return noise(vec2(9.7*ribbon+.94*dt+4.,y*1.25-.83*dt));
+    }
     float skyTime(float seconds) { return 6.12 + (seconds-12.)*.119; }
     vec2 project(vec2 uv, float t, out vec4 air) {
       float aspect = u_frame.x/u_frame.y;
@@ -96,7 +100,13 @@
     };
     float gaussian(float x) { return exp(-x*x); }
     float root(float v) { return sqrt(.5*(v + sqrt(v*v+.001))); }
-    Folds folds(float u, float x, float clock) {
+    // The drawn and ambient curtains use the same moving folds.
+    struct Banks {
+      float t, roll;
+      float left, right, rise, dip;
+      float west, westX, eastX, eastY;
+    };
+    Banks banksAt(float clock) {
       // Broad folds evolve independently of the much finer rays.
       float t = 6.12 + 1.55*(clock-6.12);
       float roll = clock-6.12;
@@ -112,12 +122,25 @@
       float open = .5*(sqrt(spacing*spacing+.0012)-spacing);
       left -= .44*open;
       right += .56*open;
+      float rise = .511 + .063*sin(t*.77) + .023*sin(roll*1.98);
+      float dip = .303 + .041*sin(t*.92) - .035*sin(roll*1.37);
+      float west = t-5.68 + .36*sin(roll*1.47);
+      return Banks(t,roll,left,right,rise,dip,west,.049*sin(west*.75+.27),
+                   .043*cos(t*.6)-.036*sin(roll*1.94),.045*sin(t+1.3));
+    }
+    float westLip(float s, float west) {
+      float lip = .338 + .069*sin(9.*s - .4+west*.72) + .044*cos(22.*s+west*.50);
+      lip += 5.28*s*s + .046*sin(16.*s+.4+west*.79) + .02*sin(27.*s+west*.81);
+      return lip;
+    }
+    Folds folds(float u, float x, Banks bank) {
+      float left = bank.left, right = bank.right;
+      float t = bank.t, roll = bank.roll;
+      float rise = bank.rise, dip = bank.dip;
       float q = (u-left) / (right-left);
       float a = root(q), b = root(1.-q);
       float begin = smoothstep(-.164,.081,q);
       float end = 1. - smoothstep(.92,1.155,q);
-      float rise = .511 + .063*sin(t*.77) + .023*sin(roll*1.98);
-      float dip = .303 + .041*sin(t*.92) - .035*sin(roll*1.37);
       float brim = rise + .164*a + .024*q*q + .35*q*q*q + .033*q*sin(q*6.+t*.4);
       float turn = mix(rise,dip,a/(a+b));
       float tail = dip - .232*b + .074*(1.-q);
@@ -128,15 +151,14 @@
       float compressed = 1.-smoothstep(.085,.17,right-left);
       float depth = 1.06+(.50+.55*compressed)*smoothstep(.50,1.02,q);
 
-      float west = t-5.68 + .36*sin(roll*1.47);
-      float s = u + .253 - .049*sin(west*.75+.27);
-      float lip = .338 + .069*sin(9.*s - .4+west*.72) + .044*cos(22.*s+west*.50);
-      lip += 5.28*s*s + .046*sin(16.*s+.4+west*.79) + .02*sin(27.*s+west*.81);
+      float west = bank.west;
+      float s = u + .253 - bank.westX;
+      float lip = westLip(s,west);
       float luminous = (.69+.29*sin(22.*s+west*1.39+1.60)) * (1.-smoothstep(.052,.187,s));
       float caustic = .188+.039*cos(x*8.-.2+t*.63)+.036*sin(x*17.3+t*.56+roll*1.05);
-      float east = u-.419-.043*cos(t*.6)+.036*sin(roll*1.94);
+      float east = u-.419-bank.eastX;
       return Folds(vec3(brim,turn,tail),
-        vec3(lip,caustic+1.07*(x+.28)*(x+.28),.207+.045*sin(t+1.3)+7.6*east*east+.43*east),
+        vec3(lip,caustic+1.07*(x+.28)*(x+.28),.207+bank.eastY+7.6*east*east+.43*east),
         vec3(nearEdge,inside,farEdge*.64),
         vec3(luminous*.89,.66*(1.-smoothstep(-.33,.002,x)),.67*smoothstep(.28,.48,x)),
         vec3(.116*a+.095*q+3.15,3.15-.104*a+.076*(b-1.),2.97-.119*b),depth);
@@ -151,6 +173,7 @@
     attribute vec4 a_knot;   // position, time of contact, distance along curve
     attribute vec4 a_span;   // corner of quad, step along curve
     attribute vec4 a_life;   // release, phase, slot and length of light history
+    attribute vec2 a_flow;   // fraction left behind the hand and its time offset
     varying vec2 v_local;
     varying vec4 v_mass;
     varying vec2 v_rise;
@@ -184,10 +207,25 @@
     }
     #endif
 
+    // Follow the same spot along each moving bank. A steep curtain can
+    // slide sideways without its apparent height jumping at that longitude.
+    vec2 bankMotion(vec2 p, Banks a, Banks b) {
+      float q = smoothstep(a.left-.06,a.right+.05,p.x);
+      float above = .7*smoothstep(.21,.62,p.y)+.3*(1.-q);
+      vec2 centre = vec2(mix(b.left-a.left,b.right-a.right,q),
+                         mix(b.dip-a.dip,b.rise-a.rise,above));
+      float u = clamp(p.x+.253-a.westX,-.21,.20);
+      vec2 west = vec2(b.westX-a.westX,westLip(u,b.west)-westLip(u,a.west));
+      vec2 east = vec2(b.eastX-a.eastX,b.eastY-a.eastY);
+      vec2 motion = mix(west,centre,smoothstep(-.23,.03,p.x));
+      motion = mix(motion,east,smoothstep(.21,.40,p.x));
+      return motion * inversesqrt(1.+70.*dot(motion,motion));
+    }
+
     // Measure how much of this stroke already lies in a luminous sheet.
     // This controls the lifetime of its rim, never its position.
-    float occupancy(vec2 p, float x, float t) {
-      Folds r = folds(p.x,x,t);
+    float occupancy(vec2 p, float x, Banks activeBanks) {
+      Folds r = folds(p.x,x,activeBanks);
       vec3 a = clamp((p.y-r.front-.056)/vec3(.206,.144,.174),-4.,4.);
       vec3 b = clamp((p.y-r.sides-.064)/vec3(.222,.206,.176),-4.,4.);
       return dot(r.frontLight,exp(-a*a)) + dot(r.sideLight,exp(-b*b));
@@ -198,11 +236,23 @@
       float s = a_knot.w;
       float released = a_life.x < 0. ? 0. : max(0.,u_time-a_life.x);
       float settle = smoothstep(0.,8.4,released);
+      // Accumulated time in the current. At lift only the last attached
+      // part eases into motion. The rest keeps its existing pace.
+      float tip = released - .94*(1.-exp(-released/.94));
+      float drift = max(0.,age*a_flow.x-a_flow.y) + (1.-a_flow.x)*tip;
+      // Limit the span of sky motion sampled across the narrow tip. A
+      // long hold should still sample neighbouring moments of the sky.
+      float span = drift*inversesqrt(1.+age*age/64.);
+      float then = u_still > .5 ? t : skyTime(u_time-span);
       vec4 air;
-      vec2 point = project(a_knot.xy,u_still > .5 ? t : skyTime(a_knot.z),air);
+      vec2 point = project(a_knot.xy,then,air);
+      float dt = t-6.12;
+      // The long curl gathers finer rays along the arc as it rolls.
+      float billow = noise(vec2(3.67*s+1.84*dt+.37*a_life.y,2.34+.74*dt));
+      float roll = noise(vec2(6.72*s+1.69*dt+.78*billow,8.5+.55*a_life.y-.84*dt));
       float bank = noise(vec2(4.6*s+t*.73, .41*t+2.));
-      float wisp = noise(vec2(13.8*s-t*.83, t*.59));
-      float life = .67*bank + .33*wisp;
+      float wisp = noise(vec2(13.8*s-t*.83+.42*(roll-.5), t*.59));
+      float life = .52*bank + .24*wisp + .24*billow;
       vec3 pickup = vec3(0.);
       #ifdef PICKUP
       if (a_life.w > 0. && age < 7.6) pickup = carried(age);
@@ -211,35 +261,46 @@
       float light = pickup.x*(1.-smoothstep(2.3,7.6,age));
       float crest = pickup.z;
       float plume = noise(vec2(8.6*s-.57*t,a_life.y+.42*t));
-      float crown = smoothstep(.24,.83,.69*plume+.31*bank);
+      float crown = smoothstep(.24,.83,.56*plume+.19*bank+.25*roll);
       float pleat = sin(20.*s+.59*t+1.8*plume+bank);
-      float joined = 0.;
+      vec2 stepUV = a_span.zw;
+      float steep = abs(stepUV.y)/max(.00001,length(stepUV));
+      float turn = pow(steep,4.);
+      float joined = 0., held = 0.;
       if (u_still < .5) {
-        // Ridges form as the rays come up. Once free, the light coasts
-        // in the same field as the older curtains. There is no return force.
-        float unfurl = smoothstep(.08,1.72,age);
-        point.y += (.044+.028*unfurl)*(bank-.5)+.021*(wisp-.5)
-                 + (.010+.010*unfurl)*sin(13.*s+.46*t+bank)
-                 + .011*pleat+.025*(plume-.5);
+        Banks now = banksAt(t);
+        vec2 motion = bankMotion(point,banksAt(then),now);
+        float unfurl = 1.-exp(-2.7*span);
+        point += .84*motion;
+        point.x += unfurl*((.034+.032*turn)*(roll-.5)+.012*(billow-.5));
+        // A stationary fingertip opens a low, soft fan. Keep the taller
+        // rays behind it and let them rise as the contact moves on.
+        held = smoothstep(.07,.68,age)*(1.-smoothstep(.01,.54,span));
+        point.y += (.019+.031*unfurl)*(bank-.5)+.015*(wisp-.5)
+                 + (.005+.011*unfurl)*sin(13.*s+.46*t+bank)
+                 + .009*pleat+.019*(plume-.5)
+                 + unfurl*(.077*(billow-.5)+.047*(roll-.5));
         float elapsed = released - 2.7*(1.-exp(-released/2.7));
-        // The wind varies in space. Each section inherits its direction
-        // once, so small currents can shear a veil without tugging it back.
         float wind = noise(vec2(point.x*3.1+air.z,point.y*1.81+.26*a_life.y));
         float vertical = .008-.016*smoothstep(.19,.75,point.y);
         point += elapsed * vec2(-.0037-.0085*wind,vertical+.012*(air.y-.5)+.008*(air.z-.5));
-        float density = .50*occupancy(point,air.x,t)
-                      + .25*occupancy(point+vec2(.044,0.),air.x+.044,t)
-                      + .25*occupancy(point-vec2(.044,0.),air.x-.044,t);
+        float density = .50*occupancy(point,air.x,now)
+                      + .25*occupancy(point+vec2(.044,0.),air.x+.044,now)
+                      + .25*occupancy(point-vec2(.044,0.),air.x-.044,now);
         joined = (1.-exp(-1.86*density))*(.36+.64*settle);
       }
 
       // The fourth channel carries light a little farther than the
       // visible rim. A nearby curtain can pick it up before edges cross.
-      vec2 stepUV = a_span.zw;
-      float steep = abs(stepUV.y)/max(.00001,length(stepUV));
-      float crosswind = (.30-.56*smoothstep(-.16,.15,point.x))*pow(steep,4.);
-      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light;
-      float height = .43+.43*life+.35*crown+.065*settle+.13*light;
+      float pocket = pocketAt(point.x+.014*(air.z-.5),point.y,dt);
+      float crosswind = (.30-.56*smoothstep(-.16,.15,point.x))*turn;
+      float width = .0122+.0016*steep+.0025*settle+.0018*joined+.0016*light+.0095*held;
+      float height = .37+.41*life+.32*crown+.065*settle+.13*light+.21*pocket;
+      // A small shear high in the curtain lets the upper rays open out.
+      if (u_still < .5) {
+        height *= 1.-.29*held;
+        crosswind += (.16*(pocket-.5)+.125*(billow-.5))*smoothstep(.04,1.12,age);
+      }
       vec2 offset = vec2(a_span.x*6.8*width, (.205+.575*a_span.y)*height);
       v_local = vec2(offset.x/width, offset.y/height);
       offset.x += crosswind*offset.y;
@@ -250,7 +311,7 @@
       // Veils are visible before the lower lip forms. Patches gather
       // independently, so the contact never draws a uniform bright line.
       float wait = .024+.16*(1.-life);
-      float rise = smoothstep(.0,.142+wait*.63,age);
+      float rise = smoothstep(0.,.118+wait*.57,age);
       float gather = smoothstep(wait,.94+wait+.44*(1.-plume),age);
       float grow = smoothstep(.02,.76+.74*(1.-bank),age);
       float lived = released + min(1.8,max(0.,age-released)*.28);
@@ -268,21 +329,25 @@
       // The inner light follows the bend of the sheet. After a crossing
       // the crest reaches one fold at a time and rises through its rays.
       float beads = smoothstep(.18,.85,.58*wisp+.42*plume);
-      float fluting = noise(vec2(8.55*s-t*.64-.85*(1.-exp(-age)),a_life.y*.45+t*.35));
-      float flare = smoothstep(.24,.73,.66*fluting+.34*wisp);
+      float fluting = noise(vec2(8.55*s-t*.64-.58*(1.-exp(-age))+.67*(roll-.5),a_life.y*.45+t*.35));
+      float flare = smoothstep(.26,.73,.50*fluting+.30*wisp+.20*pocket);
+      float pulse = smoothstep(.18,.77,.46*roll+.34*pocket+.20*wisp);
       vec4 form = vec4((.17*rise+.83*grow)*(.19+.57*beads+.59*flare),
-                       .55*rise+.45*gather, .27*rise+.73*gather, .22*rise+.78*grow);
+                       .61*rise+.39*gather, .36*rise+.64*gather, .22*rise+.78*grow);
       // Captured mint light gathers near the folds first. Bluer light
       // lifts into the tips, where it lingers after the crest passes.
       vec4 energy = vec4(.36,.66,.82,.74)*light + vec4(1.21,.88,.60,.46)*crest;
       energy.rb *= vec2(1.28-.55*pickup.y,.78+.70*pickup.y);
       vec4 emission = form * (.196+.81*life);
-      emission.r *= .69+.53*flare;
+      emission.r *= .51+.59*flare+.37*pulse;
+      emission.gb *= vec2(.80+.44*pulse,.73+.59*pulse);
+      emission.gb += form.gb * (.12*(1.-smoothstep(.22,.56,life)));
       emission += energy*mix(form, vec4(rise), vec4(.91,.74,.49,.45));
+      emission *= 1.-held*vec4(.53,.34,.38,.12);
       v_mass = mass * fade * share * emission;
       v_rise = vec2(age,wait);
-      float lift = .013 + (.040+.016*gather)*crown+.035*pleat;
-      v_fold = vec3(lift, .58*flare+.42*crown, crest);
+      float lift = .012 + (.038+.018*gather)*crown+.031*pleat+.059*(roll-.5);
+      v_fold = vec3(lift, .45*flare+.33*crown+.22*pulse, crest);
       if (u_still > .5) {
         v_mass = mass*vec4(.53,.53,.53,.22)*(1.-smoothstep(.45,1.25,age));
         v_rise = vec2(3.,0.);
@@ -306,11 +371,11 @@
       density.b *= smoothstep(-.024,.18,y);
       // A quieter fold rises inside a few banks. Keep its leading edge
       // soft and let the taller rays fill in behind it.
-      float lip = (y-v_fold.x)/(.022+.011*(1.-v_fold.y));
+      float lip = (y-v_fold.x)/(.018+.014*(1.-v_fold.y));
       float silk = exp(-.91*x*x-lip*lip);
-      float fold = clamp(.08+.65*v_fold.y+.37*v_fold.z,0.,1.);
-      density.r = mix(density.r,1.14*silk,fold);
-      density.g += .33*silk*fold;
+      float fold = clamp(.06+.71*v_fold.y+.37*v_fold.z,0.,1.);
+      density.r = mix(density.r,1.19*silk,fold);
+      density.g += .39*silk*fold;
       float delay = v_rise.y + max(0.,y)*(.89-.3*v_fold.z);
       density.gb *= .57+.43*smoothstep(delay,delay+.79,v_rise.x);
       density.a *= smoothstep(-.37,-.12,y);
@@ -403,7 +468,7 @@
     float current(vec2 field, float t, float eddy) {
       float dt = t-6.12;
       float ribbon = field.x + .014*(eddy-.5);
-      float pocket = noise(vec2(9.7*ribbon+.94*dt+4.,field.y*1.25-.83*dt));
+      float pocket = pocketAt(ribbon,field.y,dt);
       float fine = noise(vec2(105.*ribbon-2.6*dt,field.y*3.36+1.21*dt));
       sharedRays = (fine-.5)*(.37+.26*pocket);
       return .71 + .62*smoothstep(.14,.87,pocket);
@@ -479,7 +544,7 @@
       float detail = threads(strands,mist,fine,veil)*(.64+.30*veil);
       float overlap = 1.-exp(-4.8*max(0.,resident.g-.024));
       float fan = smoothstep(.16,.85,.52*veil+.32*mist+.16*strands);
-      vec3 edge = vec3(.475,1.42,.703)*layer.r*(.41+1.24*light*light+.21*mist+.34*detail);
+      vec3 edge = vec3(.50,1.48,.728)*layer.r*(.39+1.32*light*light+.21*mist+.34*detail);
       vec3 body = vec3(.058,1.09,.49)*layer.g*(.158+1.20*light*light+.115*fan)*(1.+.98*detail);
       vec3 rays = vec3(.040,.50,.48)*layer.b*(.13+.79*light*light+.09*fan)*(1.+.68*detail);
       vec3 haze = vec3(.021,.108,.10)*(.17*layer.a+.41*layer.b)*(.37+light);
@@ -551,7 +616,7 @@
       float pulse = feed(field,a)+feed(field,b)+feed(field,c)
                   + feed(field,d)+feed(field,e)+feed(field,f);
       warmth = pulse/(1.+.4*pulse);
-      Folds r = folds(u,x,t);
+      Folds r = folds(u,x,banksAt(t));
       vec3 aurora = curtain(v-r.front.x,r.arc.x,r.depth,r.frontLight.x,t)
                   + curtain(v-r.front.y,r.arc.y,.70,r.frontLight.y,t)
                   + curtain(v-r.front.z,r.arc.z,.88,r.frontLight.z,t)
@@ -692,13 +757,12 @@
     }
     return shader;
   }
-  function link(vertex, fragment, attribute, names, second, third) {
+  function link(vertex, fragment, attribute, names, ...extra) {
     const program = gl.createProgram();
     const vs = compile(gl.VERTEX_SHADER, vertex), fs = compile(gl.FRAGMENT_SHADER, fragment);
     gl.attachShader(program, vs); gl.attachShader(program, fs);
     gl.bindAttribLocation(program, 0, attribute);
-    if (second) gl.bindAttribLocation(program, 1, second);
-    if (third) gl.bindAttribLocation(program, 2, third);
+    extra.forEach((name, i) => gl.bindAttribLocation(program, i + 1, name));
     gl.linkProgram(program);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
@@ -770,7 +834,7 @@
 
   // Resample the stroke by distance. Keep only a bounded history, even
   // through repeated scribbles, and upload the curve only when it changes.
-  const stride = 6 * 12, traceLife = 18;
+  const vertexSize = 14, stride = 6 * vertexSize, traceLife = 18;
   const vertices = new Float32Array(capacity * stride);
   const corners = [-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1];
   const knots = [];
@@ -791,16 +855,33 @@
   // the taper without relocating the last few points already on screen.
   function uploadCurve() {
     let offset = 0;
-    const reach = .083;
+    const reach = .083, releaseSpan = .116;
+    // Resampling a long move can leave steps as short as half a step.
+    const ahead = Math.ceil(2 * releaseSpan / stepSize) + 1;
     const samples = pen?.span ? knots.concat(feather(1)) : knots;
     for (let i = 0; i < knots.length; ++i) {
       const knot = knots[i];
       let x = 0, y = 0, dx = 0, dy = 0, total = 0;
-      const last = Math.min(samples.length, i + 21);
+      let free = 0, delay = 0;
+      const last = Math.min(samples.length, i + 1 + ahead);
       for (let j = Math.max(0, i - 20); j < last; ++j) {
         const p = samples[j];
-        if (p.stroke !== knot.stroke) continue;
-        const d = (p.arc - knot.arc) / reach;
+        if (p.stroke !== knot.stroke) {
+          if (j > i) break;
+          continue;
+        }
+        // Each following contact frees a little more of this section.
+        // Integrate the times as well as the distances. After a pause,
+        // resumed movement can only add drift from that instant onward.
+        const distance = p.arc - knot.arc;
+        if (distance > 0 && free < 1 && p.taper === 1) {
+          const u = Math.min(1, distance / releaseSpan);
+          const fraction = u*u*(3 - 2*u);
+          delay += (fraction - free) * (p.birth - knot.birth);
+          free = fraction;
+        }
+        if (distance > releaseSpan) break;
+        const d = distance / reach;
         if (Math.abs(d) >= 1) continue;
         const w = (1 - d*d)**2;
         const weight = p.size * w;
@@ -817,6 +898,7 @@
         vertices[offset++] = dx * power; vertices[offset++] = dy * power;
         vertices[offset++] = knot.stroke.release; vertices[offset++] = knot.stroke.phase;
         vertices[offset++] = knot.slot; vertices[offset++] = Math.min(knot.history, i + 1);
+        vertices[offset++] = free; vertices[offset++] = delay;
       }
     }
     gl.bufferData(gl.ARRAY_BUFFER, vertices.subarray(0,offset), gl.DYNAMIC_DRAW);
@@ -894,7 +976,7 @@
   const readings = new Float32Array(capacity * 5);
   let lightFrame, lightTexture, probe, probeBuffer, lightSlot = 0;
   function linkTrail(vertex) {
-    return link(vertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still','u_light'], 'a_span', 'a_life');
+    return link(vertex, trailFragment, 'a_knot', ['u_frame','u_time','u_still','u_light'], 'a_span', 'a_life', 'a_flow');
   }
   function createHistory() {
     lightFrame = lightTexture = probe = probeBuffer = null;
@@ -992,12 +1074,16 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, trailBuffer);
     gl.enableVertexAttribArray(1);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 48, 0);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 48, 16);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 48, 32);
+    gl.enableVertexAttribArray(3);
+    const bytes = vertexSize * Float32Array.BYTES_PER_ELEMENT;
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, bytes, 0);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, bytes, 16);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, bytes, 32);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, bytes, 48);
     gl.drawArrays(gl.TRIANGLES, start * 6, (end - start) * 6);
     gl.disableVertexAttribArray(1);
     gl.disableVertexAttribArray(2);
+    gl.disableVertexAttribArray(3);
     if (lightFrame) gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
