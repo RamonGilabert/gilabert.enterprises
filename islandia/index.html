@@ -14,15 +14,15 @@
   <meta property="og:site_name" content="Gilabert Enterprises">
   <meta property="og:title" content="Islàndia">
   <meta property="og:url" content="https://gilabert.enterprises/islandia/">
-  <meta property="og:image" content="https://gilabert.enterprises/islandia/og-islandia-6b58437784bb.jpg">
-  <meta property="og:image:secure_url" content="https://gilabert.enterprises/islandia/og-islandia-6b58437784bb.jpg">
+  <meta property="og:image" content="https://gilabert.enterprises/islandia/og-islandia-748a578d31ba.jpg">
+  <meta property="og:image:secure_url" content="https://gilabert.enterprises/islandia/og-islandia-748a578d31ba.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Una aurora verda i blava entre estrelles.">
+  <meta property="og:image:alt" content="Cortines de llum verda sota un cel ple d’estels.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Islàndia">
-  <meta name="twitter:image" content="https://gilabert.enterprises/islandia/og-islandia-6b58437784bb.jpg">
+  <meta name="twitter:image" content="https://gilabert.enterprises/islandia/og-islandia-748a578d31ba.jpg">
   <style>
     :root { color-scheme: dark; background: #060a12; }
     * { box-sizing: border-box; }
@@ -46,10 +46,14 @@
       width: calc(100% + 2 * var(--extra-x));
       height: calc(100% + 2 * var(--extra-y));
     }
-    canvas { display: block; touch-action: none; outline-offset: -6px; }
+    canvas {
+      display: block; cursor: pointer; touch-action: none; outline-offset: -6px;
+      -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none; user-select: none;
+    }
     canvas:focus:not(:focus-visible) { outline: none; }
     canvas[hidden] { display: none; }
-    canvas[hidden] + .still, noscript { background: #060a12 url(./og-islandia-6b58437784bb.jpg) center / cover no-repeat; }
+    canvas[hidden] + .still, noscript { background: #060a12 url(./og-islandia-748a578d31ba.jpg) center / cover no-repeat; }
     @media (pointer: coarse), (max-width: 500px) {
       @supports (height: 100dvh) {
         /* Real document content above and below the frame lets Safari reveal
@@ -107,12 +111,12 @@
 </head>
 <body>
   <main id="view">
-    <canvas id="sky" tabindex="0" aria-label="Aurora sota un cel estrellat. Mou el ratolí, arrossega un dit o prem les fletxes per desplaçar suaument la llum. La barra espaiadora pausa el moviment."></canvas>
+    <canvas id="sky" tabindex="0" aria-label="Aurora boreal sota un cel estrellat. Dibuixa una aurora arrossegant el ratolí o el dit. Quan deixis anar el botó o aixequis el dit, la llum fluirà pel cel i es fondrà amb les altres aurores. Toca una aurora o fes-hi clic per intensificar-ne la llum. Toca un punt fosc per crear-ne una de nova. Mou el punter o prem les fletxes per il·luminar els fils de llum. Mantén premuda la tecla de retorn mentre fas servir les fletxes per dibuixar. La barra espaiadora atura o reprèn el moviment."></canvas>
     <div class="still" aria-hidden="true"></div>
     <noscript></noscript>
     <div id="countdown" role="timer" aria-live="off"></div>
   </main>
   <script defer src="./countdown.js?v=43a1f61d1c97"></script>
-  <script src="./sky.js?v=6b58437784bb"></script>
+  <script src="./sky.js?v=748a578d31ba"></script>
 </body>
 </html>
