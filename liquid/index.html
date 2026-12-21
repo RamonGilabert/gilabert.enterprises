@@ -5,25 +5,25 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
-<meta name="description" content="Travessa un líquid de partícules que es troben i es divideixen.">
-<title>Mitosi</title>
+<meta name="description" content="Travessa corrents de partícules en suspensió. Mou el punter o arrossega el dit per crear remolins.">
+<title>Líquid</title>
 <link rel="canonical" href="https://gilabert.enterprises/liquid/">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ca_ES">
 <meta property="og:site_name" content="Gilabert Enterprises">
-<meta property="og:title" content="Mitosi">
-<meta property="og:description" content="Travessa un líquid de partícules que es troben i es divideixen.">
+<meta property="og:title" content="Líquid">
+<meta property="og:description" content="Travessa corrents de partícules en suspensió. Mou el punter o arrossega el dit per crear remolins.">
 <meta property="og:url" content="https://gilabert.enterprises/liquid/">
 <meta property="og:image" content="https://gilabert.enterprises/liquid/liquid.jpg">
 <meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Petites gotes blanques es fonen i se separen en un corrent fosc.">
+<meta property="og:image:alt" content="Milers de partícules blanques dibuixen corrents de llum sobre un fons negre.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Mitosi">
+<meta name="twitter:title" content="Líquid">
 <meta name="twitter:image" content="https://gilabert.enterprises/liquid/liquid.jpg">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' fill='black'/%3E%3Cpath d='M8 25C2 40 25 48 28 32C30 22 34 24 39 20C48 11 33 0 27 11C21 22 13 15 8 25Z' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' fill='black'/%3E%3Ccircle cx='7' cy='28' r='1.6' fill='white'/%3E%3Ccircle cx='11' cy='34' r='2.8' fill='white'/%3E%3Ccircle cx='14' cy='24' r='2.4' fill='white'/%3E%3Ccircle cx='19' cy='31' r='4.5' fill='white'/%3E%3Ccircle cx='25' cy='22' r='6' fill='white'/%3E%3Ccircle cx='17' cy='14' r='1.4' fill='white'/%3E%3Ccircle cx='32' cy='13' r='3.9' fill='white'/%3E%3Ccircle cx='38' cy='19' r='2' fill='white'/%3E%3Ccircle cx='40' cy='9' r='1.4' fill='white'/%3E%3Ccircle cx='31' cy='29' r='1.5' fill='white'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 :root{background:#000;color:#fafaf7;color-scheme:dark}
@@ -46,11 +46,32 @@ canvas:focus-visible{outline:1px solid #ffffff63;outline-offset:-2px}
 </head>
 <body>
 <main id="piece">
-  <canvas tabindex="0" aria-keyshortcuts="+ - Space Enter" aria-label="Avances contínuament a través del líquid. Pessiga amb dos dits o utilitza la roda del ratolí per canviar la profunditat. Mou el punter per apartar les gotes o arrossega per crear un corrent més fort. Toca per dividir una gota. Prem espai per aturar o reprendre el viatge i el moviment de les gotes."></canvas>
+  <canvas tabindex="0" aria-keyshortcuts="Space Enter Plus - 0 F H S" aria-label="Avances contínuament entre partícules. Mou el punter per apartar-les, arrossega per crear un corrent o toca per fer un remolí. Pessiga amb dos dits o fes servir la roda del ratolí per canviar la profunditat. Prem espai per aturar o reprendre el moviment. Prem Retorn per agitar l’aigua."></canvas>
 </main>
 <script>
 (()=>{
-"use strict";
+'use strict';
+const PI=Math.PI,TAU=PI*2;
+const {sin,cos,sqrt,abs,min,max,exp}=Math;
+const clamp=(x,a=0,b=1)=>max(a,min(x,b));
+const mix=(a,b,t)=>a+(b-a)*t;
+function smooth(a,b,x){const t=clamp((x-a)/(b-a));return t*t*(3-2*t)}
+function rng(seed){
+  let v=seed|0;
+  return ()=>{
+    let x=v=(v+0x6d2b79f5)|0;
+    x=Math.imul(x^(x>>>15),x|1);
+    x^=x+Math.imul(x^(x>>>7),x|61);
+    return ((x^(x>>>14))>>>0)/4294967296;
+  };
+}
+const WIDTH=3072,HEIGHT=2688,HALF_X=WIDTH/2,HALF_Y=HEIGHT/2;
+const LENS=920,PERIOD=17280,FRAMING=.855;
+function depthDelta(z,focus){const d=z-focus;return d-PERIOD*Math.round(d/PERIOD)}
+function forwardDelta(z,focus){const d=z-focus;return d-PERIOD*Math.floor((d+1960)/PERIOD)}
+function projectZ(z){return LENS/max(1,LENS+z)}
+const NEAR=-592,FAR=13000;
+
 // An unbounded-looking piece of water. Each eddy carries a centre, an
 // axis and a circulation. The other eddies advect its centre and tilt its
 // axis. The curl of a compact radial potential gives its velocity field.
@@ -61,21 +82,21 @@ class LiquidFlow {
     this.random=rng((seed^0x718e2c41)>>>0);
     this.nx=60;this.ny=48;this.nz=64;
     this.dx=width/this.nx;this.dy=height/this.ny;this.dz=PERIOD/this.nz;
-    this.depthScale=this.dz/144;
+    this.depthScale=this.dz/157;
     this.size=3*this.nx*this.ny*this.nz;
     this.field=new Float32Array(this.size);
     this.back=new Float32Array(this.size);
     this.pool=[];this.wakes=[];
     this.q={x:0,y:0,z:0};
-    this.ux=0;this.uy=0;this.uz=0;
+    
     this.time=0;this.interval=.092;
     this.fill=0;this.elapsed=0;this.lastStir=-1;
     // Broad rolls, intersecting overturns, and short-lived whorls.
     // The finest swirls are extended in depth, like a vortex tube.
     const ranges=[
-      [139,663,1035,.79,64,104,9,24],
-      [1014,266,506,1.13,47,91,4.7,12.6],
-      [2810,109,236,2.14,26,72,2.52,6.85]
+      [168,663,1035,.79,64,109,9,24],
+      [1250,266,506,1.13,48,97,4.7,12.6],
+      [3350,109,236,2.14,28,77,2.52,6.85]
     ];
     for(let kind=0;kind<ranges.length;kind++){
       const band=ranges[kind];
@@ -93,6 +114,41 @@ class LiquidFlow {
       const j=Math.floor(this.random()*(i+1)),a=this.pool[i];
       this.pool[i]=this.pool[j];this.pool[j]=a;
     }
+  }
+  // Broad counterflow. Each term is a transverse velocity, constant
+  // along its own direction. Adjacent depths share a current which
+  // changes direction continuously through the column.
+  undertow(field){
+    const {nx,ny,nz,time:t}=this;
+    const xs=this.sides||(this.sides=new Float32Array(nx));
+    for(let k=0;k<nz;k++){
+      const h=k*TAU/nz;
+      const roll=8*h+1.05+.53*sin(h*3-.22*t)+.24*cos(5*h+.146*t)+.32*sin(.28*t);
+      const drift=5*h-.24*t;
+      const bend=11*h+.25*t+.42*cos(2*h+.095*t);
+      const half=3*h+.37*t;
+      const u=49*sin(roll),v=51*cos(roll);
+      for(let i=0;i<nx;i++){
+        const x=TAU*i/nx;
+        xs[i]=v+45*cos(roll+.72*sin(drift+x))
+          +47*sin(bend-x+.67*sin(half+x*2)-1.77)+24*cos(half+2*x);
+      }
+      for(let j=0;j<ny;j++){
+        const y=TAU*j/ny;
+        const cross=u+79*sin(roll+.96*cos(y+drift))
+          +54*cos(bend+y+.84*sin(half+2*y)) + 33*sin(half-2*y);
+        let q=(k*ny+j)*nx*3;
+        for(let i=0;i<nx;i++,q+=3){
+          field[q]+=cross;
+          field[q+1]+=xs[i];
+        }
+      }
+    }
+  }
+  beginPassage(){
+    this.undertow(this.past);
+    this.present.set(this.past);
+    this.field.set(this.past);
   }
   reset(v,initial){
     const u=this.random,b=v.band;
@@ -181,7 +237,7 @@ class LiquidFlow {
     this.sample(x,y+d,z,q);spin-=q.x;
     if(this.wakes.length>92)return;
     this.wakes.push({x,y,z:depthDelta(z,0),ax:0,ay:0,az:spin<0?-1:1,
-      r:r*1.31,aspect:1.03,life:2.33,age:0,strength:34,kind:2,wake:true});
+      r:r*1.31,aspect:1.2,life:3.45,age:0,strength:138,kind:2,wake:true});
   }
   stir(x,y,vx,vy,r,z=0){
     const speed=Math.hypot(vx,vy);
@@ -189,32 +245,15 @@ class LiquidFlow {
     const dt=clamp(this.time-this.lastStir,.043,.1);
     this.lastStir=this.time;
     const radius=clamp(r*1.37,75,335);
-    const amp=min(59,speed*.047)*dt*13;
+    const amp=min(144,speed*.125)*dt*13;
     // A stroke leaves two opposing vortices. Once released they travel
     // and mix with the local flow, including in the direction of depth.
     for(let sign=-1;sign<=1;sign+=2){
       const d=radius*.326*sign/speed;
       this.wakes.push({x:x-vy*d,y:y+vx*d,z:depthDelta(z,0),
         ax:0,ay:0,az:sign,r:radius,aspect:1.23,
-        life:2.95,age:0,strength:amp,kind:2,wake:true});
+        life:3.3,age:0,strength:amp,kind:2,wake:true});
     }
-  }
-  // The viewpoint is carried by a low-pass sample of the nearby water.
-  // Express both vortices and droplets relative to this same drifting eye.
-  // Looking to a new depth does not require a scripted camera move.
-  observe(x,y,z,dt){
-    const q=this.q;
-    let a=0,b=0,c=0;
-    for(let i=0;i<11;i++){
-      const angle=2.399963*i,r=40+17*i;
-      this.sample(x+r*cos(angle),y+r*sin(angle),z-126+(i%4-1.5)*82,q);
-      a+=q.x;b+=q.y;c+=q.z;
-    }
-    a=a/11+this.ux;b=b/11+this.uy;c=c/11+this.uz;
-    const f=.47/sqrt(1+(a*a+b*b+.5*c*c)/(70*70));
-    const rate=1-exp(-dt*.783);
-    this.ux=mix(this.ux,a*f,rate);this.uy=mix(this.uy,b*f,rate);
-    this.uz=mix(this.uz,c*f*.63,rate);
   }
   step(dt){
     if(!(dt>0))return;
@@ -235,11 +274,12 @@ class LiquidFlow {
         if(this.move(v,interval))this.splat(this.back,v);
         else this.wakes.splice(i,1);
       }
+      this.undertow(this.back);
       const old=this.past;this.past=this.present;this.present=this.back;this.back=old;old.fill(0);
       this.fill=0;this.elapsed=max(0,this.elapsed-interval);
     }
     // Interpolate the water velocity itself between solves, before the
-    // droplets respond to drag. Even rapid turns carry through smoothly.
+    // particles respond to drag. Even rapid turns carry through smoothly.
     const f=this.elapsed/interval,A=this.past,B=this.present,p=this.field;
     for(let i=0;i<p.length;i++)p[i]=A[i]+f*(B[i]-A[i]);
   }
@@ -257,1579 +297,380 @@ class LiquidFlow {
     const vy=w0*p[l+1]+w1*p[l+dx+1]+w2*p[h+1]+w3*p[h+dx+1];
     const vz=w0*p[l+2]+w1*p[l+dx+2]+w2*p[h+2]+w3*p[h+dx+2];
     l+=dz;h+=dz;
-    out.x=-this.ux+vx*(1-c)+c*(w0*p[l]+w1*p[l+dx]+w2*p[h]+w3*p[h+dx]);
-    out.y=-this.uy+vy*(1-c)+c*(w0*p[l+1]+w1*p[l+dx+1]+w2*p[h+1]+w3*p[h+dx+1]);
-    out.z=-this.uz+vz*(1-c)+c*(w0*p[l+2]+w1*p[l+dx+2]+w2*p[h+2]+w3*p[h+dx+2]);
+    out.x=vx*(1-c)+c*(w0*p[l]+w1*p[l+dx]+w2*p[h]+w3*p[h+dx]);
+    out.y=vy*(1-c)+c*(w0*p[l+1]+w1*p[l+dx+1]+w2*p[h+1]+w3*p[h+dx+1]);
+    out.z=vz*(1-c)+c*(w0*p[l+2]+w1*p[l+dx+2]+w2*p[h+2]+w3*p[h+dx+2]);
   }
 }
 
-const PI=Math.PI, TAU=PI*2;
-const {sin,cos,sqrt,abs,min,max,exp}=Math;
-const clamp=(v,l=0,h=1)=>max(l,min(h,v));
-function mix(a,b,p){return a+(b-a)*p}
-function smooth(a,b,t){const f=clamp((t-a)/(b-a));return f*f*(3-2*f)}
-function rng(seed){return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)}
-// Z increases away from the viewer. Each particle is a flat ink mark at
-// one depth. Crossing the lens swaps its place in the visible volume.
-const WIDTH=2560, HEIGHT=2080, HALF_X=WIDTH*.5, HALF_Y=HEIGHT*.5;
-const LENS=836,PERIOD=17280,FRAMING=.864;
-function depthDelta(z,focus){
-  const distance=z-focus;
-  return distance-PERIOD*Math.round(distance/PERIOD);
-}
-// Look through most of the repeating volume in front of the eye. The
-// hidden seam lies behind the camera, well beyond the visible far fade.
-const NEAR=-565,FAR=16128;
-function forwardDelta(z,focus){
-  const distance=z-focus;
-  return distance-PERIOD*Math.floor((distance+757)/PERIOD);
-}
-function projectZ(distance){return LENS/max(1,LENS+distance)}
-const cube=r=>r*r*r;
-// Beyond the sharp water the viewing cone covers several periods of the
-// simulation. Give each extension a different origin and depth of visibility.
-// Project the real particles there, with the same velocity and lens scale.
-const sideWater=[],SLICE=960;
-{
-  const u=rng(20167703);
-  for(let y=-10;y<=10;y++)for(let x=-10;x<=10;x++){
-    if(!x&&!y)continue;
-    const a=WIDTH*x*.919,b=HEIGHT*y*.919;
-    const at=min(FAR,max(0,abs(a)-HALF_X,1.17*(abs(b)-HALF_Y))*.784-894);
-    // Each lateral expanse reflects a different current and carries
-    // its actual velocity. The eye always translates in world space.
-    const sx=(2*x+y)%3?-1:1,sy=(x-2*y)%3?1:-1;
-    // A wide cone spans many periods. Select only the traces that
-    // can survive the water between the eye and this part of the cone.
-    const chance=min(1,(1255/max(1,at))**(1/.47)-.0015);
-    if(at>=FAR)continue;
-    sideWater.push({a,b,sx,sy,chance,dx:(u()-.5)*WIDTH,dy:(u()-.5)*HEIGHT,at});
+// A parcel is a deformable cross-section of a current. Its control points
+// carry positions and velocities only. The only things drawn are grains.
+class Current {
+  constructor(seed,z,type,count,slot){
+    this.seed=seed;this.z=z;this.type=type;this.count=count;this.slot=slot;
+    this.ready=false;this.force=false;
+    this.depth=0;
   }
-  sideWater.sort((a,b)=>a.at-b.at);
-}
-// Allocate a stable, sparse sample of the water at great distances.
-// A given pocket fades as a unit, before the frame can cull it.
-function sightLines(index){
-  const u=rng(Math.imul(index+12,0x95465237));
-  const reach=t=>1255/(.0015+t)**.47;
-  const front=reach(u()),edges=[];
-  for(let i=0;i<sideWater.length;i++){
-    const p=sideWater[i],t=u();
-    if(t<p.chance)edges.push({region:p,end:reach(t)});
-  }
-  // Sample whole slivers of a current. Selection is stable in world
-  // space and sorted into overlapping ranges to avoid scanning the ocean.
-  const layers=Array.from({length:Math.ceil((FAR+116)/SLICE)},()=>[]);
-  for(const entry of edges){
-    const start=max(0,Math.floor(entry.region.at/SLICE));
-    const stop=min(layers.length-1,Math.floor(entry.end/SLICE));
-    for(let k=start;k<=stop;k++)layers[k].push(entry);
-  }
-  // The current transports a patch of suspended matter with it.
-  // This concentration is stable across all views of that same water.
-  const clarity=smooth(.08,.92,u());
-  return {front,edges,layers,clarity};
-}
-function dropRadius(r){
-  const d=max(0,r-3);
-  return min(3,r)+.054*d+3.32*(1-exp(-d/9.15));
-}
-
-// Evaluate the silhouette under a pointer in the plane of focus. Both
-// the body and the narrowing neck contribute the same field as on screen.
-class Contact {
-  reset(){
-    this.density=0;
-    this.gap=Infinity;
-  }
-  atom(x,y,r,a,b,strength){
-    if(r<=0||strength<.0001)return;
-    const sx=x*(1+a)+b*y,sy=y*(1-a)+b*x;
-    const rr=(sx*sx+sy*sy)/((1-a*a-b*b)*r*r);
-    const u=max(0,1.25-.25*rr);
-    const v=u*u*u;
-    this.density+=strength*v*v;
-    // Small allowance for a fingertip near a tip or the edge of a bud.
-    if(strength>.264){
-      const boundary=5-4/Math.pow(strength,1/6);
-      const gap=rr<=boundary?0:sqrt(x*x+y*y)*(1-sqrt(boundary/rr));
-      this.gap=min(this.gap,gap);
+  // A very thin suspension between the denser folds. Its wide,
+  // staggered cross-sections deform in the same water as the plumes.
+  scatter(){
+    const u=rng(this.seed);
+    const cols=this.cols=17,rows=this.rows=13;
+    this.x0=this.x=(u()-.5)*214;this.y0=this.y=(u()-.5)*182;
+    this.offset=this.vx=this.vy=this.vz=0;
+    this.angle=u()*TAU;this.tint=u();this.phase=u()*TAU;
+    this.slipX=(u()-.5)*27;this.slipY=(u()-.5)*29;this.descent=(u()-.5)*19;
+    this.luminance=.55+.29*u();
+    const ref=this.ref=new Float32Array(cols*rows*3);
+    const a=u()*TAU,b=u()*TAU,c=u()*TAU;
+    for(let i=0,k=0;i<cols;i++)for(let j=0;j<rows;j++,k+=3){
+      ref[k]=WIDTH*1.08*(i/(cols-1)-.5)+121*cos(.72*j+a)+59*cos(.73*i+.56*j+c);
+      ref[k+1]=HEIGHT*1.08*(j/(rows-1)-.5)+137*sin(.63*i+b)+94*sin(.84*j-.59*i+a);
+      ref[k+2]=127*sin(.62*j+.48*i+c)+51*cos(.75*i+b);
+    }
+    this.path=ref.slice();this.speed=new Float32Array(ref.length);
+    const data=this.data=new Float32Array(10*this.count);
+    this.push=null;
+    const bell=()=>u()+u()+u()-1.5;
+    let x=0,y=0;
+    for(let j=0;j<data.length;j+=10){
+      if(!j||u()>.48){x=u();y=u();}
+      const X=clamp(x+.038*bell(),.0001,.9999)*(cols-1);
+      const Y=clamp(y+.029*bell(),.0001,.9999)*(rows-1);
+      const dim=.54+.46*(.5+.5*cos(.93*X-1.5*Y+b+2*sin(.79*X+c)));
+      data[j]=((X|0)*rows+(Y|0))*3;
+      data[j+1]=X-(X|0);data[j+2]=Y-(Y|0);
+      data[j+3]=25*bell();data[j+4]=27*bell();data[j+5]=149*bell();
+      data[j+6]=.84+3.06*u()**1.58;
+      data[j+7]=dim*(.46+.49*u());
+      data[j+8]=bell();data[j+9]=bell();
     }
   }
+  prepare(){
+    if(this.ready)return;
+    if(this.type===4){this.scatter();this.ready=true;this.serial=(this.serial||0)+1;return;}
+    const u=rng(this.seed),type=this.type;
+    const bell=()=>u()+u()+u()-1.5;
+    const loose=type===2, distant=type===3;
+    const broad=type===0;
+    const size=broad?1:type===1?.52:loose?.75:.72;
+    this.scale=size;
+    const cols=this.cols=broad?65:type===1?29:loose?17:21;
+    const rows=this.rows=broad?11:type===1?9:5;
+    const ref=this.ref=new Float32Array(rows*cols*3);
+    const path=this.path=new Float32Array(ref.length);
+    const speed=this.speed=new Float32Array(ref.length);
+    const sign=u()<.5?-1:1,relative=u()*TAU;
+    const angle=this.angle=(broad?this.slot*2.39996+(u()-.5)*1.97:relative);
+    const length=(1680+u()*1540)*size;
+    const width=(110+u()*219)*size*(loose?1.65:1);
+    const thick=(84+u()*142)*(broad?1:.67);
+    const slope=(u()-.5)*.42;
+    const bend=sign*(.44+u()*2.09);
+    const tip=u()*.65+.19;
+    const hook=sign*(.63+u()*1.94);
+    const twist=sign*(.93+2.13*u());
+    const t0=u()*TAU,t1=u()*TAU,t2=u()*TAU,t3=u()*TAU;
+    const c=cos(angle),s=sin(angle);
+    const limit=type===0?718:type===1?1540:loose?1660:6930;
+    const dir=u()*TAU,dist=limit*(.15+.85*sqrt(u()));
+    this.x0=this.x=cos(dir)*dist;this.y0=this.y=.68*sin(dir)*dist;
+    this.offset=0;this.vx=0;this.vy=0;this.vz=0;
+    this.slipX=bell()*38;this.slipY=bell()*38;
+    this.descent=bell()*35;
+    this.luminance=broad?.78+.28*u():.53+.44*u();
+    this.tint=u();
+    this.phase=u()*TAU;
+    // Integrate tangent angles along the current. A roll near one end
+    // and an inclined section in depth give each eddy its own outline.
+    let x=0,y=0,z=0;
+    const center=((cols-1)>>1)*rows*3+((rows-1)>>1)*3;
+    for(let i=0;i<cols;i++){
+      const a=i/(cols-1),q=a-.5;
+      const turn=bend*q+.48*sin(q*7+t0)+.18*cos(q*14+t1)
+        +hook*smooth(tip-.21,tip+.22,a);
+      const step=length/(cols-1);
+      const dx=cos(turn),dy=sin(turn);
+      x+=dx*step;y+=dy*step;
+      z+=(slope+.19*cos(5.5*q+t2)+.18*sin(8.5*q+relative))*step;
+      const roll=twist*q+t2+.62*sin(6*q+t3);
+      const spread=width*(1+.31*cos(6*q+t2)+.09*sin(q*24+t0));
+      const fold=1.02+.81*cos(q*8.37+t1);
+      for(let j=0;j<rows;j++){
+        const v=2*j/(rows-1)-1;
+        const span=spread*(v*cos(roll)+fold*.44*sin(3.77*v+q*6.51+t1));
+        const along=spread*(.28*sin(v*3.62+roll)+.18*v);
+        const X=x+dx*along-dy*span;
+        const Y=y+dy*along+dx*span;
+        const Z=z+thick*(v*sin(roll)+.68*cos(3.36*v+q*5.13+t2));
+        const at=(i*rows+j)*3;
+        ref[at]=X*c-Y*s;ref[at+1]=X*s+Y*c;ref[at+2]=Z;
+      }
+    }
+    const ox=ref[center],oy=ref[center+1],oz=ref[center+2];
+    for(let i=0;i<ref.length;i+=3){
+      ref[i]-=ox;ref[i+1]-=oy;ref[i+2]-=oz;
+    }
+    path.set(ref);
+    // Unequal concentrations of fine and coarser sediment. Several thin
+    // folds run through a looser cloud, with clear water between them.
+    const n=this.count,data=this.data=new Float32Array(n*10);
+    this.push=null;
+    const lanes=[];
+    for(let j=0;j<(loose?4:broad?12:7);j++){
+      lanes.push([.09+u()*.82,.055+u()*.27,.14+.72*u(),.007+.076*u()**2,
+                  u()*TAU,u()*TAU,u()*.62+.52]);
+    }
+    const heavy=type===2?.39:type===1?.09:.022;
+    for(let i=0;i<n;i++){
+      const lane=lanes[Math.floor(u()*lanes.length)];
+      const veil=u()<(loose?.89:.37);
+      const a=clamp(veil?(.5+bell()*.42):lane[0]+lane[1]*bell(),.0001,.9999);
+      const v=clamp(veil?.5+bell()*.36:lane[2]+lane[3]*bell()+.08*sin(lane[4]+a*8.2)+.04*cos(lane[5]+a*15),.0001,.9999);
+      const ax=a*(cols-1),ay=v*(rows-1);
+      const k=i*10;
+      data[k]=(Math.floor(ax)*rows+Math.floor(ay))*3;
+      data[k+1]=ax-Math.floor(ax);
+      data[k+2]=ay-Math.floor(ay);
+      const scatter=(veil?25+u()*88:6.5+27*u()**2)*size*(loose?2.5:1);
+      data[k+3]=scatter*bell();
+      data[k+4]=scatter*bell();
+      data[k+5]=bell()*(loose?240:17+scatter*.76);
+      const large=u()<heavy;
+      data[k+6]=(large?1.58+u()**2*2.68:.475+1.29*u()**2)*(distant?1.9:1);
+      const fade=smooth(0,.144,a)*(1-smooth(.85,1,a))*smooth(0,.13,v)*(1-smooth(.87,1,v));
+      data[k+7]=fade*(large?.66+.34*u():(veil?.26+.46*u():.39+.61*u())*lane[6]);
+      data[k+8]=bell();data[k+9]=bell();
+    }
+    this.ready=true;this.serial=(this.serial||0)+1;
+  }
+  move(flow,dt,time,tmp){
+    const ref=this.ref,path=this.path,speed=this.speed;
+    const x0=this.x+HALF_X,y0=this.y+HALF_Y,z0=this.z+this.offset;
+    flow.sample(x0,y0,z0,tmp);
+    const cx=tmp.x,cy=tmp.y,cz=tmp.z;
+    const w=1-exp(-dt*3.6);
+    // The centre is transported by a large current. Its extremities
+    // feel local shear and can fold back against the centre.
+    const grip=this.type===0?.16:.088;
+    const tx=.86*cx+this.slipX-(this.x-this.x0)*grip;
+    const ty=.86*cy+this.slipY-(this.y-this.y0)*grip;
+    this.vx+=w*(tx-this.vx);this.vy+=w*(ty-this.vy);
+    this.vz+=w*(.62*cz+this.descent-.19*this.offset-this.vz);
+    this.x+=this.vx*dt;this.y+=this.vy*dt;this.offset+=this.vz*dt;
+    const s=1-exp(-dt*5.1);
+    for(let i=0;i<ref.length;i+=3){
+      const x=path[i],y=path[i+1],z=path[i+2];
+      flow.sample(x0+x,y0+y,z0+z,tmp);
+      const dx=tmp.x-cx,dy=tmp.y-cy,dz=tmp.z-cz;
+      const k=123/sqrt(146*146+dx*dx+dy*dy+dz*dz);
+      const ux=dx*k-.42*(x-ref[i]);
+      const uy=dy*k-.42*(y-ref[i+1]);
+      const uz=dz*k-.58*(z-ref[i+2]);
+      speed[i]+=s*(ux-speed[i]);speed[i+1]+=s*(uy-speed[i+1]);speed[i+2]+=s*(uz-speed[i+2]);
+      path[i]+=dt*speed[i];path[i+1]+=dt*speed[i+1];path[i+2]+=dt*speed[i+2];
+    }
+  }
+  release(){
+    this.ready=false;this.force=false;
+    this.ref=this.path=this.speed=this.data=this.push=null;
+  }
 }
 
-class Matter {
-  constructor(seed=885){
+const SLOTS=[[0,16,13720,715],[1,43,1010,261],[2,99,153,85],[3,110,501,105],[4,33,608,221]];
+class Suspension {
+  constructor(seed,variation=0){
+    this.seed=seed;
     this.time=0;this.random=rng(seed);
     this.flow=new LiquidFlow(WIDTH,HEIGHT,seed);
-    this.scratch={x:0,y:0};
-    this.contact=new Contact();
-    this.strokes=[];
-    this.material=rng(seed^0x4641afc7);
-    this.groups=[];
-    this.farGroups=[];
-    this.events={splits:0,merges:0,encounters:0,releases:0};
-    this.head=new Int32Array(65536);this.items=[];this.halo=[];this.untilMix=0;this.band=0;
-    this.seed();
+    this.flow.beginPassage();
+    // Each visit starts with the same composition. The fine suspension,
+    // deeper passages and newly forming vortices vary independently.
+    if(variation)this.flow.random=rng(variation^seed);
+    this.variation=variation;
+    this.waters=[];this.strokes=[];
+    this.observation={x:0,y:0,z:0};
+    this.configure();
+    this.step(0,null,{focus:0,x:0,y:0});
   }
-  // The members of a thread are independent droplets. A thread retains its
-  // mass but can change the number of droplets and which two are joined.
-  thread(x,y,z,r,heading=0,looseness=1,view=sightLines(this.groups.length)){
+  configure(){
     const u=this.random;
-    const cluster={random:u,x,y,z,r,heading,looseness,light:1,view,ox:x,oy:y,oz:z,seed:u()*12,list:[],next:0,budget:0,
-      vx:0,vy:0,vz:0,rest:0,lag:0,xx:0,xy:0,spin:0,extension:0,zView:0,
-      course:0,drive:0,buoyancy:0,probe:0,turn:0,
-      slipX:0,slipY:0,slipZ:0,roll:0,fines:null,shear:0,stretch:0,flex:0};
-    this.groups.push(cluster);
-    return cluster;
-  }
-  drop(g,x,y,z,r){
-    const u=g.random,s=u()*TAU;
-    const p={x,y,z,r,seed:s,spin:(2*u()-1)*.36,angle:g.heading+u()*TAU,
-      vx:g.vx,vy:g.vy,vz:g.vz,ex:0,ey:0,
-      timer:0,pair:null,scale:1,fx:0,fy:0,weight:1,next:-1,ix:0,iy:0,iz:0,owner:g};
-    g.list.push(p);
-    return p;
-  }
-  // Seed small, irregular pockets throughout the volume. This stratifies
-  // the starting concentration only. There are no layers in the dynamics.
-  seed(){
-    const u=this.random,q=this.scratch;
-    const jitter=()=>u()+u()+u()-1.5;
-    const nx=7,ny=6,nz=90;
-    // An irregular concentration of suspended material. Instead of
-    // homogeneous dust, seed each trace along the local water velocity.
-    // After release each pocket follows its own flow, including in Z.
-    const trace=(x,y,z,t)=>{
-      const h=t*.25;
-      for(let n=0;n<4;n++){
-        this.flow.sample(x+HALF_X,y+HALF_Y,z,q);
-        const a=x+q.x*h*.5,b=y+q.y*h*.5,c=z+q.z*h*.34;
-        this.flow.sample(a+HALF_X,b+HALF_Y,c,q);
-        x+=q.x*h;y+=q.y*h;z+=q.z*h*.68;
-      }
-      return {x,y,z};
-    };
-    let water;
-    const pocket=(x,y,z,r,n,spread)=>{
-      this.flow.sample(x+HALF_X,y+HALF_Y,z,q);
-      const angle=Math.atan2(q.y,q.x)+jitter()*.83;
-      x+=q.x*.56;y+=q.y*.56;z+=q.z*.37;
-      const g=this.thread(x,y,z,r,angle,.89+u()*.29,water);
-      this.drop(g,x,y,z,r);
-      for(let i=1;i<n;i++){
-        const radius=r*(.49+.36*u()**1.18);
-        const h=angle+(i%2?0:PI)+jitter()*1.23;
-        const d=(r+radius)*(.81+spread*u());
-        this.drop(g,x+d*cos(h),y+d*sin(h),z+jitter()*(r+2)*.6,radius);
-      }
-    };
-    for(let k=0;k<nz;k++){
-      for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
-        let x=WIDTH*((i+u())/nx-.5),y=HEIGHT*((j+u())/ny-.5);
-        let z=PERIOD*((k+u())/nz-.5);
-        const upstream=trace(x,y,z,.95);
-        x=upstream.x;y=upstream.y;z=upstream.z;
-        // A loose trail across a current. Fields overlap at different
-        // depths without imposing a path or constraining any later motion.
-        water=sightLines(k*nx*ny+j*nx+i);
-        const n=1+Math.floor(.58+u()**1.23*3.25);
-        const turn=u()<.5?1:-1;
-        const length=.95+.99*u(),scatter=24+u()*56;
-        for(let a=0;a<n;a++){
-          const sign=a%2?turn:-turn;
-          const t=a===0?0:sign*length*(.63+.36*a+jitter()*.26);
-          const w=trace(x+jitter()*scatter,y+jitter()*scatter,z+jitter()*72,t);
-          const r=dropRadius(7.8+u()**1.22*25);
-          pocket(w.x,w.y,w.z,r,1+Math.floor(u()**.86*2.62),.91);
-          const angle=Math.atan2(q.y,q.x)+jitter()*.4;
-          const extra=Math.floor(.3+u()**1.65*2.99);
-          for(let j=0;j<extra;j++){
-            const theta=angle+(j?PI:0)+jitter()*.96;
-            const d=29+u()*44;
-            const rad=2.72+u()**1.2*2.75;
-            const side=j%2?-1:1;
-            const w2=trace(w.x+d*cos(theta),w.y+d*sin(theta),w.z+jitter()*48,side*(.11+.7*u()+.34*j));
-            pocket(w2.x,w2.y,w2.z,rad,u()>.88?2:1,1.07);
-          }
-        }
+    // Staggered volumes overlap. A full column passes through the lens
+    // before it can be recycled, even if the viewer reverses direction.
+    for(const [type,n,reach] of [[0,36,3320],[1,88,4350],[2,180,5920],[3,126,13000],[4,106,1630]]){
+      for(let i=0;i<n;i++){
+        const z=(i-.5+(u()-.5)*.67)*PERIOD/n;
+        const g=new Current(u()*4294967296>>>0,z,type,SLOTS[type][2],i);
+        g.load=.9+u()*.2;
+        g.reach=reach;
+        if(type===0&&i===0){g.seed=685508649;g.z=-135;g.load=.92;}
+        if(type===0&&i===1){g.seed=2101457094;g.z=322;}
+        if(type===4||type===2||g.z>2150&&g.z<PERIOD-1700)g.seed^=this.variation;
+        g.baseSeed=g.seed;
+        g.lap=Math.round((forwardDelta(g.z,0)-g.z)/PERIOD);
+        this.waters.push(g);
       }
     }
-    const v=this.material;
-    for(const g of this.groups){
-      // Different loads of suspended matter slip through the same local
-      // eddy at different rates. The heading evolves with its circulation.
-      g.course=TAU*v();
-      g.drive=14+37*v();
-      g.probe=65+185*v();
-      g.buoyancy=(v()-.5)*134;
-      g.turn=(v()-.5)*.23;
-      g.slipX=cos(g.course)*g.drive;
-      g.slipY=sin(g.course)*g.drive;
-      g.slipZ=g.buoyancy;
-      g.roll=g.heading;
-      if(v()<.162)this.shoal(g,v);
-      const n=g.list.length;
-      g.budget=n;
-      g.wide=g.r>4.5&&u()<.38;
-      g.rest=.96+u()*2.44;
-      g.next=u()*g.rest*1.48;
-      let sx=0,sy=0,sz=0;
-      for(const d of g.list){sx+=d.x;sy+=d.y;sz+=d.z;}
-      g.x=sx/n;g.y=sy/n;g.z=sz/n;
-      let spread=0;
-      for(const d of g.list)spread+=Math.hypot(d.x-g.x,d.y-g.y);
-      g.span=max(spread/n,g.r*1.22+2.6);
-      if(u()<.32){
-        const p=g.list[u()<.63?0:Math.floor(u()*n)];
-        this.divide(g,p,g.heading+(u()-.5)*2.21+(u()<.5?PI:0),.06+.9*u());
-      }
-      this.gradient(g);
-      this.flow.sample(g.x+HALF_X,g.y+HALF_Y,g.z,q);
-      g.vx=q.x+g.slipX;g.vy=q.y+g.slipY;g.vz=q.z+g.slipZ;
-      g.light=smooth(610,7500,q.x*q.x+q.y*q.y+.36*q.z*q.z);
-      for(const p of g.list){
-        this.flow.sample(p.x+HALF_X,p.y+HALF_Y,p.z,q);
-        p.vx=q.x+g.slipX;p.vy=q.y+g.slipY;p.vz=q.z+g.slipZ;
-      }
-    }
-    // A collision or split in one part of the water must not change
-    // when an unrelated group splits on the other side of the scene.
-    let id=0;
-    for(const g of this.groups)g.random=rng(Math.imul(++id,0x964de1b3)^Math.floor(g.seed*321834911));
-    this.events.splits=this.events.merges=0;
   }
-  // Smaller grains share an eddy with a larger group. Give each grain
-  // its own position along the flow and through the thickness of the water.
-  shoal(g,random){
-    const u=random,n=7+Math.floor(25*u()**1.64);
-    const list=g.fines=new Float32Array(6*n);
-    const length=64+u()*126,width=14+u()*26,thickness=40+u()*156;
-    const bend=(u()-.5)*1.92,tilt=(u()-.5)*2;
-    const size=.89+.38*u();
-    for(let i=0;i<list.length;i+=6){
-      const t=u()+u()-1;
-      list[i]=t*length*1.62;
-      list[i+1]=(u()+u()-1)*width+bend*(t*t-.19)*length;
-      list[i+2]=(u()+u()-1+tilt*t)*thickness;
-      list[i+3]=size*(1.57+2.66*u()**1.5);
-      list[i+4]=.71+.29*u();
-      list[i+5]=u()*2-1;
-    }
-  }
-  // Symmetric traceless velocity gradient and curl. The same local
-  // flow that carries a drop also stretches and rotates its outline.
-  gradient(g){
-    const x=g.x+HALF_X,y=g.y+HALF_Y,z=g.z,q=this.scratch,flow=this.flow;
-    flow.sample(x-18,y,z,q);
-    let dx=-q.x,dy=-q.y;
-    flow.sample(x+18,y,z,q);
-    dx+=q.x;dy+=q.y;
-    flow.sample(x,y-18,z,q);
-    let ex=-q.x,ey=-q.y;
-    flow.sample(x,y+18,z,q);
-    ex+=q.x;ey+=q.y;
-    g.xx=(dx-ey)/36;
-    g.xy=(dy+ex)/36;
-    g.spin=clamp((dy-ex)/72,-1.44,1.44);
-    g.extension=sqrt(g.xx*g.xx+g.xy*g.xy);
-  }
-  // A group straddles faster and slower parts of an eddy. Probe the
-  // current off its centre as well, including a change of depth, to give
-  // nearby groups related but independent paths through the water.
-  slip(g,x,y,z,h){
-    g.course+=h*(g.turn+.56*g.spin);
-    const nx=cos(g.course),ny=sin(g.course),q=this.scratch;
-    this.flow.sample(g.x+HALF_X+nx*g.probe,g.y+HALF_Y+ny*g.probe,g.z+g.buoyancy*4.7,q);
-    const dx=q.x-x,dy=q.y-y,dz=q.z-z;
-    const k=27/sqrt(78*78+dx*dx+dy*dy+.42*dz*dz);
-    const a=1-exp(-2.17*h);
-    g.slipX=mix(g.slipX,nx*g.drive+k*dx,a);
-    g.slipY=mix(g.slipY,ny*g.drive+k*dy,a);
-    g.slipZ=mix(g.slipZ,g.buoyancy+k*dz,a);
-  }
-  // Transfer actual volume. A daughter is born at the parent, the two
-  // lobes take on separate velocities, then the spring disappears.
-  divide(g,p,angle,phase=.001){
-    if(p.pair)return;
-    const u=g.random;
-    const fraction=.13+.36*u();
-    const b=this.drop(g,p.x,p.y,p.z,.001);
-    b.vx=p.vx;b.vy=p.vy;b.vz=p.vz;
-    const radius=p.r;
-    const pair={a:p,b,angle,radius,fraction,phase,direction:1,
-      curl:(u()-.5)*1.35,tilt:(u()-.5)*.15,rate:1/(1.04+u()*1.46+min(.54,p.r*.024)),
-      length:(1.432+u()*.345)*radius*(Math.cbrt(1-fraction)+Math.cbrt(fraction))};
-    p.pair=b.pair=pair;this.arrange(pair,0);
-    this.events.splits++;
-  }
-  join(g,a,b){
-    if(a.r<b.r){const old=a;a=b;b=old;}
-    const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
-    const length=max(.001,Math.hypot(dx,dy));
-    const volume=cube(a.r)+cube(b.r);
-    const pair={a,b,angle:Math.atan2(dy,dx),radius:Math.cbrt(volume),
-      fraction:cube(b.r)/volume,phase:1,direction:-1,curl:(g.random()-.5)*.85,
-      tilt:dz/length,rate:1/(.97+g.random()*1.34+min(1.5,length*.011)),length};
-    a.pair=b.pair=pair;
-    this.events.merges++;
-  }
-  arrange(pair,dt){
-    const {a,b,radius,direction,fraction}=pair;
-    const u=clamp(pair.phase);
-    const ratio=fraction*smooth(.005,.73,u);
-    const midX=mix(a.x,b.x,fraction),midY=mix(a.y,b.y,fraction),midZ=mix(a.z,b.z,fraction);
-    const vx=b.vx-a.vx,vy=b.vy-a.vy;
-    const phase=pair.angle;
-    const spin=(cos(phase)*vy-sin(phase)*vx)/(pair.length+5);
-    const vorticity=.5*(a.owner.spin+b.owner.spin);
-    pair.angle+=dt*clamp(.43*spin+.47*vorticity+.17*pair.curl,-.95,.95);
-    if(pair.reversed)pair.length=mix(pair.length,max(pair.length,radius*3.28),1-exp(-dt*3.5));
-    const length=pair.length;
-    const open=direction>0&&!pair.reversed?smooth(0,1.13,u)*.89+.11*u:smooth(0,1,u);
-    const distance=length*open;
-    const dx=cos(pair.angle)*distance,dy=sin(pair.angle)*distance,dz=pair.tilt*(pair.reversed||length)*open;
-    a.x=midX-dx*fraction;a.y=midY-dy*fraction;a.z=midZ-dz*fraction;
-    b.x=midX+dx*(1-fraction);b.y=midY+dy*(1-fraction);b.z=midZ+dz*(1-fraction);
-    a.r=radius*Math.cbrt(1-ratio);
-    b.r=radius*Math.cbrt(max(.000000001,ratio));
-    // A mild elongation along the division axis holds a viscous neck
-    // before it pinches. The kernel itself decides when they disconnect.
-    const strain=-.081*sin(PI*u);
-    const ca=cos(2*pair.angle)*strain,sa=sin(2*pair.angle)*strain;
-    const f=1-exp(-dt*7);
-    a.ex=mix(a.ex,ca,f);a.ey=mix(a.ey,sa,f);b.ex=mix(b.ex,ca,f);b.ey=mix(b.ey,sa,f);
-    b.scale=smooth(.01,.39,u);
-  }
-  cycle(g,dt){
-    const points=g.list,u=g.random;
-    for(let i=points.length-1;i>=0;i--){
-      const a=points[i],pair=a.pair;
-      if(!pair||pair.a!==a)continue;
-      const b=pair.b;
-      if(pair.delay>0){
-        pair.delay-=dt;
-        this.arrange(pair,dt);
-        continue;
-      }
-      // Pulling on a neck speeds separation. Compressive flow helps
-      // a pair join. A calm pocket can keep two lobes together longer.
-      const rx=b.x-a.x,ry=b.y-a.y;
-      const stretch=((b.vx-a.vx)*rx+(b.vy-a.vy)*ry)/(36+rx*rx+ry*ry);
-      const pull=g.xx*cos(pair.angle*2)+g.xy*sin(pair.angle*2);
-      pair.phase+=dt*pair.rate*(pair.direction+clamp(.63*stretch+.29*pull,-.34,.37));
-      this.arrange(pair,dt);
-      if(pair.phase>=1||pair.phase<=0){
-        a.pair=b.pair=null;
-        if(pair.direction===1){
-          const boost=.8+min(5,pair.radius*.23);
-          const x=cos(pair.angle)*boost,y=sin(pair.angle)*boost;
-          b.vx+=x;b.vy+=y;a.vx-=x*.76;a.vy-=y*.76;
-          a.timer=b.timer=.54+u()*.81;
-        }else if(pair.cross){
-          // The smaller lobe is fully absorbed. Subtract the returning
-          // lobe from this same volume when shear draws it out again.
-          const va=a.owner,vb=b.owner;
-          const dx=vb.vx-va.vx,dy=vb.vy-va.vy;
-          const shear=Math.hypot(dx,dy);
-          const useFlow=shear<5;
-          pair.angle=Math.atan2(useFlow?va.vy:dy,useFlow?va.vx:dx)+(u()-.5)*.57;
-          pair.length=(1.42+.32*u())*pair.radius*(Math.cbrt(1-pair.fraction)+Math.cbrt(pair.fraction));
-          pair.tilt=(u()-.5)*.118;
-          pair.phase=0;pair.direction=1;pair.curl=.93*(u()-.5);
-          pair.rate=.43+.14*u()+.12*smooth(5,40,shear);
-          pair.delay=.14+.62*u()/(1+shear*.045);
-          a.pair=b.pair=pair;
-          this.events.splits++;
-          this.events.releases++;
-        }else{
-          a.r=pair.radius;
-          a.vx=mix(a.vx,b.vx,pair.fraction);a.vy=mix(a.vy,b.vy,pair.fraction);
-          a.timer=.18+u()*.27;
-          points.splice(points.indexOf(b),1);
-        }
-      }
-    }
-    // Stretching water draws a lobe out sooner. A pocket near a
-    // stagnation point can stay whole for considerably longer.
-    const shear=abs(g.vx-points[0].vx)+abs(g.vy-points[0].vy);
-    g.next-=dt*(.69+.86*smooth(.8,10,shear));
-    if(g.next>0)return;
-    let due=points.length-g.budget;
-    let largest=null,weight=0,first=null,second=null,best=Infinity;
-    for(let i=0;i<points.length;i++){
-      const a=points[i];if(a.pair||a.timer>0)continue;
-      const factor=a.r*(.55+.8*u());
-      if(factor>weight){largest=a;weight=factor}
-      for(let j=i+1;j<points.length;j++){
-        const b=points[j];if(b.pair||b.timer>0)continue;
-        const d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
-        const separating=(b.vx-a.vx)*(b.x-a.x)+(b.vy-a.vy)*(b.y-a.y);
-        const score=d/(2+a.r+b.r)*(.87+u()*.26+clamp(.7*separating/(d*d+9),-.18,.27));
-        if(score<best){first=a;second=b;best=score;}
-      }
-    }
-    if(first&&((due>0&&best<2.17)||best<1.32&&due>=-1)){
-      this.join(g,first,second);
-    }else if(largest&&due<1){
-      // Bias the budding axis toward the principal direction of strain.
-      const {xx,xy}=g;
-      // The time for a new bud to emerge depends on local extension.
-      // Calm water can hold one drop for several turns of an eddy.
-      const strain=smooth(.12,.92,g.extension);
-      if(due===0&&u()<(.82-.71*strain)){
-        g.next=g.rest*(.31+u()*.62);
-        return;
-      }
-      const angle=Math.atan2(largest.vy,largest.vx),k=.113;
-      const a=.5*Math.atan2(xy+k*sin(2*angle),xx+k*cos(2*angle));
-      this.divide(g,largest,a+(u()-.5)*.91+(u()<.5?PI:0));
-      largest.pair.rate*=.74+.34*strain;
-    }
-    g.next=g.rest*(.18+u()*.42);
-  }
-  stir(x,y,vx,vy,radius,force,z=0){
-    this.flow.stir(x+HALF_X,y+HALF_Y,vx*force,vy*force,radius,z);
-  }
-  // Record the swept path in the same optical coordinates used to pick
-  // a drop. Deposit momentum once per frame, even on high-rate mice.
-  sweep(cam,start,end,drag,ms){
-    const a=cam.ray(start.x,start.y),b=cam.ray(end.x,end.y);
-    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
-    if(!(d>.01))return;
-    const list=this.strokes,prev=list[list.length-1];
-    // Join nearly straight segments, keeping corners in a curved stroke.
-    if(prev&&prev.drag===drag&&prev.bx===a.x&&prev.by===a.y&&
-        (list.length>=8||(prev.dx*dx+prev.dy*dy>.961*prev.length*d&&prev.length<104))){
-      prev.dx=b.x-prev.x;prev.dy=b.y-prev.y;prev.bx=b.x;prev.by=b.y;
+  sweep(eye,a,b,drag,ms){
+    const s=eye.ray(a.x,a.y),e=eye.ray(b.x,b.y);
+    const dx=e.x-s.x,dy=e.y-s.y;
+    const length=Math.hypot(dx,dy);
+    if(length<.01)return;
+    const prev=this.strokes[this.strokes.length-1];
+    const time=clamp(ms,1,77);
+    if(prev&&!prev.tap&&prev.bx===s.x&&prev.by===s.y&&prev.drag===drag&&
+      ((prev.length<94&&dx*prev.dx+dy*prev.dy>.96*prev.length*length)||this.strokes.length>=6)){
+      prev.dx=e.x-prev.x;prev.dy=e.y-prev.y;
+      prev.bx=e.x;prev.by=e.y;prev.ms+=time;
       prev.length=Math.hypot(prev.dx,prev.dy);
-      prev.ms+=clamp(ms,0,65);
-      return;
+    }else{
+      if(this.strokes.length>=8)this.strokes.shift();
+      this.strokes.push({x:s.x,y:s.y,bx:e.x,by:e.y,dx,dy,length,ms:time,drag});
     }
-    if(list.length>=10)list.shift();
-    list.push({x:a.x,y:a.y,bx:b.x,by:b.y,dx,dy,length:d,drag,ms:clamp(ms,0,65)});
   }
-  displace(eye){
+  touch(eye,x,y){
+    const at=eye.ray(x,y);
+    if(this.strokes.length===8)this.strokes.shift();
+    this.strokes.push({x:at.x,y:at.y,dx:0,dy:0,bx:at.x,by:at.y,length:0,drag:true,tap:true,ms:1});
+  }
+  impulse(eye){
     for(const s of this.strokes){
-      const len=s.length;
-      if(len<.01)continue;
-      const nx=s.dx/len,ny=s.dy/len;
-      const radius=s.drag?259:207;
-      // Smooth trackpad movements should also part the water. Soften the
-      // gain at high speed to avoid hard edges on a fast flick.
-      const speed=len/max(.008,s.ms*.001);
-      const push=(s.drag?10.4:6.95)/(1+.38*smooth(510,3100,speed));
-      const force=push*min(len,1.12*radius);
-      const limit=s.drag?818:514;
-      // A drag leaves a pair of rolling eddies in the water. Hover only
-      // transfers momentum to nearby groups, leaving the camera alone.
-      if(s.drag){
-        const swirl=min(1870,speed);
-        this.stir(eye.x+s.bx,eye.y+s.by,nx*swirl,ny*swirl,163,.67,eye.focus);
+      const d=max(.001,s.length),v=d/max(.008,s.ms*.001);
+      s.tx=s.dx/d;s.ty=s.dy/d;
+      s.r=s.tap?239:s.drag?241:173;
+      const reach=s.r*1.29;
+      s.x0=min(s.x,s.bx)-reach;s.y0=min(s.y,s.by)-reach;
+      s.x1=max(s.x,s.bx)+reach;s.y1=max(s.y,s.by)+reach;
+      s.force=s.tap?515:(s.drag?8.2:5.36)*min(d,s.r*.95)/(1+.54*smooth(450,3500,v));
+      if(s.tap)this.flow.turn(eye.x+HALF_X+s.x,eye.y+HALF_Y+s.y,eye.focus,190);
+      else if(s.drag){
+        const strength=min(1300,v);
+        this.flow.stir(eye.x+HALF_X+s.bx,eye.y+HALF_Y+s.by,s.tx*strength,s.ty*strength,178,eye.focus);
       }
-      const x0=s.x+min(0,s.dx)-radius,x1=s.x+max(0,s.dx)+radius;
-      const y0=s.y+min(0,s.dy)-radius,y1=s.y+max(0,s.dy)+radius;
-      for(const g of this.groups){
-        const z=depthDelta(g.z,eye.focus);
-        if(z< -425||z>1740)continue;
-        const q=projectZ(z);
-        const ux=g.x-eye.x,uy=g.y-eye.y;
-        const x=(ux-WIDTH*Math.round(ux/WIDTH)+z*eye.tiltX)*q;
-        if(x<x0||x>x1)continue;
-        const y=(uy-HEIGHT*Math.round(uy/HEIGHT)+z*eye.tiltY)*q;
-        if(y<y0||y>y1)continue;
-        const t=clamp((x-s.x)*nx+(y-s.y)*ny,0,len);
-        const dx=x-s.x-t*nx,dy=y-s.y-t*ny;
-        const depth=smooth(-425,-165,z)*(1-smooth(80,1740,z));
-        const rad=radius*(.79+.21*depth);
-        const d2=dx*dx+dy*dy;
-        if(d2>=rad*rad)continue;
-        const weight=1-d2/(rad*rad);
-        const u=1/sqrt(d2+.009*rad*rad);
-        // The centre of the stroke parts along either side. Peripheral
-        // motion curls back into the surrounding flow instead of piling up.
-        const turn=clamp(.19*g.spin+.23*(g.seed/6-1),-.38,.38);
-        const side=(g.seed<6?-1:1)*.62*(1-smooth(0,.025*rad*rad,d2));
-        const k=force*weight*weight*depth*(.83+.29*g.view.clarity)/(.49+.51*q);
-        const kickX=k*((dx-dy*turn)*u+.11*nx-side*ny);
-        const kickY=k*((dy+dx*turn)*u+.11*ny+side*nx);
-        for(const p of g.list){
-          const vx=p.vx+kickX,vy=p.vy+kickY;
-          const scale=min(1,limit/sqrt(1+vx*vx+vy*vy));
-          p.vx=vx*scale;p.vy=vy*scale;
-          p.vz+=.093*min(k,limit)*clamp(1-p.vz/160,0,1.25);
-        }
-      }
-    }
-    this.strokes.length=0;
-  }
-  pick(x,y,z,r,cam){
-    const cx=cam?.x||0,cy=cam?.y||0,tx=cam?.tiltX||0,ty=cam?.tiltY||0;
-    const test=this.contact;
-    const margin=clamp(r*.1,7,14);
-    let chosen=null,score=1.41;
-    for(const g of this.groups){
-      if(abs(depthDelta(g.z,z))>253)continue;
-      for(const p of g.list){
-        const delta=depthDelta(p.z,z);
-        if(p.r<max(1.25,r*.016)||p.scale<.43||abs(delta)>187)continue;
-        const q=projectZ(delta);
-        const ox=WIDTH*Math.round((p.x-cx)/WIDTH),oy=HEIGHT*Math.round((p.y-cy)/HEIGHT);
-        const dx=(p.x-ox-cx+delta*tx)*q-(x-cx),dy=(p.y-oy-cy+delta*ty)*q-(y-cy);
-        const radius=p.r*q;
-        const maxExtent=radius*(p.pair?4.7:2.8)+margin;
-        if(abs(dx)>maxExtent||abs(dy)>maxExtent||radius<1)continue;
-        test.reset();
-        this.body(test,g,p,dx,dy,delta,radius,this.time);
-        const onBody=test.density>=1;
-        if(!onBody&&p.pair?.a===p&&p.pair.radius>2){
-          const b=p.pair.b,d=delta+(b.z-p.z),k=projectZ(d);
-          this.neck(test,p,dx,dy,delta,radius,(b.x-ox-cx+d*tx)*k-(x-cx),(b.y-oy-cy+d*ty)*k-(y-cy),d,b.r*k,this.time);
-        }
-        if(test.density<1&&test.gap>margin)continue;
-        const cost=abs(delta)*.006+(onBody ? .07*sqrt(dx*dx+dy*dy)/radius:
-          test.density>=1 ? .18 : .31+test.gap/margin);
-        if(cost<score){score=cost;chosen={g,p,dx,dy,ox,oy};}
-      }
-    }
-    return chosen;
-  }
-  touch(x,y,z,r,angle,cam,target){
-    const chosen=target||this.pick(x,y,z,r,cam);
-    // A tap turns the water briefly, without adding material to it.
-    this.flow.turn(x+HALF_X,y+HALF_Y,z,r);
-    if(chosen&&chosen.g.list.includes(chosen.p)){
-      const {g,p}=chosen;
-      const link=p.pair;
-      if(link&&link.direction<0){
-        link.reversed=link.length;
-        link.direction=1;
-      }else if(link&&link.phase>.88){
-        link.a.pair=link.b.pair=null;
-      }
-      if(!p.pair)this.divide(g,p,angle);
-      p.pair.delay=0;p.pair.rate=max(.82,p.pair.rate);
-      g.next=1.62;
     }
   }
-  // Compare drops in a small volume, independently of the camera. Nearby
-  // drops share momentum and a little surface attraction. When two drops
-  // from different currents meet, both currents can pull on the same mass.
-  couple(center=0,half=PERIOD){
-    const span=48,depth=32,mask=this.head.length-1;
-    const head=this.head,items=this.items;
-    head.fill(-1);items.length=0;
-    // Stagger the neighbourhood solve through the volume. Add a halo
-    // beyond the slice so adjacent slices still exchange momentum.
-    let stop=0,nearby=0;
-    const outside=this.halo;
-    for(let halo=0;halo<2;halo++){
-      const groups=halo?outside:this.groups;
-      for(let id=0;id<(halo?nearby:groups.length);id++){
-        const g=groups[id];
-        if(!halo){
-          const z=depthDelta(g.z,center);
-          if(z< -half||z>=half){
-            if(abs(z)<=half+65)outside[nearby++]=g;
-            continue;
-          }
-        }
-        for(const p of g.list){
-          if(!halo){p.fx=p.fy=0;p.weight=1;}
-          if(p.r<1.93)continue;
-          const x=Math.floor(p.x/span),y=Math.floor(p.y/span);
-          const z=p.z-PERIOD*Math.floor(p.z/PERIOD),iz=Math.floor(z/depth);
-          const h=(x*6971+y*16519+iz*31063)&mask;
-          p.next=head[h];p.ix=x;p.iy=y;p.iz=iz;
-          head[h]=items.length;
-          items.push(p);
-        }
-      }
-      if(!halo)stop=items.length;
-    }
-    for(let id=0;id<stop;id++){
-      const p=items[id],a=p.owner;
-      const support=min(48,p.r*2.12+20);
-      const left=Math.floor((p.x-support)/span),right=Math.floor((p.x+support)/span);
-      const top=Math.floor((p.y-support)/span),bottom=Math.floor((p.y+support)/span);
-      const z=p.z-PERIOD*Math.floor(p.z/PERIOD);
-      const lo=Math.floor((z-18)/depth),hi=Math.floor((z+18)/depth);
-      let selected=null,best=1.38;
-      for(let k=lo;k<=hi;k++){
-        const iz=k<0?k+PERIOD/depth:k>=PERIOD/depth?k-PERIOD/depth:k;
-        for(let j=top;j<=bottom;j++){
-          let h=(left*6971+j*16519+iz*31063)&mask;
-          for(let i=left;i<=right;i++,h=(h+6971)&mask){
-            for(let at=head[h];at>id;){
-              const q=items[at],inside=at<stop;at=q.next;
-              if(q.ix!==i||q.iy!==j||q.iz!==iz||p.pair&&p.pair===q.pair)continue;
-              const dx=q.x-p.x,dy=q.y-p.y,dz=depthDelta(q.z,p.z);
-              const d2=dx*dx+dy*dy,R=p.r+q.r;
-              if(abs(dz)>18||d2>support*support)continue;
-              const d=sqrt(d2+.001),gap=d/R;
-              const near=(1-smooth(7,18,abs(dz)))*(1-smooth(12,48,d));
-              const seal=(1-smooth(1.02,2.12,gap))*smooth(.45,1.1,gap);
-              const capillary=seal*min(9.8,R*.56)/d;
-              const visc=.48*near;
-              const vx=visc*(q.vx-p.vx)+near*capillary*dx;
-              const vy=visc*(q.vy-p.vy)+near*capillary*dy;
-              const mass=cube(q.r)/(cube(p.r)+cube(q.r));
-              p.fx+=vx*mass;p.fy+=vy*mass;p.weight+=near*mass;
-              if(inside){
-                q.fx-=vx*(1-mass);q.fy-=vy*(1-mass);q.weight+=near*(1-mass);
-              }
-              if(p.pair||q.pair||p.timer>0||q.timer>0||a===q.owner)continue;
-              if(abs(p.z-q.z)>min(14,R*.94)||min(p.r,q.r)<.26*max(p.r,q.r)||cube(p.r)+cube(q.r)>cube(10.35))continue;
-              const cost=gap+abs(dz)/R*.29;
-              if(cost<best){best=cost;selected=q;}
-            }
-          }
-        }
-      }
-      if(selected){
-        this.join(a,p,selected);
-        p.pair.cross=true;
-        p.pair.rate=.71+a.random()*.35;
-        this.events.encounters++;
-      }
-    }
-    for(let i=0;i<stop;i++){
-      const p=items[i];p.fx/=p.weight;p.fy/=p.weight;
-    }
-  }
-  step(dt,hand,eye){
-    if(!(dt>0))return;
-    const now=this.time+=dt;
-    const {flow,scratch:q}=this;
-    flow.observe(HALF_X+(eye?.x||0),HALF_Y+(eye?.y||0),eye?.focus||0,dt);
+  step(dt,unused,eye){
+    this.time+=dt;
+    const flow=this.flow;
     flow.step(dt);
-    const focus=eye?.focus||0;
-    this.untilMix-=dt;
-    if(this.untilMix<=0){
-      const spacing=PERIOD/10;
-      this.couple(this.band*spacing,spacing*.5);
-      this.band=(this.band+1)%10;
-      this.untilMix=max(0,this.untilMix+.18/10);
-    }
-    if(eye&&this.strokes.length)this.displace(eye);
-    for(const g of this.groups){
-      const particles=g.list;
-      // Passes far outside the focal volume sample the water less often.
-      // In between solves their velocity still transports them every frame.
-      const range=abs(depthDelta(g.z,focus));
-      const cadence=range<1700?24:range<3300?16:11;
-      const at=cadence*now+g.seed;
-      if(range>659&&Math.floor(at)===Math.floor(at-cadence*dt)){
-        g.lag+=dt;
-        let dx=0,dy=0,dz=0;
-        for(const p of particles){
-          p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;p.timer-=dt;
-          dx+=p.vx;dy+=p.vy;dz+=p.vz;
-        }
-        const step=dt/particles.length;
-        g.x+=step*dx;g.y+=step*dy;g.z+=step*dz;
+    if(this.strokes.length)this.impulse(eye);
+    this.admit(eye,dt);
+    this.dt=dt;
+    this.update=true;
+  }
+  admit(eye,dt){
+    const flow=this.flow;
+    this.lastFocus=eye.focus;
+    for(const g of this.waters){
+      const z=forwardDelta(g.z,eye.focus);
+      if(z< -1860||z>g.reach+1440||(g.type===3&&z<56)){
+        if(g.ready)g.release();
         continue;
       }
-      const h=dt+g.lag,relax=1-exp(-h*6.94),drift=1-exp(-h*9.27);
-      g.lag=0;
-      const phase=g.seed+.146*now;
-      const probe=6.4*now+g.seed;
-      const refresh=Math.floor(probe)!==Math.floor(probe-h*6.4);
-      if(refresh)this.gradient(g);
-      flow.sample(g.x+HALF_X,g.y+HALF_Y,g.z,q);
-      const cx=q.x,cy=q.y,cz=q.z;
-      if(refresh&&g.drive)this.slip(g,cx,cy,cz,1/6.4);
-      g.vx=mix(g.vx,cx+g.slipX,drift);
-      g.vy=mix(g.vy,cy+g.slipY,drift);
-      g.vz=mix(g.vz,cz+g.slipZ,drift);
-      if(g.fines){
-        // The cluster lags changes in local strain so the grains stay
-        // continuous between the less frequent velocity gradient probes.
-        const chase=1-exp(-h*3.04);
-        g.shear=mix(g.shear,g.spin,chase);
-        g.stretch=mix(g.stretch,g.extension,chase);
-        g.flex=mix(g.flex,g.slipZ,chase);
-        g.roll+=h*(.52*g.shear+.67*g.turn);
+      // Seed the next reach while it is still beyond the visible water.
+      // Backtracking returns to the same arrangement.
+      const lap=Math.round((z+eye.focus-g.z)/PERIOD)-g.lap;
+      if(g.ready&&g.visit!==lap)g.release();
+      if(!g.ready){
+        g.visit=lap;
+        g.seed=g.baseSeed^Math.imul(lap,0x6c8e9cf5);
+        g.prepare();
+        for(let i=0;i<10;i++)g.move(flow,.072,this.time,this.observation);
       }
-      g.light=mix(g.light,smooth(610,7500,cx*cx+cy*cy+.36*cz*cz),h*.42);
-      let mx=0,my=0,mz=0;
-      const intimacy=g.span*g.looseness;
-      for(const p of particles){
-        p.timer-=dt;
-        const dx=p.x-g.x,dy=p.y-g.y,dz=p.z-g.z;
-        const dist=(dx*dx+dy*dy+dz*dz)/(intimacy*intimacy+5);
-        const spread=smooth(.97,5.6,dist);
-        // A pocket can stretch into a filament and roll over. Its edges
-        // mix momentum with the core, while its centre simply rides the fluid.
-        const tension=.044+.49*spread;
-        const free=.88-.62*spread;
-        flow.sample(p.x+HALF_X,p.y+HALF_Y,p.z,q);
-        let vx=mix(g.vx,q.x+g.slipX,free)+p.fx-tension*dx;
-        let vy=mix(g.vy,q.y+g.slipY,free)+p.fy-tension*dy;
-        let vz=mix(g.vz,q.z+g.slipZ,free*.69)-(.42+tension)*dz;
-        const fx=mix(p.vx,vx,relax),fy=mix(p.vy,vy,relax);
-        p.vx=fx;p.vy=fy;p.vz=mix(p.vz,vz,relax);
-        p.x+=dt*fx;p.y+=dt*fy;p.z+=dt*p.vz;
-        p.angle+=h*(.63*g.spin+.39*p.spin);
-        if(!p.pair){
-          const strain=.021*sin(phase+p.seed)*min(1,p.r*.18);
-          const k=-.128*min(1,p.r*.167)/(.56+g.extension);
-          const visc=1-exp(-h*4.23);
-          p.ex=mix(p.ex,strain*cos(2*p.angle)+k*g.xx,visc);
-          p.ey=mix(p.ey,strain*sin(2*p.angle)+k*g.xy,visc);
-        }
-        mx+=p.x;my+=p.y;mz+=p.z;
-      }
-      g.x=mx/particles.length;g.y=my/particles.length;g.z=mz/particles.length;
-      // Re-enter the same continuous flow on the other side of the
-      // periodic domain. Keep a whole neck in the same coordinate frame.
-      if(abs(g.x)>HALF_X||abs(g.y)>HALF_Y||abs(g.z)>PERIOD*.5){
-        const ox=WIDTH*Math.round(g.x/WIDTH),oy=HEIGHT*Math.round(g.y/HEIGHT);
-        const oz=PERIOD*Math.round(g.z/PERIOD);
-        let linked=false;
-        for(const p of particles){if(p.pair&&p.pair.cross){linked=true;break;}}
-        if(!linked){
-          for(const p of particles){p.x-=ox;p.y-=oy;p.z-=oz;}
-          g.x-=ox;g.y-=oy;g.z-=oz;
-        }
-      }
-    }
-    for(const g of this.groups)this.cycle(g,dt);
-  }
-  // Two tapered shoulders join the halves. Each retracts
-  // into its own lobe as the centre pinches off, like surface tension.
-  neck(frame,p,x,y,z,radius,X,Y,Z,R,time){
-    const link=p.pair;
-    const sx=X-x,sy=Y-y,distance=Math.hypot(sx,sy);
-    const gap=distance/max(.001,radius+R);
-    if(gap<=.59||gap>=1.586||distance<1.8)return;
-    // Geometry stays in the liquid. Only simplify it after the pair
-    // is far into the optical wash, outside the useful focal interval.
-    const focus=z<0?1-smooth(222,284,-z):1-smooth(380,610,z);
-    const onset=focus*smooth(.59,.97,gap)*smooth(.075,.42,link.phase);
-    const release=(1-smooth(.998,1.586,gap))*(1-smooth(.88,.999,link.phase));
-    const tension=onset*release;
-    if(tension<.0002)return;
-    const c=(sy*sy-sx*sx)/(distance*distance),s=-2*sx*sy/(distance*distance);
-    const minor=min(radius,R);
-    const v=sin(time*.94+p.seed);
-    const curvature=v*.061*distance*(.45+.55*tension);
-    for(let i=-1;i<=1;i+=2){
-      const u=.5+i*(.255+.065*(1-release));
-      const extent=distance*(.25+.06*release);
-      const thickness=minor*(.335+.246*tension);
-      const strain=clamp((extent-thickness)/(extent+thickness),-.16,.634);
-      const rad=sqrt(extent*thickness);
-      const bow=curvature*4*u*(1-u);
-      const turn=2*Math.atan(4*(1-2*u)*curvature/distance);
-      const ca=cos(turn),sa=sin(turn);
-      const weight=onset*release*(1.54-.54*release);
-      frame.atom(x+sx*u-sy/distance*bow,y+sy*u+sx/distance*bow,rad,
-         (c*ca-s*sa)*strain,(c*sa+s*ca)*strain,weight,mix(z,Z,u),mix(radius,R,u),0);
+      g.depth=z;
+      if(dt)g.move(flow,dt,this.time,this.observation);
     }
   }
-  // One round drop. Low-amplitude surface oscillations travel around
-  // its edge without growing protrusions or changing the drawing style.
-  body(frame,g,p,x,y,z,radius,time){
-    const size=smooth(2.55,9.2,p.r)*(z<0?1-smooth(151,258,-z):1-smooth(166,345,z));
-    const a=p.ex,b=p.ey;
-    if(size<.001){
-      frame.atom(x,y,radius,a,b,p.scale,z);
+  project(frame,eye){
+    // A paused dive can still cross into a previously unseen parcel.
+    if(eye.focus!==this.lastFocus)this.admit(eye,0);
+    if(frame.gpu){
+      frame.gpu.collect(this,eye);frame.n=frame.gpu.total;
+      if(this.update)this.strokes.length=0;
+      this.update=false;
       return;
     }
-    const theta=p.angle+.16*sin(p.seed+.55*time);
-    const phase=p.seed*2.17+time*(.77+.22*sin(2.27*p.seed));
-    const power=size*(g.wide?.94:.84);
-    frame.atom(x,y,radius*(1-.067*power),a,b,p.scale,z,radius);
-    const dilation=radius*power/sqrt(1-a*a-b*b);
-    for(let j=0;j<3;j++){
-      const wave=sin(phase+2.23*j),swell=cos(phase*.72-2.27*j+p.seed);
-      const angle=theta+j*TAU/3+.116*swell;
-      const d=dilation*(.391+.068*wave);
-      const dx=d*cos(angle),dy=d*sin(angle);
-      const r=radius*(.635+.039*swell);
-      frame.atom(x+dx*(1-a)-dy*b,y+dy*(1+a)-dx*b,r,a,b,p.scale*power*(.49+.09*wave),z,radius,0);
-    }
-  }
-  // Project the small grains individually. They fan out as the viewpoint
-  // passes and each goes through focus on its own, just like the main drops.
-  projectShoal(frame,cam,g,z,k,loss){
-    const rawX=g.x-cam.x,rawY=g.y-cam.y;
-    const u=rawX-WIDTH*Math.round(rawX/WIDTH),v=rawY-HEIGHT*Math.round(rawY/HEIGHT);
-    const edge=1-smooth(.72,.99,max(abs(u)/HALF_X,abs(v)/HALF_Y));
-    if(edge<.015||abs(u)>frame.clipX/k*(1+z/LENS)+450||abs(v)>frame.clipY/k*(1+z/LENS)+450)return;
-    const grains=g.fines,c=cos(g.roll),s=sin(g.roll);
-    const stretch=1+.34*g.stretch/(.7+g.stretch);
-    const flex=.31*g.shear;
-    const clarity=min(1,loss*1.21)*edge*smooth(-680,-430,z);
-    for(let i=0;i<grains.length;i+=6){
-      const depth=z+grains[i+2];
-      if(depth< -413||depth>2980)continue;
-      const scale=projectZ(depth)*k;
-      const radius=grains[i+3]*scale;
-      if(radius<.19*k)continue;
-      const w=grains[i+5];
-      const a=grains[i]*(1+(stretch-1)*w);
-      const b=grains[i+1]+.45*w*g.flex+flex*a*.32;
-      const dx=c*a-s*b,dy=c*b+s*a;
-      const x=(u+dx+depth*cam.tiltX)*scale,y=(v+dy+depth*cam.tiltY)*scale;
-      const gain=clarity*grains[i+4]*(1-smooth(1540,2980,depth));
-      if(gain<.008)continue;
-      frame.opacity=gain;
-      const vz=g.vz/(LENS+depth);
-      frame.vx=.79*(scale*(g.vx-dy*g.shear*.52)-x*vz);
-      frame.vy=.79*(scale*(g.vy+dx*g.shear*.52)-y*vz);
-      frame.atom(x,y,radius,.045*w,.031*w,1,depth);
-    }
-  }
-  // Render background pockets through the widening field of view. The
-  // world coordinates are fixed, even when the eye passes through focus.
-  outskirts(frame,cam,g,z,k,transmission){
-    if(!g.view.edges.length)return;
-    const elements=g.view.layers[Math.floor(z/SLICE)];
-    const width=(frame.clipX/k)*(1+z/LENS)+abs(z*cam.tiltX)+140;
-    const height=(frame.clipY/k)*(1+z/LENS)+abs(z*cam.tiltY)+140;
-    for(let i=0;i<elements.length;i++){
-      const {region:t,end}=elements[i];
-      if(z<t.at)break;
-      if(z>=end||abs(t.a)>width+HALF_X||abs(t.b)>height+HALF_Y)continue;
-      const dx=t.sx*g.x-cam.x+t.dx,dy=t.sy*g.y-cam.y+t.dy;
-      const a=dx-WIDTH*Math.round(dx/WIDTH),b=dy-HEIGHT*Math.round(dy/HEIGHT);
-      const rx=a+t.a,ry=b+t.b;
-      if(abs(rx)>width||abs(ry)>height)continue;
-      const blend=1-smooth(.84,1,max(abs(a)/HALF_X,abs(b)/HALF_Y));
-      if(blend<.001)continue;
-      const loss=transmission*blend*smooth(143,398,z)*smooth(t.at,t.at+243,z)*(1-smooth(end*.67,end,z));
-      if(loss<.006)continue;
-      for(const p of g.list){
-        const depth=z+(p.z-g.z),scale=k*projectZ(depth),r=p.r*scale;
-        if(r<.218*k||depth>FAR)continue;
-        const x=(rx+t.sx*(p.x-g.x)+depth*cam.tiltX)*scale;
-        const y=(ry+t.sy*(p.y-g.y)+depth*cam.tiltY)*scale;
-        const margin=r*3.94+4.15*k+1.6;
-        if(abs(x)>frame.clipX+margin||abs(y)>frame.clipY+margin)continue;
-        frame.opacity=loss;
-        const advance=p.vz/(LENS+depth);
-        frame.vx=.79*(scale*(t.sx*p.vx+p.vz*cam.tiltX)-x*advance);
-        frame.vy=.79*(scale*(t.sy*p.vy+p.vz*cam.tiltY)-y*advance);
-        frame.atom(x,y,r,p.ex,p.ey*t.sx*t.sy,p.scale,depth);
-      }
-    }
-  }
-  project(frame,cam){
-    const {width,height,unit,focus}=cam;
-    const k=unit*FRAMING;
-    frame.clear();frame.pixel=k;
-    frame.clipX=width*.5;frame.clipY=height*.5;
-    const time=this.time;
-    // Put the detailed contours first so small points far away require
-    // no contact texture or per-fragment surface solve.
-    const groups=this.groups,far=this.farGroups;
-    const count=groups.length;
-    let end=count;
-    for(let i=0;i<end;i++){
-      const g=i<count?groups[i]:far[i-count];
-      let groupZ;
-      if(i<count){
-        groupZ=forwardDelta(g.z,focus);
-        if(groupZ<NEAR-118||groupZ>FAR+115)continue;
-        if(groupZ>1090){
-          far[end-count]=g;g.zView=groupZ;end++;
-          continue;
-        }
-      }else groupZ=g.zView;
-      const water=mix(1,.41+.59*g.light,smooth(142,772,groupZ));
-      const plume=mix(1,.24+1.53*g.view.clarity,smooth(370,1580,groupZ));
-      const nearFade=1-.098*smooth(120,305,-groupZ);
-      // Some parcels of water are more translucent even at focus.
-      const clarity=mix(.67+.33*g.view.clarity,1,smooth(238,1050,abs(groupZ)));
-      const transmission=water*plume*nearFade*clarity;
-      if(g.fines&&groupZ>-680&&groupZ<3400)this.projectShoal(frame,cam,g,groupZ,k,transmission);
-      if(groupZ>143)this.outskirts(frame,cam,g,groupZ,k,transmission);
-      const reach=g.view.front;
-      if(groupZ>reach)continue;
-      const loss=transmission*(1-smooth(reach*.67,reach,groupZ));
-      if(loss<.005)continue;
-      for(const p of g.list){
-        const z=groupZ+(p.z-g.z);
-        if(z<=NEAR||z>=FAR)continue;
-        if(z>940&&p.r<1.24)continue;
-        // Keep drops crossing a side of the volume continuous in view.
-        // Very distant marks fade within their tile before it repeats.
-        const ux=p.x-cam.x,uy=p.y-cam.y;
-        const ox=WIDTH*Math.round(ux/WIDTH),oy=HEIGHT*Math.round(uy/HEIGHT);
-        const lateral=max(abs(ux-ox)/HALF_X,abs(uy-oy)/HALF_Y);
-        const edge=1-smooth(.84,1,lateral);
-        const scale=k*projectZ(z),radius=p.r*scale;
-        frame.opacity=edge*loss;
-        if(frame.opacity<.005)continue;
-        if(radius<.073)continue;
-        const x=(ux-ox+z*cam.tiltX)*scale,y=(uy-oy+z*cam.tiltY)*scale;
-        const margin=3.65*radius+1.6+(z< -80?max(0,scale-1.032*k)*106:4.15*k);
-        if(abs(x)>width*.5+margin||abs(y)>height*.5+margin)continue;
-        if(z>590&&radius<k*.218)continue;
-        // Project the actual velocity, including foreshortening, so
-        // only the edge travelling through this pixel needs filtering.
-        const advance=p.vz/(LENS+z);
-        frame.vx=.79*(scale*(p.vx+p.vz*cam.tiltX)-x*advance);
-        frame.vy=.79*(scale*(p.vy+p.vz*cam.tiltY)-y*advance);
-        if(z<940&&p.pair&&p.pair.a===p&&p.pair.radius>2){
-          const B=p.pair.b,zB=z+B.z-p.z,scaleB=k*projectZ(zB);
-          this.neck(frame,p,x,y,z,radius,(B.x-ox-cam.x+zB*cam.tiltX)*scaleB,(B.y-oy-cam.y+zB*cam.tiltY)*scaleB,zB,B.r*scaleB,time);
-        }
-        this.body(frame,g,p,x,y,z,radius,time);
-      }
-    }
-    far.length=end-count;
-    frame.neighbours();
-  }
-}
+    frame.clear(eye);
+    const applying=this.update;
+    const dt=applying?this.dt:0;
 
-// The point spread function is a round pupil with a gently attenuated
-// edge, T(r) = (1 - r²)². Integrate the overlap of two discs just once.
-// Distances span only the curved part of the profile, so even a tiny
-// circle of confusion at the edge of a large drop retains subpixel detail.
-const PUPIL_W=192,PUPIL_H=128;
-let irisLUT;
-function diaphragm(){
-  if(irisLUT)return irisLUT;
-  const data=irisLUT=new Uint8Array(PUPIL_W*PUPIL_H);
-  const steps=32;
-  for(let j=0;j<PUPIL_H;j++){
-    const r=(j+.25)/(PUPIL_H-.5-j+.25);
-    const stop=max(0,r-1),width=1+min(1,r);
-    let center=0;
-    for(let i=0;i<PUPIL_W;i++){
-      const d=stop+width*i/(PUPIL_W-1);
-      let sum=0;
-      for(let n=0;n<steps;n++){
-        const s=(n+.5)/steps;
-        if(d>=s+r)continue;
-        let area=0;
-        if(d<=abs(r-s))area=PI*min(r,s)**2;
-        else{
-          const a=(d*d+r*r-s*s)/(2*d),b=d-a;
-          area=r*r*Math.acos(clamp(a/r,-1,1))+s*s*Math.acos(clamp(b/s,-1,1))-d*sqrt(max(0,r*r-a*a));
-        }
-        sum+=area*s*(1-s*s);
-      }
-      if(i===0)center=sum;
-      data[i+j*PUPIL_W]=Math.round(255*clamp(sum/center));
-    }
-  }
-  return data;
-}
-// Project the aperture into the image. The foreground can pass all the
-// way through the lens. Extinction and forward scatter gradually limit
-// the visibility of extremely distant, subpixel shapes.
-function optics(z,radius2,k,out,r=12*k){
-  const mag=projectZ(z),focalPx=LENS*k;
-  const oblique=radius2/(focalPx*focalPx+radius2);
-  const close=max(0,mag-1),distant=max(0,1-mag);
-  const spread=distant*(35+20*distant);
-  const scale=r/k;
-  const mid=smooth(126,757,z),far=smooth(890,3500,z);
-  const cap=mix(mix(1.72*scale+2.39,.85*scale+.84,mid),.91*scale+.69,far);
-  const back=spread*cap/sqrt(spread*spread+cap*cap);
-  // Even in focus there is a thin column of suspended material between
-  // the viewer and the drop. It scatters more on a long, oblique ray.
-  const diffusion=(1.41+.118*min(9,scale))*(1+.54*oblique+.82*oblique*oblique)*(1-smooth(245,1290,z));
-  // Limit the size of the defocused footprint as the eye crosses a
-  // drop. It diffuses and loses contrast before it can fill the frame.
-  const defocus=close*(42+25*smooth(.12,.76,close));
-  const near=24*defocus/sqrt(576+defocus*defocus);
-  const direct=(near+back)*(1+.09*oblique);
-  out.circle=sqrt(diffusion*diffusion+direct*direct)*k;
-  const strength=smooth(2.18,7.42,r/(k*mag));
-  out.gain=(1-smooth(1.265,1.975,mag))
-    *(.37+.63*smooth(1.68,5.65,r/(k*mag)))
-    *mix(1,.73+.27*strength,smooth(1.29,2.02,mag))
-    *mix(.486+.141*smooth(.2,.72,mag),1,smooth(.48,.949,mag))
-    *mix(1,.60+.40*strength,smooth(124,532,z))
-    *mix(1,smooth(.218,.406,r/k),smooth(495,1100,z))
-    *(1-.19*smooth(1200,5350,z)+.42*smooth(7150,14500,z))*(1-smooth(13920,FAR,z));
-  out.soft=max(smooth(.31,1.21,out.circle/r),smooth(346,630,z));
-  out.shade=smooth(123,266,-z);out.deep=smooth(1020,2120,z);
-}
-const grainVertex=`#version 300 es
-precision highp float;
-layout(location=0) in vec4 locationR;
-layout(location=1) in vec4 form;
-layout(location=2) in ivec4 a;
-layout(location=3) in ivec4 b;
-layout(location=4) in ivec4 c;
-layout(location=5) in ivec4 d;
-layout(location=6) in ivec4 e;
-layout(location=7) in ivec4 f;
-layout(location=8) in ivec4 g;
-layout(location=9) in ivec4 h;
-layout(location=10) in int count;
-layout(location=11) in vec4 motion;
-uniform vec2 span;
-uniform float lens,pixel;
-uniform bool wash;
-flat out vec4 axis,body;
-flat out vec3 drift;
-flat out vec4 eye;
-flat out ivec4 cluster[8];
-flat out int n;
-out vec2 point;
-void main(){
-  float z=form.w,r=locationR.z;
-  float mag=lens/(lens+z);
-  float focal=lens*pixel,d2=dot(locationR.xy,locationR.xy);
-  float oblique=d2/(focal*focal+d2);
-  float close=max(0.,mag-1.),distant=max(0.,1.-mag);
-  float spread=distant*(35.+20.*distant);
-  float scale=r/pixel;
-  float mid=smoothstep(126.,757.,z),farMix=smoothstep(890.,3500.,z);
-  float cap=mix(mix(1.72*scale+2.39,.85*scale+.84,mid),.91*scale+.69,farMix);
-  float back=spread*cap*inversesqrt(spread*spread+cap*cap);
-  float diffusion=(1.41+.118*min(9.,scale))*(1.+.54*oblique+.82*oblique*oblique)*(1.-smoothstep(245.,1290.,z));
-  float defocus=close*(42.+25.*smoothstep(.12,.76,close));
-  float nearBlur=24.*defocus*inversesqrt(576.+defocus*defocus);
-  float direct=(nearBlur+back)*(1.+.09*oblique);
-  float coc=length(vec2(diffusion,direct))*pixel;
-  float soft=max(smoothstep(.31,1.21,coc/r),smoothstep(346.,630.,z));
-  if((wash&&(motion.w<.5||soft<=0.))||(!wash&&soft>=1.)){
-    gl_Position=vec4(3.,3.,0.,1.);
-    return;
-  }
-  float strength=smoothstep(2.18,7.42,r/(pixel*mag));
-  float gain=(1.-smoothstep(1.265,1.975,mag))
-    *(.37+.63*smoothstep(1.68,5.65,r/(pixel*mag)))
-    *mix(1.,.73+.27*strength,smoothstep(1.29,2.02,mag))
-    *mix(.486+.141*smoothstep(.2,.72,mag),1.,smoothstep(.48,.949,mag))
-    *mix(1.,.60+.40*strength,smoothstep(124.,532.,z))
-    *mix(1.,smoothstep(.218,.406,r/pixel),smoothstep(495.,1100.,z))
-    *(1.-.19*smoothstep(1200.,5350.,z)+.42*smoothstep(7150.,14500.,z))*(1.-smoothstep(13920.,16128.,z));
-  eye=vec4(coc,gain*motion.z,soft,oblique);
-  float anis=length(form.xy);
-  float bound=wash?r*(1.12+1.7*anis)+coc+1.6:locationR.w*(1.81+3.*anis)+1.36;
-  vec2 corner=vec2(gl_VertexID&1, gl_VertexID>>1)*2.-1.;
-  point=locationR.xy+corner*bound;
-  gl_Position=vec4((point/span)*vec2(2.,-2.),0.,1.);
-  body=locationR;axis=form;drift=motion.xyz;
-  cluster[0]=a;cluster[1]=b;cluster[2]=c;cluster[3]=d;
-  cluster[4]=e;cluster[5]=f;cluster[6]=g;cluster[7]=h;
-  n=count;
-}`;
-const grainFragment=`#version 300 es
-precision highp float;
-precision highp int;
-precision highp sampler2D;
-uniform sampler2D atoms,aperture;
-uniform float pixel,lens;
-uniform vec3 travel;
-uniform bool wash;
-in vec2 point;
-flat in vec4 axis,body;
-flat in vec3 drift;
-flat in vec4 eye;
-flat in ivec4 cluster[8];
-flat in int n;
-layout(location=0) out vec4 ink;
-vec2 stretch(vec2 v,vec2 m){
-  return (v+vec2(m.x*v.x+m.y*v.y,m.y*v.x-m.x*v.y))*inversesqrt(1.-dot(m,m));
-}
-// Integral over a disk of radius r seen through an aperture of radius a.
-// The central value is the fraction of the pupil covered at alignment.
-float footprint(float d,float r,float a){
-  float t=clamp((d-max(0.,r-a))/(a+min(a,r)),0.,1.);
-  float dim=max(0.,1.-r*r/(a*a));
-  vec2 grid=vec2(textureSize(aperture,0));
-  vec2 uv=(vec2(t,r/(r+a))*(grid-1.)+.5)/grid;
-  return texture(aperture,uv).r*(1.-dim*dim*dim);
-}
-float widthAt(vec2 normal,float r){
-  float speed=abs(dot(point*travel.z-travel.xy,normal))/(lens+axis.w);
-  float shutter=min(min(.33*r,7.*pixel),speed*.0038*smoothstep(.04,.84,eye.w));
-  float exposure=min(min(.29*r,2.*pixel),.0061*abs(dot(drift.xy,normal)));
-  return sqrt(.746+eye.x*eye.x+shutter*shutter+exposure*exposure);
-}
-void main(){
-  float r=body.z;
-  vec2 offset=point-body.xy;
-  if(wash){
-    // The iris stays round as fine structure slips out of sight.
-    float f=r*r/(r*r+.44*eye.x*eye.x);
-    vec2 v=stretch(offset,axis.xy*f);
-    float d=length(v);
-    if(d>r+eye.x+1.4)discard;
-    float a=widthAt(v/max(.00001,d),r);
-    float light=footprint(d,r,a)*eye.y*eye.z*axis.z;
-    // Store the near, middle and distant water independently. The
-    // weights overlap smoothly as a mark crosses the field of focus.
-    float front=smoothstep(123.,266.,-axis.w);
-    float farWater=smoothstep(1020.,2120.,axis.w);
-    ink=light*vec4(0.,1.-front-farWater,front,farWater);
-    return;
-  }
-  vec2 own=stretch(offset,axis.xy)/body.w;
-  float ownD=dot(own,own);
-  if(ownD>3.68&&body.w>1.)discard;
-  float density=0.;
-  vec2 gradient=vec2(0.);
-  vec4 p=body,f=axis;
-  float contact=axis.w<0.?1.-smoothstep(219.,284.,-axis.w):1.-smoothstep(380.,610.,axis.w);
-  for(int j=-1;j<32;++j){
-    if(j>=n)break;
-    float factor=1.;
-    if(j>=0){
-      int id=cluster[j/4][j%4];
-      ivec2 addr=ivec2((id&255)*2,id>>8);
-      p=texelFetch(atoms,addr,0);
-      f=texelFetch(atoms,addr+ivec2(1,0),0);
-      factor=(1.-smoothstep(11.,35.,abs(f.w-axis.w)))*contact;
-    }
-    // Compact elliptical fields merge at the actual shared contour.
-    vec2 v=stretch(point-p.xy,f.xy);
-    float ir2=1./(p.w*p.w);
-    float u=max(0.,1.25-.25*dot(v,v)*ir2);
-    float k=u*u*u;
-    float mass=k*k*f.z*factor;
-    density+=mass;
-    gradient+=stretch(v,f.xy)*(k*u*u*f.z*factor*3.*ir2);
-  }
-  if(density<.00001&&body.w>1.)discard;
-  float slope=max(.0001,length(gradient));
-  float a=widthAt(gradient/slope,r);
-  float sd=(density-1.)/slope;
-  // Invert the radial kernel away from the contour. This keeps soft
-  // edges continuous through narrow necks and saddle points.
-  float extension=r*(1.-sqrt(max(0.,5.-4.*pow(density,1./6.))));
-  sd=mix(sd,extension,smoothstep(.06,.28,eye.x/r));
-  float field=footprint(max(0.,r-sd),r,a)*(1.-smoothstep(2.48,3.68,ownD));
-  if(r<1.42){
-    float mote=footprint(length(offset),r,a)*axis.z;
-    field=mix(mote,field,smoothstep(.71,1.42,r));
-  }
-  ink=vec4(field*eye.y*(1.-eye.z),0.,0.,0.);
-}`;
-const planeVertex=`#version 300 es
-precision highp float;
-out vec2 uv;
-void main(){
-  uv=vec2(gl_VertexID==1?2.:0.,gl_VertexID==2?2.:0.);
-  gl_Position=vec4(uv*2.-1.,0.,1.);
-}`;
-const finishFragment=`#version 300 es
-precision highp float;
-precision highp sampler2D;
-in vec2 uv;
-uniform sampler2D layer;
-uniform vec2 view;
-out vec4 color;
-float grains(vec2 pt){
-  vec3 p=fract(pt.xyx*vec3(.1031,.11369,.13787));
-  p+=dot(p,p.yzx+19.19);
-  return fract((p.x+p.y)*p.z)-.5;
-}
-void main(){
-  vec2 size=vec2(textureSize(layer,0)),d=(uv-.5)*size;
-  float edge=clamp(4.*dot(d,d)/dot(size,size),0.,1.);
-  // Project the flat field onto a spherical lens.
-  // Anchor the negative warp at the optical axis. Sample inside the
-  // film at the edges so that bright specks never stretch into lines.
-  vec2 film=d*inversesqrt(1.+max(0.,view.x)-view.x*edge);
-  vec2 st=.5+film/size;
-  float px=view.y;
-  vec2 normal=d/max(1.,length(d));
-  vec2 tangent=vec2(-normal.y,normal.x);
-  vec2 axial=normal*(.73+1.28*edge)*px/size;
-  vec2 across=tangent*(.61+.96*edge)*px/size;
-  float level=clamp(log2(px*(.85+.54*edge)),0.,2.35);
-  vec4 nearLight=.38*textureLod(layer,st,level);
-  nearLight+=.16*(textureLod(layer,st-axial,level)+textureLod(layer,st+axial,level));
-  nearLight+=.15*(textureLod(layer,st-across,level)+textureLod(layer,st+across,level));
-  // The large defocus in front of the lens must not be applied a
-  // second time to the small marks behind it. Preserve fine coverage.
-  vec4 ink=mix(nearLight,texture(layer,st),vec4(.08,.53,.03,.79));
-  // Composite only the projected drops. A closer mark obscures the
-  // particles behind it, and an empty ray stays black at every depth.
-  float front=ink.b*1.014;
-  float focus=ink.r*1.048;
-  float middle=ink.g*.86;
-  float farLight=ink.a*.78;
-  farLight/=(1.+.78*farLight);
-  float behind=farLight*(1.-min(.95,1.64*middle));
-  float field=focus+middle+behind*(1.-min(1.,focus));
-  float body=front+field*max(.09,1.-1.82*front);
-  // Keep the smaller drops legible without adding light to the gaps.
-  float v=body*(1.23-.225*min(1.,body))*(1.-.15*edge*edge);
-  // A gentle shoulder retains detail where two bright lobes touch.
-  float over=max(0.,v-.78);
-  v-=over*over/(over+.23);
-  v+=grains(gl_FragCoord.xy)*(.051*sqrt(max(0.,v)));
-  color=vec4(vec3(1.,.998,.986)*clamp(v,0.,1.),1.);
-}`;
-// Tile index for contacts between flat marks at similar depths.
-class Projection {
-  constructor(capacity=49152){
-    this.capacity=capacity;
-    this.points=new Float32Array(capacity*8);
-    this.motion=new Float32Array(capacity*4);
-    this.vx=this.vy=0;this.pixel=1;
-    this.ids=new Int32Array(capacity*32);
-    this.count=new Int32Array(capacity);
-    this.ranks=new Float32Array(capacity*32);
-    this.bounds=new Float32Array(capacity);
-    this.seen=new Int32Array(capacity);
-    this.head=new Int32Array(256*256);
-    this.cellID=new Int32Array(capacity*7);
-    this.next=new Int32Array(capacity*7);
-    this.binned=false;
-    this.clear();
-  }
-  clear(){this.n=0;this.sharp=0;this.opacity=1;}
-  atom(x,y,r,a,b,weight,depth,size=r,primary=1){
-    if(weight<.0001||r<.067)return;
-    const bound=r*1.93*(1+Math.sqrt(a*a+b*b)*1.28);
-    const margin=primary?bound+1.6+(depth<0?(max(0,projectZ(depth)-1)*90+8)*this.pixel:r*1.68+8*this.pixel):bound;
-    if(Math.abs(x)>this.clipX+margin||Math.abs(y)>this.clipY+margin||this.n>=this.capacity)return;
-    const id=this.n++,i=8*id;
-    if(depth<655)this.sharp=this.n;
-    this.motion[id*4]=this.vx;this.motion[id*4+1]=this.vy;this.motion[id*4+2]=this.opacity;this.motion[id*4+3]=primary;
-    const list=this.points;
-    list[i]=x;list[i+1]=y;list[i+2]=size;list[i+3]=r;
-    list[i+4]=a;list[i+5]=b;list[i+6]=weight;list[i+7]=depth;
-    this.bounds[id]=bound;
-    this.count[id]=0;
-  }
-  admit(i,j,rank){
-    const offset=i*32;
-    let n=this.count[i];
-    if(n===32){
-      let weakest=offset;
-      for(let k=offset+1;k<offset+32;k++)if(this.ranks[k]>this.ranks[weakest])weakest=k;
-      if(rank>=this.ranks[weakest])return;
-      this.ranks[weakest]=rank;this.ids[weakest]=j;
-    }else{
-      this.ids[offset+n]=j;
-      this.ranks[offset+n]=rank;
-      this.count[i]++;
-    }
-  }
-  neighbours(){
-    if(this.binned)return;
-    // Index the full support of each kernel. A variable cell size
-    // makes the broad phase cheap in both a sparse close-up and a wide shot.
-    const {points:p,bounds:b,sharp:n,head,seen,clipX,clipY}=this;
-    let {cellID,next}=this;
-    const density=clamp(Math.floor(Math.sqrt(n)*1.56),12,219);
-    const f=density/max(clipX*2,clipY*2);
-    const columns=Math.ceil(clipX*2*f),rows=Math.ceil(clipY*2*f);
-    head.fill(-1,0,columns*rows);seen.fill(-1,0,n);
-    let cursor=0;
-    for(let i=0;i<n;i++){
-      const k=i*8,x=p[k],y=p[k+1],z=p[k+7],r=b[i];
-      if(z< -286||z>612)continue;
-      const left=max(0,Math.floor((clipX+x-r)*f)),right=min(columns-1,Math.floor((clipX+x+r)*f));
-      const top=max(0,Math.floor((clipY+y-r)*f)),bottom=min(rows-1,Math.floor((clipY+y+r)*f));
-      const need=cursor+(bottom-top+1)*(right-left+1);
-      if(need>cellID.length){
-        const a=new Int32Array(max(need,cellID.length*2));
-        const d=new Int32Array(a.length);
-        a.set(cellID);d.set(next);
-        cellID=this.cellID=a;next=this.next=d;
-      }
-      for(let row=top;row<=bottom;row++){
-        const end=row*columns+right;
-        for(let at=row*columns+left;at<=end;at++){
-          const first=head[at];
-          for(let m=first;m>=0;m=next[m]){
-            const j=cellID[m];
-            if(seen[j]===i)continue;
-            seen[j]=i;
-            const l=j*8,R=r+b[j],dz=p[l+7]-z;
-            if(abs(dz)>35||min(r,b[j])<.081*max(r,b[j]))continue;
-            const dx=p[l]-x,dy=p[l+1]-y;
-            const dd=dx*dx+dy*dy;
-            if(dd>R*R)continue;
-            const d=sqrt(dd);
-            if(d+b[j]>.25*r)this.admit(i,j,max(0,d-r*.54)/b[j]+r/(b[j]+r));
-            if(d+r>.25*b[j])this.admit(j,i,max(0,d-b[j]*.54)/r+b[j]/(r+b[j]));
+    const strokes=this.strokes;
+    const damp=exp(-dt*7.8),settle=exp(-dt*.93),impulse=(1-damp)/7.8;
+    for(const g of this.waters){
+      const level=forwardDelta(g.z,eye.focus);
+      if(!g.ready||level< -1820||level>g.reach+1210)continue;
+      const origin=level+g.offset;
+      const x0=g.x-eye.x,y0=g.y-eye.y;
+      const path=g.path,data=g.data,stride=g.rows*3;
+      const wave=g.phase+this.time*(.59+.23*g.tint);
+      const a=sin(wave),b=cos(1.31*wave),c=sin(wave*.83+g.angle);
+      const active=applying&&strokes.length>0&&level<2750;
+      if(active&&!g.push)g.push=new Float32Array(g.count*6);
+      const forces=g.push;
+      const shifting=g.force&&dt>0;
+      const amount=g.load*g.luminance*(1-smooth(g.reach*.57,g.reach+650,level))*smooth(-1820,-1250,level);
+      const gain=g.type===3?amount*smooth(85,1450,level):amount;
+      let displaced=0;
+      for(let i=0,j=0;i<data.length;i+=10,j+=6){
+        const alpha=data[i+7]*gain;
+        if(alpha<.009)continue;
+        const d1=data[i+8],d2=data[i+9];
+        const col=(data[i]/stride)|0;
+        let U=(col+data[i+1])/(g.cols-1),V=(data[i]/3-col*g.rows+data[i+2])/(g.rows-1);
+        U+=U*(1-U)*(.094*a+.14*(2*V-1)*b+.035*c*d1);
+        V+=V*(1-V)*(.173*c*(2*U-1)+.11*b+.048*a*d2);
+        U*=g.cols-1;V*=g.rows-1;
+        const h=((U|0)*g.rows+(V|0))*3,v=h+stride;
+        const t=U-(U|0),s=V-(V|0);
+        const st=s*t,p=1-t-s+st,q=s-st,r=t-st;
+        let z=origin+path[h+2]*p+path[h+5]*q+path[v+2]*r+path[v+5]*st+data[i+5]+7*c*d2;
+        let x=x0+path[h]*p+path[h+3]*q+path[v]*r+path[v+3]*st+data[i+3]+a*6*d1+b*4*d2;
+        let y=y0+path[h+1]*p+path[h+4]*q+path[v+1]*r+path[v+4]*st+data[i+4]+b*6*d1-c*4*d2;
+        if(g.force){
+          if(shifting){
+            forces[j]=forces[j]*settle+forces[j+3]*impulse;
+            forces[j+1]=forces[j+1]*settle+forces[j+4]*impulse;
+            forces[j+2]=forces[j+2]*settle+forces[j+5]*impulse;
+            forces[j+3]*=damp;forces[j+4]*=damp;forces[j+5]*=damp;
           }
-          next[cursor]=first;cellID[cursor]=i;
-          head[at]=cursor++;
+          x+=forces[j];y+=forces[j+1];z+=forces[j+2];
+          if(abs(forces[j])+abs(forces[j+1])+abs(forces[j+2])>.04)displaced++;
         }
+        if(z<NEAR||z>FAR)continue;
+        const mag=LENS/(LENS+z),sx=x*mag,sy=y*mag;
+        if(active&&z<1750&&z>-444){
+          for(let l=0;l<strokes.length;l++){
+            const f=strokes[l];
+            if(sx<f.x0||sx>f.x1||sy<f.y0||sy>f.y1)continue;
+            const u=clamp((sx-f.x)*f.tx+(sy-f.y)*f.ty,0,f.length);
+            const dx=sx-f.x-u*f.tx,dy=sy-f.y-u*f.ty;
+            const radius=f.r*(.996+.121*d1+.063*d2);
+            const dd=dx*dx+dy*dy,n=dd/(radius*radius);
+            if(n>=1)continue;
+            const visibility=smooth(-444,-165,z)*(1-smooth(114,1750,z));
+            const mass=.94+.23*d2-.074*d1;
+            const power=mass*f.force*(1-n)*(1-n)*visibility/(.52+mag*.48);
+            const norm=1/sqrt(dd+radius*radius*.011);
+            const curl=(f.tap?.65:.23+.14*g.tint)+.16*d1;
+            const slip=.43*d2*(1-smooth(0,.03,n));
+            const vx=forces[j+3]+power*((dx-curl*dy)*norm+.1*f.tx-f.ty*slip);
+            const vy=forces[j+4]+power*((dy+curl*dx)*norm+.1*f.ty+f.tx*slip);
+            const cap=(f.drag?701:416)*mass;
+            const bound=cap/sqrt(cap*cap+vx*vx+vy*vy);
+            forces[j+3]=vx*bound;forces[j+4]=vy*bound;
+            forces[j+5]=min(157,forces[j+5]+.113*power);
+            displaced++;
+          }
+        }
+        if(abs(sx)>frame.right||abs(sy)>frame.bottom)continue;
+        frame.put(sx,sy,z,mag,data[i+6],alpha);
       }
+      if(displaced)g.force=true;
+      else if(shifting){g.force=false;forces.fill(0);}
     }
-  }
-}
-class Light {
-  constructor(gl,capacity){
-    this.gl=gl;
-    const compile=(source,type)=>{
-      const shader=gl.createShader(type);
-      gl.shaderSource(shader,source);gl.compileShader(shader);
-      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
-      return shader;
-    };
-    const pass=(vertex,fragment)=>{
-      const program=gl.createProgram();
-      const vs=compile(vertex,gl.VERTEX_SHADER),fs=compile(fragment,gl.FRAGMENT_SHADER);
-      gl.attachShader(program,vs);gl.attachShader(program,fs);
-      gl.linkProgram(program);gl.deleteShader(vs);gl.deleteShader(fs);
-      if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
-      const obj={program};
-      for(let i=0;i<gl.getProgramParameter(program,gl.ACTIVE_UNIFORMS);i++){
-        const name=gl.getActiveUniform(program,i).name;
-        obj[name]=gl.getUniformLocation(program,name);
-      }
-      return obj;
-    };
-    this.particles=pass(grainVertex,grainFragment);
-    this.up=pass(planeVertex,finishFragment);
-    this.vao=gl.createVertexArray();gl.bindVertexArray(this.vao);
-    const buffer=bytes=>{
-      const id=gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER,id);
-      gl.bufferData(gl.ARRAY_BUFFER,bytes,gl.DYNAMIC_DRAW);
-      return id;
-    };
-    const assign=(loc,n,stride,off,isInt)=>{
-      gl.enableVertexAttribArray(loc);
-      if(isInt)gl.vertexAttribIPointer(loc,n,gl.INT,stride,off);
-      else gl.vertexAttribPointer(loc,n,gl.FLOAT,false,stride,off);
-      gl.vertexAttribDivisor(loc,1);
-    };
-    this.pos=buffer(capacity*32);assign(0,4,32,0);assign(1,4,32,16);
-    this.links=buffer(capacity*128);
-    for(let k=0;k<8;k++)assign(2+k,4,128,16*k,true);
-    this.length=buffer(capacity*4);assign(10,1,4,0,true);
-    this.speed=buffer(capacity*16);assign(11,4,16,0,false);
-    gl.bindVertexArray(null);
-    this.data=gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D,this.data);
-    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,512,Math.ceil(capacity/256));
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.DITHER);
-    this.lookup=gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D,this.lookup);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,PUPIL_W,PUPIL_H,0,gl.RED,gl.UNSIGNED_BYTE,diaphragm());
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    this.fb=gl.createFramebuffer();
-  }
-  size(width,height){
-    const gl=this.gl;
-    if(this.layer)gl.deleteTexture(this.layer);
-    this.width=width;this.height=height;
-    const layer=this.layer=gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D,layer);
-    const levels=1+min(3,Math.floor(Math.log2(max(width,height))));
-    gl.texStorage2D(gl.TEXTURE_2D,levels,gl.RGBA8,width,height);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,levels-1);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,layer,0);
-    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('No lens buffer');
-  }
-  render(frame,cam){
-    const {gl,particles:g,up}=this;
-    gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);
-    gl.activeTexture(gl.TEXTURE0);
-    if(this.width!==cam.width||this.height!==cam.height)this.size(cam.width,cam.height);
-    gl.viewport(0,0,cam.width,cam.height);
-    const upload=(buffer,array,n)=>{
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER,0,array,0,n);
-    };
-
-    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);gl.blendEquation(gl.MAX);gl.blendFunc(gl.ONE,gl.ONE);
-    gl.useProgram(g.program);
-    gl.uniform1i(g.atoms,0);gl.uniform1i(g.aperture,1);
-    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,this.lookup);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D,this.data);
-    gl.bindVertexArray(this.vao);
-    if(frame.n){
-      if(frame.sharp){
-        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,512,Math.ceil(frame.sharp/256),gl.RGBA,gl.FLOAT,frame.points);
-        upload(this.links,frame.ids,32*frame.sharp);
-        upload(this.length,frame.count,frame.sharp);
-      }
-      upload(this.pos,frame.points,8*frame.n);
-      upload(this.speed,frame.motion,4*frame.n);
-      gl.uniform2f(g.span,cam.width,cam.height);
-      gl.uniform1f(g.lens,LENS);
-      const pixel=cam.unit*FRAMING;
-      gl.uniform1f(g.pixel,pixel);
-      // A release leaves only the lateral drift of the water in the shutter.
-      const pan=clamp(cam.velocity,-680,680)*LENS*pixel;
-      gl.uniform3f(g.travel,(cam.pivot?.x||0)*pan+cam.slideX*LENS*pixel,(cam.pivot?.y||0)*pan+cam.slideY*LENS*pixel,clamp(cam.velocity+cam.glide,-680,680));
-      gl.uniform1i(g.wash,0);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.sharp);
-      gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR);
-      gl.uniform1i(g.wash,1);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,frame.n);
-    }
-    gl.bindVertexArray(null);gl.disable(gl.BLEND);
-    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-    gl.useProgram(up.program);
-    gl.uniform1i(up.layer,0);
-    gl.bindTexture(gl.TEXTURE_2D,this.layer);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.uniform2f(up.view,cam.curve,cam.unit*FRAMING);
-    gl.drawArrays(gl.TRIANGLES,0,3);
-    gl.activeTexture(gl.TEXTURE0);
-  }
-}
-
-// Canvas fallback. The same integrated aperture handles each soft drop
-// at full canvas resolution, even when WebGL is unavailable. The field
-// around focus is accumulated first and resolved with subpixel coverage.
-class Ink {
-  constructor(canvas){
-    this.ctx=canvas.getContext('2d',{alpha:false});
-    this.iris=diaphragm();
-  }
-  size(w,h){
-    this.width=w;this.height=h;this.curve=null;
-    this.image=this.ctx.createImageData(w,h);
-    this.image.data.fill(255);
-    this.rgba=new Uint32Array(this.image.data.buffer);
-    this.gray=new Uint32Array(256);
-    const colors=new Uint8ClampedArray(this.gray.buffer);
-    for(let i=0;i<256;i++){
-      colors[i*4]=colors[i*4+1]=i;colors[i*4+2]=i*.987;colors[i*4+3]=255;
-    }
-    const grid=()=>new Float32Array(w*h);
-    this.density=grid();this.exposure=grid();this.widths=grid();
-    this.diffuse=grid();this.front=grid();this.deep=grid();
-  }
-  // Precompute the inverse projection in display pixels. Even without a
-  // GPU the same rays are used for the image and for picking a drop.
-  calibrate(curve){
-    const {width:w,height:h}=this;
-    this.curve=curve;
-    const ix=this.source=new Int32Array(w*h);
-    const fx=this.fx=new Float32Array(w*h),fy=this.fy=new Float32Array(w*h);
-    const vignette=this.vignette=new Float32Array(w*h),noise=rng(22481);
-    const grit=this.grit=new Float32Array(w*h);
-    const norm=4/(w*w+h*h);
-    for(let y=0,j=0;y<h;y++)for(let x=0;x<w;x++,j++){
-      const dx=x+.5-w*.5,dy=y+.5-h*.5;
-      const edge=norm*(dx*dx+dy*dy);
-      const k=1/sqrt(1+max(0,curve)-curve*edge);
-      const sx=clamp(dx*k+w*.5-.5,0,w-1.000001),sy=clamp(dy*k+h*.5-.5,0,h-1.000001);
-      const u=sx|0,v=sy|0;
-      ix[j]=u+w*v;fx[j]=sx-u;fy[j]=sy-v;
-      vignette[j]=1-.15*edge*edge;grit[j]=noise()-.5;
-    }
-  }
-  develop(){
-    const {width:w,source,fx,fy,vignette,grit,exposure,gray,rgba}=this;
-    for(let j=0;j<source.length;j++){
-      const i=source[j],a=fx[j];
-      const row0=mix(exposure[i],exposure[i+1],a);
-      const row1=mix(exposure[i+w],exposure[i+w+1],a);
-      const body=mix(row0,row1,fy[j]);
-      let value=body*(1.23-.225*min(1,body))*vignette[j];
-      const excess=max(0,value-.78);
-      value-=excess*excess/(excess+.23);
-      value+=grit[j]*.051*sqrt(max(0,value));
-      rgba[j]=gray[clamp(value*255+.5,0,255)|0];
-    }
-  }
-  soft(x,y,r,a,b,aperture,light,band,part,layers){
-    const dim=max(0,1-r*r/(aperture*aperture));
-    const intensity=light*(1-dim*dim*dim);
-    if(intensity<.0015)return;
-    const {width:w,height:h,iris}=this;
-    const f=r*r/(r*r+.44*aperture*aperture);
-    a*=f;b*=f;
-    const e=1/(1-a*a-b*b);
-    const A=e*((1+a)*(1+a)+b*b),B=e*4*b,C=e*((1-a)*(1-a)+b*b);
-    const extent=r+aperture,bound=extent*(1+1.3*sqrt(a*a+b*b));
-    const left=max(0,Math.ceil(x-bound)),right=min(w-1,Math.floor(x+bound));
-    const top=max(0,Math.ceil(y-bound)),bottom=min(h-1,Math.floor(y+bound));
-    const row=PUPIL_W*Math.round(r/extent*(PUPIL_H-1));
-    const base=max(0,r-aperture),scale=(PUPIL_W-1)/(aperture+min(aperture,r));
-    const rr=extent*extent,k=intensity/255;
-    for(let j=top;j<=bottom;j++){
-      const dy=j-y,g=dy*B,l=C*dy*dy;
-      let at=j*w+left;
-      for(let i=left;i<=right;i++,at++){
-        const dx=i-x,d=dx*(A*dx+g)+l;
-        if(d>=rr)continue;
-        const col=max(0,(sqrt(d)-base)*scale+.5)|0;
-        const value=iris[row+col]*k;
-        band[at]+=value*(1-part)*(1-band[at]);
-        if(part>0)layers[at]+=value*part*(1-layers[at]);
-      }
-    }
-  }
-  body(x,y,r,a,b,weight,gain,blur){
-    const {width:w,height:h,density,exposure,widths}=this;
-    const e=1/(1-a*a-b*b);
-    const A=e*((1+a)*(1+a)+b*b),B=e*4*b,C=e*((1-a)*(1-a)+b*b);
-    const bound=r*(1.96+2.7*sqrt(a*a+b*b));
-    const left=max(0,Math.ceil(x-bound)),right=min(w-1,Math.floor(x+bound));
-    const top=max(0,Math.ceil(y-bound)),bottom=min(h-1,Math.floor(y+bound));
-    const f=.25/(r*r);
-    for(let j=top;j<=bottom;j++){
-      const dy=j-y,g=dy*B,l=C*dy*dy;
-      let at=j*w+left;
-      for(let i=left;i<=right;i++,at++){
-        const dx=i-x,u=1.25-f*(dx*(A*dx+g)+l);
-        if(u<=.33)continue;
-        const v=u*u*u,mass=v*v*weight;
-        density[at]+=mass;
-        exposure[at]+=mass*gain;
-        widths[at]+=mass*blur;
-      }
-    }
-  }
-  render(frame,cam){
-    const {width:w,height:h}=cam;
-    if(this.width!==w||this.height!==h)this.size(w,h);
-    if(this.curve!==cam.curve)this.calibrate(cam.curve);
-    const {density:d,exposure,widths,diffuse,front,deep}=this;
-    d.fill(0);exposure.fill(0);widths.fill(0);diffuse.fill(0);front.fill(0);deep.fill(0);
-    const k=cam.unit*FRAMING,p=frame.points,v=frame.motion,o={};
-    const speed=clamp(cam.velocity+cam.glide,-680,680);
-    const pan=clamp(cam.velocity,-680,680)*LENS*k;
-    const px=(cam.pivot?.x||0)*pan+cam.slideX*LENS*k,py=(cam.pivot?.y||0)*pan+cam.slideY*LENS*k;
-    for(let i=0,j=0;i<frame.n*8;i+=8,j+=4){
-      const dx=p[i],dy=p[i+1],r=p[i+2],z=p[i+7];
-      const x=dx+w*.5-.5,y=dy+h*.5-.5;
-      optics(z,dx*dx+dy*dy,k,o,r);
-      const gain=o.gain*v[j+2];
-      if(gain<.0015)continue;
-      const sx=dx*speed-px,sy=dy*speed-py;
-      const shutter=min(.33*r,.0038*sqrt(sx*sx+sy*sy)/(LENS+z));
-      const blur=sqrt(.746+o.circle*o.circle+shutter*shutter);
-      const t=r<1.15?1:o.soft;
-      if(t>0&&v[j+3]){
-        const brightness=mix(mix(.86,.78,o.deep),1.014,o.shade);
-        this.soft(x,y,r,p[i+4],p[i+5],blur,gain*t*p[i+6]*brightness,diffuse,o.shade+o.deep,o.shade>0?front:deep);
-      }
-      if(t<1)this.body(x,y,p[i+3],p[i+4],p[i+5],p[i+6],gain*1.048*(1-t),blur);
-    }
-    for(let j=0,end=d.length;j<end;j++){
-      const mass=d[j];
-      let light=diffuse[j]+deep[j]/(1+.78*deep[j])*(1-min(.95,1.64*diffuse[j]));
-      if(mass>.015){
-        const dx=((j%w===w-1?mass:d[j+1])-(j%w===0?mass:d[j-1]))*.5;
-        const dy=((j+w>=end?mass:d[j+w])-(j<w?mass:d[j-w]))*.5;
-        const slope=max(.0001,sqrt(dx*dx+dy*dy));
-        const edge=.797*widths[j]/mass;
-        light+=smooth(-edge,edge,(mass-1)/slope)*exposure[j]/mass;
-      }
-      light=front[j]+min(1,light)*max(.09,1-1.82*front[j]);
-      exposure[j]=light;
-    }
-    this.develop();
-    this.ctx.putImageData(this.image,0,0);
+    if(this.update)strokes.length=0;
+    this.update=false;
   }
 }
 
@@ -1842,7 +683,7 @@ class Lens {
     // A gesture can last for seconds without pinning the eye to a fixed Z.
     this.travelZ=this.offset=this.goal=0;
     this.tiltX=this.tiltY=0;
-    this.curve=-.255;
+    this.curve=-.215;
     this.driftX=this.driftY=0;
     this.glide=0;
     this.sample={x:0,y:0,z:0};
@@ -1892,14 +733,14 @@ class Lens {
   swim(dt,flow){
     const q=this.sample;
     flow.sample(this.x+HALF_X,this.y+HALF_Y,this.focus-226,q);
-    const target=176+21*q.z/sqrt(1681+q.z*q.z);
-    const before=this.glide||176,blend=1-exp(-1.21*dt);
+    const target=131+23*q.z/sqrt(1681+q.z*q.z);
+    const before=this.glide||131,blend=1-exp(-1.21*dt);
     this.glide=mix(before,target,blend);
     this.travelZ+=target*dt+(before-target)*blend/1.21;
     // Water at the eye carries us sideways. One translation in world
     // space makes the nearby grains cross the distant particles faster.
     flow.sample(this.x+HALF_X,this.y+HALF_Y,this.eye,q);
-    const pace=19/sqrt(52*52+q.x*q.x+q.y*q.y);
+    const pace=42/sqrt(52*52+q.x*q.x+q.y*q.y);
     const weight=1-exp(-dt*.76);
     this.driftX=mix(this.driftX,pace*q.x,weight);
     this.driftY=mix(this.driftY,pace*q.y,weight);
@@ -2006,12 +847,434 @@ class Lens {
   }
 }
 
+// Give each passing current a fixed range in the vertex buffer. Only
+// upload grain attributes once, when the current enters the far water.
+// Per-frame uploads consist of its much smaller set of moving anchors.
+class WaterBuffer {
+  constructor(display){
+    this.display=display;
+    const gl=this.gl=display.gl;
+    this.idle=[];this.inUse=new Map();
+    this.pulses=new Float32Array(32);
+    this.drag=new Float32Array(32);
+    this.count=0;
+    let next=0;
+    for(const [type,slots,grains,points] of SLOTS){
+      const group=this.idle[type]=[];
+      for(let j=0;j<slots;j++){
+        group.push({first:this.count,texel:next});
+        next+=3+points;
+        this.count+=grains;
+      }
+    }
+    this.rows=Math.ceil(next/512);
+    this.controls=new Float32Array(this.rows*512*4);
+    this.pack=new Float32Array(12*SLOTS[0][2]);
+    this.tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,512,this.rows);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    this.info=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,this.info);
+    gl.bufferData(gl.ARRAY_BUFFER,this.count*48,gl.DYNAMIC_DRAW);
+    this.vao=[];this.state=[];this.read=0;
+    for(let i=0;i<2;i++){
+      const v=gl.createVertexArray();gl.bindVertexArray(v);
+      gl.bindBuffer(gl.ARRAY_BUFFER,this.info);
+      for(let j=0;j<3;j++){
+        gl.enableVertexAttribArray(j);gl.vertexAttribPointer(j,4,gl.FLOAT,false,48,16*j);
+      }
+      const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);
+      gl.bufferData(gl.ARRAY_BUFFER,this.count*24,gl.DYNAMIC_COPY);
+      for(let j=0;j<2;j++){
+        gl.enableVertexAttribArray(j+3);gl.vertexAttribPointer(j+3,3,gl.FLOAT,false,24,12*j);
+      }
+      this.vao.push(v);this.state.push(b);
+    }
+    gl.bindVertexArray(null);gl.bindBuffer(gl.ARRAY_BUFFER,null);
+    this.feedback=gl.createTransformFeedback();
+  }
+  assign(g){
+    const block=this.idle[g.type].pop();
+    if(!block)throw Error('Unassigned water');
+    const d=g.data,b=this.pack;
+    for(let i=0,k=0;i<d.length;i+=10,k+=12){
+      b[k]=d[i]/3+block.texel+3;b[k+1]=d[i+1];b[k+2]=d[i+2];b[k+3]=block.texel;
+      b[k+4]=d[i+3];b[k+5]=d[i+4];b[k+6]=d[i+5];b[k+7]=d[i+6];
+      b[k+8]=d[i+7];b[k+9]=d[i+8];b[k+10]=d[i+9];b[k+11]=g.rows;
+    }
+    this.gl.bufferSubData(this.gl.ARRAY_BUFFER,block.first*48,b,0,12*g.count);
+    this.inUse.set(g,block);
+    return block;
+  }
+  collect(water,eye){
+    const gl=this.gl,table=this.controls;
+    const dt=water.update?water.dt:0;
+    const decay=exp(-dt*7.8);
+    this.ease=exp(-dt*.93);this.damp=decay;this.kick=(1-decay)/7.8;
+    this.n=water.update?water.strokes.length:0;
+    for(let i=0;i<this.n;i++){
+      const f=water.strokes[i],k=i*4,a=this.pulses,b=this.drag;
+      a[k]=f.x;a[k+1]=f.y;a[k+2]=f.tx;a[k+3]=f.ty;
+      b[k]=f.length;b[k+1]=f.r;b[k+2]=f.force;b[k+3]=f.tap?-701:f.drag?701:416;
+    }
+    for(const [g,b] of this.inUse){
+      if(!g.ready||g.serial!==b.serial){
+        table[b.texel*4+3]=0;
+        this.idle[g.type].push(b);this.inUse.delete(g);
+      }
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.info);
+    let total=0;
+    for(const g of water.waters){
+      if(!g.ready)continue;
+      const active=this.inUse.get(g),b=active||this.assign(g);
+      const level=forwardDelta(g.z,eye.focus);
+      const k=b.texel*4;
+      const strength=g.load*g.luminance*(1-smooth(g.reach*.57,g.reach+650,level))*smooth(-1820,-1250,level);
+      table[k]=g.x-eye.x;table[k+1]=g.y-eye.y;table[k+2]=level+g.offset;
+      table[k+3]=g.type===3?strength*smooth(85,1450,level):strength;
+      const angle=g.phase+water.time*(.59+.23*g.tint);
+      table[k+4]=sin(angle);table[k+5]=cos(1.31*angle);table[k+6]=sin(angle*.83+g.angle);
+      table[k+7]=active&&b.serial===g.serial?g.tint:-1;
+      b.serial=g.serial;
+      table[k+8]=g.cols-1;
+      const d=g.path;
+      for(let q=0,p=k+12;q<d.length;q+=3,p+=4){
+        table[p]=d[q];table[p+1]=d[q+1];table[p+2]=d[q+2];
+      }
+      total+=g.count;
+    }
+    gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,512,this.rows,gl.RGBA,gl.FLOAT,table);
+    this.total=total;
+  }
+  draw(eye){
+    const gl=this.gl,s=this.display;
+    const w=eye.width,h=eye.height,unit=eye.unit*FRAMING;
+    gl.useProgram(s.grains);
+    gl.uniform2f(s.uniform.resolution,w,h);
+    gl.uniform4f(s.uniform.lens,LENS,unit,eye.curve,4*unit*unit/(w*w+h*h));
+    gl.uniform3f(s.uniform.damping,this.ease,this.kick,this.damp);
+    gl.uniform1i(s.uniform.count,this.n);
+    if(this.n){
+      gl.uniform4fv(s.uniform.stroke,this.pulses);
+      gl.uniform4fv(s.uniform.strokeB,this.drag);
+    }
+    gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.bindVertexArray(this.vao[this.read]);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK,this.feedback);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,this.state[1-this.read]);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS,0,this.count);
+    gl.endTransformFeedback();
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK,null);
+    this.read=1-this.read;
+    gl.bindVertexArray(null);
+  }
+}
+
+// The lens acts on the position before the aperture spreads the image.
+// The soft footprint conserves the energy of a small point, including
+// when its radius falls below one pixel.
+class Projection {
+  constructor(capacity=265000){
+    this.capacity=capacity;
+    this.n=0;
+  }
+  clear(eye){
+    if(!this.buffer)this.buffer=new Float32Array(this.capacity*8);
+    this.n=0;
+    this.w=eye.width;this.h=eye.height;
+    const k=this.unit=eye.unit*FRAMING;
+    this.right=.5*this.w/k+32;this.bottom=.5*this.h/k+32;
+    this.edge=4*k*k/(this.w*this.w+this.h*this.h);
+    this.curve=eye.curve;this.expansion=1+max(0,eye.curve);
+  }
+  put(x,y,z,m,radius,exposure){
+    const weight=(x*x+y*y)*this.edge;
+    const warp=1/sqrt(this.expansion+this.curve*weight);
+    const edge=weight*warp*warp;
+    const k=this.unit*(1+.24*(warp-1));
+    const r=radius*m*k;
+    const away=max(0,1-m),close=max(0,m-1);
+    const far=12.3*away,cap=1.1+1.22*radius*m;
+    const back=far*cap/sqrt(far*far+cap*cap);
+    const near=17*close/sqrt(1+1.17*close*close);
+    const blur=(near+back)*k*(1+.13*edge);
+    const w=sqrt(.56+.17*k*k+blur*blur);
+    const area=r*r;
+    const opacity=area/(area+.285*w*w);
+    const energy=exposure*(1.29-.37*away)*(.97-.14*edge*edge)
+       *smooth(NEAR,-335,z)*(1-smooth(1540,FAR,z)*.62)*(1-smooth(FAR*.78,FAR,z));
+    const gain=opacity*energy;
+    if(gain<.004||this.n===this.capacity)return;
+    const sx=x*warp*this.unit,sy=y*warp*this.unit;
+    const half=r+w;
+    if(abs(sx)>this.w*.5+half||abs(sy)>this.h*.5+half)return;
+    const i=this.n++*8,p=this.buffer;
+    p[i]=sx;p[i+1]=sy;p[i+2]=r;p[i+3]=w;
+    p[i+4]=min(.98,gain);p[i+5]=smooth(75,298,-z);
+    p[i+6]=smooth(315,1640,z);p[i+7]=z;
+  }
+}
+const vertex=`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+layout(location=0) in vec4 place;
+layout(location=1) in vec4 grain;
+layout(location=2) in vec4 light;
+layout(location=3) in vec3 displacement;
+layout(location=4) in vec3 impulse;
+out vec3 nextD;
+out vec3 nextI;
+flat out vec4 mark;
+flat out vec3 energy;
+uniform vec2 resolution;
+uniform vec4 lens;
+uniform sampler2D field;
+uniform vec3 damping;
+uniform vec4 stroke[8],strokeB[8];
+uniform int count;
+vec4 at(int i){return texelFetch(field,ivec2(i&511,i>>9),0);}
+void main(){
+  gl_Position=vec4(4.,4.,0.,1.);
+  gl_PointSize=1.;
+  nextD=vec3(0.);nextI=vec3(0.);
+  mark=vec4(0.);energy=vec3(0.);
+  int a=int(place.w);
+  vec4 home=at(a);
+  if(home.w<=0.)return;
+  vec4 wave=at(a+1);
+  if(wave.w>=0.){
+    nextD=displacement*damping.x+impulse*damping.y;
+    nextI=impulse*damping.z;
+  }
+  float strength=light.x*home.w;
+  if(strength<.009)return;
+  // Advect material through the changing folds, with a small amount
+  // of slip for each grain. The two shears taper smoothly at the ends.
+  int rows=int(light.w);
+  int index=int(place.x)-a-3;
+  vec2 span=vec2(at(a+2).x,light.w-1.);
+  vec2 st=(vec2(index/rows,index%rows)+place.yz)/span;
+  st.x+=st.x*(1.-st.x)*(.094*wave.x+.14*(2.*st.y-1.)*wave.y+.035*wave.z*light.y);
+  st.y+=st.y*(1.-st.y)*(.173*wave.z*(2.*st.x-1.)+.11*wave.y+.048*wave.x*light.z);
+  st*=span;
+  int k=a+3+int(st.x)*rows+int(st.y),l=k+rows;
+  st=fract(st);
+  vec3 p=mix(mix(at(k).xyz,at(k+1).xyz,st.y),
+             mix(at(l).xyz,at(l+1).xyz,st.y),st.x);
+  p+=grain.xyz+home.xyz+nextD;
+  p+=vec3(wave.x*6.*light.y+wave.y*4.*light.z,
+          wave.y*6.*light.y-wave.z*4.*light.z,
+          wave.z*7.*light.z);
+  float z=p.z;
+  if(z< -592.||z>13000.)return;
+  float m=lens.x/(lens.x+z);
+  vec2 xy=p.xy*m;
+  if(z> -444.&&z<1750.&&count>0){
+    float depth=smoothstep(-444.,-165.,z)*(1.-smoothstep(114.,1750.,z));
+    for(int i=0;i<8;i++){
+      if(i>=count)break;
+      vec4 A=stroke[i],B=strokeB[i];
+      vec2 v=xy-A.xy,dir=A.zw;
+      v-=dir*clamp(dot(v,dir),0.,B.x);
+      float radius=B.y*(.996+.121*light.y+.063*light.z);
+      float dd=dot(v,v),n=dd/(radius*radius);
+      if(n>=1.)continue;
+      float mass=.94+.23*light.z-.074*light.y;
+      float power=mass*B.z*(1.-n)*(1.-n)*depth/(.52+.48*m);
+      float curl=(B.w<0.?.65:.23+.14*fract(wave.w))+.16*light.y;
+      float slip=.43*light.z*(1.-smoothstep(0.,.03,n));
+      vec2 force=(v+curl*vec2(-v.y,v.x))*inversesqrt(dd+radius*radius*.011);
+      vec2 push=nextI.xy+power*(force+.10*dir+slip*vec2(-dir.y,dir.x));
+      float cap=abs(B.w)*mass;
+      nextI.xy=push*(cap*inversesqrt(cap*cap+dot(push,push)));
+      nextI.z=min(157.,nextI.z+.113*power);
+    }
+  }
+  float px=lens.y;
+  if(any(greaterThan(abs(xy)*px,resolution*.5+vec2(32.*px))))return;
+  float weight=dot(xy,xy)*lens.w;
+  float warp=inversesqrt(1.+max(0.,lens.z)+lens.z*weight);
+  float edge=weight*warp*warp;
+  float unit=px*(1.+.24*(warp-1.));
+  float r=grain.w*m*unit;
+  float away=max(0.,1.-m),close=max(0.,m-1.);
+  float farSpread=12.3*away,cap=1.1+1.22*grain.w*m;
+  float back=farSpread*cap*inversesqrt(farSpread*farSpread+cap*cap);
+  float front=17.*close*inversesqrt(1.+1.17*close*close);
+  float blur=(front+back)*unit*(1.+.13*edge);
+  float w=sqrt(.56+.17*unit*unit+blur*blur);
+  float opacity=r*r/(r*r+.285*w*w);
+  float gain=opacity*strength*(1.29-.37*away)*(.97-.14*edge*edge)
+        *smoothstep(-592.,-335.,z)*(1.-smoothstep(1540.,13000.,z)*.62)*(1.-smoothstep(10140.,13000.,z));
+  if(gain<.004)return;
+  vec2 pixel=xy*px*warp*vec2(1.,-1.)+resolution*.5;
+  // Keep the soft edge of a point visible as its centre leaves the frame.
+  vec2 centre=clamp(pixel,vec2(.5),resolution-.5);
+  if(any(greaterThan(abs(centre-pixel),vec2(r+w))))return;
+  gl_Position=vec4(centre/resolution*2.-1.,0.,1.);
+  gl_PointSize=ceil(2.*(r+w)+1.);
+  mark=vec4(pixel,r,w);
+  float fore=smoothstep(75.,298.,-z),deep=smoothstep(315.,1640.,z);
+  energy=vec3(fore,1.-fore-deep,deep)*min(.98,gain);
+}
+`;
+const fragment=`#version 300 es
+precision highp float;
+flat in vec4 mark;
+flat in vec3 energy;
+out vec4 color;
+void main(){
+  vec2 d=gl_FragCoord.xy-mark.xy;
+  float rr=dot(d,d),r=mark.z,b=mark.w;
+  if(rr>(r+b)*(r+b))discard;
+  float e=1.-smoothstep(max(0.,r-b),r+b,sqrt(rr));
+  float u=max(0.,1.-rr/(b*b+r*r));
+  e=mix(u*u,e,smoothstep(.23,1.23,r/b));
+  color=vec4(energy*e,1.);
+}`;
+const plateVertex=`#version 300 es
+precision highp float;
+out vec2 uv;
+void main(){
+  uv=vec2(gl_VertexID==1?2.:0.,gl_VertexID==2?2.:0.);
+  gl_Position=vec4(uv*2.-1.,0.,1.);
+}`;
+const plateFragment=`#version 300 es
+precision highp float;
+uniform highp sampler2D image;
+in vec2 uv;
+out vec4 color;
+float film(vec2 p){
+  vec3 x=fract(p.xyx*vec3(.1031,.11369,.13787));
+  x+=dot(x,x.yzx+19.19);
+  return fract((x.x+x.y)*x.z)-.5;
+}
+void main(){
+  vec3 light=texture(image,uv).rgb;
+  float far=light.b*.77/(1.+.32*light.b);
+  float mid=light.g+far*(1.-light.g);
+  float v=light.r+mid*max(.07,1.-1.49*light.r);
+  v*=1.42-.26*v;
+  float hot=max(0.,v-.76);
+  v-=hot*hot/(hot+.36);
+  v+=film(gl_FragCoord.xy)*.046*sqrt(max(0.,v));
+  color=vec4(clamp(v*vec3(1.,.995,.969),0.,1.),1.);
+}`;
+class Light{
+  constructor(gl,capacity){
+    this.gl=gl;
+    function shader(type,src){
+      const s=gl.createShader(type);
+      gl.shaderSource(s,src);gl.compileShader(s);
+      if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+    function program(v,f){
+      const a=shader(gl.VERTEX_SHADER,v),b=shader(gl.FRAGMENT_SHADER,f);
+      const pg=gl.createProgram();
+      gl.attachShader(pg,a);gl.attachShader(pg,b);
+      if(v===vertex)gl.transformFeedbackVaryings(pg,['nextD','nextI'],gl.INTERLEAVED_ATTRIBS);
+      gl.linkProgram(pg);
+      gl.deleteShader(a);gl.deleteShader(b);
+      if(!gl.getProgramParameter(pg,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pg));
+      return pg;
+    }
+    this.grains=program(vertex,fragment);this.plate=program(plateVertex,plateFragment);
+    this.uniform={};
+    for(const key of ['resolution','lens','damping','count','stroke','strokeB']){
+      this.uniform[key]=gl.getUniformLocation(this.grains,key.startsWith('stroke')?key+'[0]':key);
+    }
+    this.field=new WaterBuffer(this);
+    this.fb=gl.createFramebuffer();
+    gl.disable(gl.DITHER);gl.disable(gl.DEPTH_TEST);
+  }
+  size(w,h){
+    const gl=this.gl;
+    this.w=w;this.h=h;
+    if(this.tex)gl.deleteTexture(this.tex);
+    this.tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,w,h);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.tex,0);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Framebuffer unavailable');
+  }
+  render(f,cam){
+    const gl=this.gl,w=cam.width,h=cam.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);
+    if(this.w!==w||this.h!==h)this.size(w,h);
+    gl.viewport(0,0,w,h);
+    gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR);
+    this.field.draw(cam);
+    gl.bindVertexArray(null);gl.disable(gl.BLEND);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.useProgram(this.plate);
+    gl.bindTexture(gl.TEXTURE_2D,this.tex);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+  }
+}
+
+// Same aperture and overlapping depth ranges for browsers without WebGL 2.
+class Ink {
+  constructor(canvas){
+    this.ctx=canvas.getContext('2d',{alpha:false});
+  }
+  render(f,cam){
+    const w=cam.width,h=cam.height,n=w*h;
+    if(w!==this.w||h!==this.h){
+      this.w=w;this.h=h;
+      this.light=new Float32Array(n*3);
+      this.image=this.ctx.createImageData(w,h);
+    }
+    const d=f.buffer,a=this.light,p=this.image.data;
+    a.fill(0);
+    for(let i=0;i<f.n*8;i+=8){
+      const x=d[i]+.5*(w-1),y=d[i+1]+.5*(h-1),r=d[i+2],b=d[i+3],gain=d[i+4];
+      const front=d[i+5]*gain,back=d[i+6]*gain,mid=gain-front-back;
+      const radius=r+b,lo=max(0,r-b),inv=1/(radius-lo);
+      const reach=radius*radius,blend=smooth(.23,1.23,r/b),scale=1/(b*b+r*r);
+      const left=max(0,Math.ceil(x-radius)),right=min(w-1,Math.floor(x+radius));
+      const top=max(0,Math.ceil(y-radius)),bottom=min(h-1,Math.floor(y+radius));
+      for(let j=top;j<=bottom;j++){
+        const v=(j-y)*(j-y);
+        for(let k=left,q=3*(j*w+left);k<=right;k++,q+=3){
+          const rr=v+(k-x)*(k-x);
+          if(rr>=reach)continue;
+          const u=max(0,1-rr*scale);
+          let e=u*u;
+          if(blend>0){
+            const t=max(0,(sqrt(rr)-lo)*inv);
+            e+=blend*(1-t*t*(3-2*t)-e);
+          }
+          a[q]+=front*e*(1-a[q]);
+          a[q+1]+=mid*e*(1-a[q+1]);
+          a[q+2]+=back*e*(1-a[q+2]);
+        }
+      }
+    }
+    for(let i=0,j=0;i<n*3;i+=3,j+=4){
+      const r=a[i],g=a[i+1],b=a[i+2];
+      const mid=g+(1-g)*b*.77/(1+.32*b);
+      let v=r+mid*max(.07,1-1.49*r);
+      v*=1.42-.26*v;
+      const hot=max(0,v-.76);
+      v=(v-hot*hot/(hot+.36))*255;
+      p[j]=v;p[j+1]=v*.995;p[j+2]=v*.969;p[j+3]=255;
+    }
+    this.ctx.putImageData(this.image,0,0);
+  }
+}
+
 const stage=document.getElementById('piece');
 let canvas=stage.querySelector('canvas');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-// Each opening starts a new water sample. Pausing, zooming and resizing
-// keep that same water in motion.
-const cam=new Lens(),frame=new Projection(),matter=new Matter(Math.floor(Math.random()*4294967296));
+const cam=new Lens(),frame=new Projection();
+const matter=new Suspension(1907,Math.random()*4294967296>>>0);
 // The pointer displaces a small part of the water. Only an explicit
 // zoom gesture changes the lens.
 let hover=null;
@@ -2038,9 +1301,9 @@ function choose(){
 function fit(){
   const w=max(2,stage.clientWidth),h=max(2,stage.clientHeight);
   const width=max(2,canvas.clientWidth),height=max(2,canvas.clientHeight);
-  frame.binned=paint instanceof Ink;
-  const limit=paint instanceof Light?(cheap?2220000:3720000):880000;
-  const ratio=min(3,max(1,devicePixelRatio||1),sqrt(limit/(width*height)))*renderScale;
+  frame.gpu=paint instanceof Light?paint.field:null;
+  const limit=paint instanceof Light?(cheap?2220000:3720000):724000;
+  const ratio=min(3,max(1.38,devicePixelRatio||1),sqrt(limit/(width*height)))*renderScale;
   const W=Math.max(2,Math.round(ratio*width)),H=Math.max(2,Math.round(ratio*height));
   if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
   cam.size(w,h,W,H,(width-w)*.5,(height-h)*.5);
@@ -2057,7 +1320,7 @@ function loop(stamp){
   ticket=0;if(lost||document.hidden||!active)return;
   const delay=last?max(0,stamp-last):0;
   if(last&&delay<12.3){repaint();return;}
-  const dt=delay?min(.05,delay/1000):1/60;
+  const dt=delay?min(.063,delay/1000):1/60;
   last=stamp;
   if(!paused||cam.changed||cam.hold||cam.velocity||cam.resetting||cam.offset!==cam.goal){
     cam.tick(dt,stamp,reduced.matches);
@@ -2093,7 +1356,7 @@ function snapshot(){
   canvas.toBlob(blob=>{
     if(!blob)return;
     const a=document.createElement('a'),url=URL.createObjectURL(blob);
-    a.href=url;a.download='Mitosi.png';document.body.appendChild(a);
+    a.href=url;a.download='Líquid.png';document.body.appendChild(a);
     a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   });
 }
@@ -2124,11 +1387,8 @@ function onDown(e){
   pointers.set(e.pointerId,p);
   if(pointers.size===2){
     const [a,b]=pointers.values();
-    a.dual=b.dual=true;a.selected=b.selected=null;
+    a.dual=b.dual=true;
     resetStroke();cam.pinchStart(a,b);
-  }else{
-    const hit=cam.world(p.x,p.y);
-    p.selected=matter.pick(hit.x,hit.y,cam.focus,123,cam);
   }
   repaint();
 }
@@ -2152,7 +1412,7 @@ function onMove(e){
   }
   if(tracked.dual)return;
   if(!tracked.moved&&Math.hypot(p.x-tracked.ox,p.y-tracked.oy)<=6)return;
-  tracked.moved=true;tracked.selected=null;
+  tracked.moved=true;
   if(!paused)matter.sweep(cam,tracked,p,true,e.timeStamp-tracked.at);
   tracked.x=p.x;tracked.y=p.y;tracked.at=e.timeStamp;
 }
@@ -2163,12 +1423,7 @@ function onUp(e){
   pointers.delete(e.pointerId);
   if(e.type==='pointerup'&&!p.dual&&!p.moved&&e.timeStamp-p.time<410){
     if(paused)togglePause();
-    else{
-      const hit=cam.world(p.x,p.y);
-      const target=p.selected;
-      const valid=target&&target.g.list.includes(target.p)&&abs(depthDelta(target.p.z,cam.focus))<265;
-      matter.touch(hit.x,hit.y,cam.focus,123,matter.random()*TAU,cam,valid?target:null);
-    }
+    else matter.touch(cam,p.x,p.y);
   }
   if(p.dual)cam.pinchEnd();
   if(e.type==='pointerup'&&!p.dual)hoverStart(e);
@@ -2239,7 +1494,7 @@ function key(e){
   else if(k==='h'){stage.classList.toggle('hidden');}
   else if(k==='enter'&&e.target===canvas){
     if(paused)togglePause();
-    else matter.touch(cam.x,cam.y,cam.focus,123,matter.random()*TAU,cam);
+    else matter.touch(cam,cam.cssW*.5,cam.cssH*.5);
   }
 }
 paint=choose();
