@@ -165,6 +165,9 @@ function depthDelta(z,focus){const d=z-focus;return d-PERIOD*Math.round(d/PERIOD
 function forwardDelta(z,focus){const d=z-focus;return d-PERIOD*Math.floor((d+1960)/PERIOD)}
 function projectZ(z){return LENS/max(1,LENS+z)}
 const NEAR=-592,FAR=13000;
+// Relative wavelength-dependent magnification. Limit the displacement
+// to half a physical pixel on either side on very wide screens.
+const DISPERSION=.00026;
 
 // An unbounded-looking piece of water. Each eddy carries a centre, an
 // axis and a circulation. The other eddies advect its centre and tilt its
@@ -1435,16 +1438,26 @@ float film(vec2 p){
   x+=dot(x,x.yzx+19.19);
   return fract((x.x+x.y)*x.z)-.5;
 }
-void main(){
-  vec3 light=texture(image,uv).rgb;
+float luminous(vec2 p){
+  vec3 light=texture(image,p).rgb;
   float far=light.b*.77/(1.+.32*light.b);
   float mid=light.g+far*(1.-light.g);
   float v=light.r+mid*max(.07,1.-1.49*light.r);
   v*=1.42-.26*v;
   float hot=max(0.,v-.76);
-  v-=hot*hot/(hot+.36);
-  v+=film(gl_FragCoord.xy)*.046*sqrt(max(0.,v));
-  color=vec4(clamp(v*vec3(1.,.995,.969),0.,1.),1.);
+  return v-hot*hot/(hot+.36);
+}
+void main(){
+  // Subpixel lateral chromatic aberration. Keep green at the original
+  // focal length, with a tiny radial change for the two other bands.
+  vec2 size=vec2(textureSize(image,0)),ray=uv-.5;
+  vec2 p=ray*size;
+  float r2=4.*dot(p,p)/dot(size,size);
+  vec2 offset=ray*min(${DISPERSION},1./max(size.x,size.y))*(.32+.68*r2);
+  float v=luminous(uv);
+  vec3 light=vec3(luminous(uv-offset),v,luminous(uv+offset));
+  light+=film(gl_FragCoord.xy)*.046*sqrt(max(0.,v));
+  color=vec4(clamp(light*vec3(1.,.995,.969),0.,1.),1.);
 }`;
 class Light{
   constructor(gl,capacity){
@@ -1501,8 +1514,10 @@ class Light{
     if(this.tex)gl.deleteTexture(this.tex);
     this.tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.tex);
     gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,w,h);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.tex,0);
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Framebuffer unavailable');
   }
@@ -1559,14 +1574,31 @@ class Ink {
         }
       }
     }
-    for(let i=0,j=0;i<n*3;i+=3,j+=4){
+    for(let i=0,j=0;i<n*3;i+=3,j++){
       const r=a[i],g=a[i+1],b=a[i+2];
       const mid=g+(1-g)*b*.77/(1+.32*b);
       let v=r+mid*max(.07,1-1.49*r);
       v*=1.42-.26*v;
       const hot=max(0,v-.76);
-      v=(v-hot*hot/(hot+.36))*255;
-      p[j]=v;p[j+1]=v*.995;p[j+2]=v*.969;p[j+3]=255;
+      // Reuse the consumed part of the light buffer as a luminance map.
+      a[j]=(v-hot*hot/(hot+.36))*255;
+    }
+    const strength=min(DISPERSION,1/max(w,h)),norm=4/(w*w+h*h);
+    for(let y=0,i=0;y<h;y++){
+      const dy=y-.5*(h-1),sy=dy<0?-w:w;
+      const outside=y===0||y===h-1?0:sy;
+      for(let x=0;x<w;x++,i++){
+        const dx=x-.5*(w-1),sx=dx<0?-1:1;
+        const k=strength*(.32+.68*(dx*dx+dy*dy)*norm);
+        const u=abs(dx)*k,t=abs(dy)*k;
+        const wx=u*(1-t),wy=t*(1-u),wt=u*t;
+        const v=a[i],base=v*(1-u)*(1-t);
+        const out=x===0||x===w-1?0:sx,j=i*4;
+        p[j]=base+wx*a[i-sx]+wy*a[i-sy]+wt*a[i-sx-sy];
+        p[j+1]=v*.995;
+        p[j+2]=.969*(base+wx*a[i+out]+wy*a[i+outside]+wt*a[i+out+outside]);
+        p[j+3]=255;
+      }
     }
     this.ctx.putImageData(this.image,0,0);
   }
