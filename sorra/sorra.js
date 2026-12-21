@@ -307,7 +307,7 @@ void main() {
     float energy=(.22+.85*cloud+.48*group)*(.39+.61*normal)*(.79+.25*uWind);
     energy*=(snapshot?visibleFraction(now):visibleFraction(last))*(.32+.56*seed.z+.86*coarse);
     if(snapshot)energy*=1.28*(1.-smoothstep(.172,airDepth.x,now.z));
-    if(chip)energy=1.18;
+    energy=chip?1.18:energy*adhesion();
     float count=uCount*min(uAspect,1./uAspect);
     float scale=min(uSize.x,uSize.y)/800.*clamp(sqrt(8550./count),.448,1.27);
     float radius=scale*(.67+.51*seed.x+2.23*coarse)*(.83+.23*normal);
@@ -648,7 +648,6 @@ vec3 blowingSand(vec3 base,vec3 dir) {
     return base;
 }
 uniform sampler2D uResidue;
-uniform vec2 uSoil;
 // Powder scatters a broad patch of the scene. Lodged fragments absorb
 // transmitted light and catch a smaller glint on the sunward side.
 vec3 dirtyGlass(vec3 base, vec2 dir) {
@@ -668,7 +667,7 @@ vec3 dirtyGlass(vec3 base, vec2 dir) {
     dust*=exp(-vec3(1.11,1.28,1.42)*film.g);
     dust+=lip*(.48+.41*light)*(scatter*1.51+.225*haze);
     dust=mix(dust,scatter*1.56+.39*haze,fresh*.47);
-    return mix(base,dust,smoothstep(0.,1.,uSoil.x));
+    return dust;
 }
 
 void main() {
@@ -1235,7 +1234,7 @@ void main(){
     // deliver powder and remove the older, loosely bound portion.
     float loss=.177+.136*normal+1.57*shear+.52*flow.w+.216*flux;
     float removed=1.-exp(-uDt*loss);
-    float dose=.392*flux*removed/loss;
+    float dose=.392*flux*adhesion()*removed/loss;
     vec2 px=gl_FragCoord.xy;
     vec4 coarse=textureLod(uNoise,px*(.043/256.),0.);
     vec4 mid=textureLod(uNoise,px*(.331/256.),0.);
@@ -1295,6 +1294,8 @@ layout(location=0) out vec4 result;
 uniform float uTime, uAspect, uDt, uFrame, uMode, uWind, uGlow, uStrength, uStir, uGrain, uCount;
 uniform vec2 uSize, uJitter;
 uniform float uPlate;
+uniform vec2 uSoil;
+float adhesion(){return smoothstep(0.,1.,uSoil.x);}
 uniform sampler2D uFlow, uWarp, uBefore, uMap, uShadow, uPrev, uColor, uNoise, uAux, uPowder, uLastGrains, uPressure, uGrains, uSpecks, uVeil;
 uniform sampler3D uCloud;
 uniform vec4 uGrid, uSim, uSquall;
@@ -1800,8 +1801,8 @@ class Sandstorm {
     // clear glass) and sequence number for the next run.
     this.impact=[0,24,-1,0];
     this.nextHit=0;this.retireGrain=false;
-    // Only the powder adhering to the glass stays in screen space.
-    this.dirty=false;
+    // Collection starts enabled on an empty pane. Nothing is preloaded.
+    this.dirty=true;
     this.soil=[0,0];
     this.exposure=0;this.snapshot=false;this.orientation=0;
     // Travel through the storm along the ray at the middle of the view.
@@ -2263,7 +2264,9 @@ class Sandstorm {
     this.swap("history","prev");
     if(this.dirty && !still && dt>0){
       this.exposure+=dt;
-      this.soil[0]=Math.min(1,this.soil[0]+12*dt/Math.max(.001,this.wind));
+      // Build up adhesion during the first few seconds of travel. The
+      // existing film never brightens or thickens without new contacts.
+      this.soil[0]=Math.min(1,this.soil[0]+dt/2.6);
       if(fn||substeps>1)this.imprint(tick);
     }
     if(this.impact[2]>=0){
@@ -2511,7 +2514,7 @@ function toggleGlass() {
 
 function toggleDirt() {
   if (!storm) return;
-  storm.setDirt(!storm.dirty, !running || reduce.matches);
+  storm.setDirt(!storm.dirty, !running);
   if (!running && storm.frame) storm.present();
 }
 
@@ -2935,7 +2938,6 @@ function play(value) {
   if (running) later();
   else {
     if (storm && storm.impact[2] >= 0) storm.impact[2] = 1;
-    if (storm?.dirty) storm.soil[0] = 1;
     drawStill();
   }
 }
@@ -2954,7 +2956,7 @@ function init() {
     storm = new Sandstorm(canvas, mobile);
     if (restoreView) {
       Object.assign(storm,restoreView.flight);
-      if (storm.dirty && !running) {
+      if (storm.dirty && !running && storm.soil[0] > 0) {
         storm.snapshot = true;
         storm.exposure = 1.7;
       }
