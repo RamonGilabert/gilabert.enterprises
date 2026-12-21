@@ -1002,7 +1002,12 @@ class Projection {
     const back=far*cap/sqrt(far*far+cap*cap);
     const near=17*close/sqrt(1+1.17*close*close);
     const blur=(near+back)*k*(1+.13*edge);
-    const w=sqrt(.56+.17*k*k+blur*blur);
+    // Broaden the clear band in optical depth. Distant grains and
+    // particles passing close to the lens retain their original blur.
+    const focus=1-smooth(0.04,0.34,away+close);
+    const detail=focus*(0.530+0.47*smooth(.61,1.98,radius));
+    const spread=blur*(1-0.53*detail);
+    const w=sqrt(.56+(.17-0.095*detail)*k*k+spread*spread);
     const area=r*r;
     const opacity=area/(area+.285*w*w);
     const energy=exposure*(1.29-.37*away)*(.97-.14*edge*edge)
@@ -1107,7 +1112,12 @@ void main(){
   float back=farSpread*cap*inversesqrt(farSpread*farSpread+cap*cap);
   float front=17.*close*inversesqrt(1.+1.17*close*close);
   float blur=(front+back)*unit*(1.+.13*edge);
-  float w=sqrt(.56+.17*unit*unit+blur*blur);
+  // Broaden the clear band in optical depth. Distant grains and
+  // particles passing close to the lens retain their original blur.
+  float focus=1.-smoothstep(0.04,0.34,away+close);
+  float detail=focus*(0.530+0.47*smoothstep(.61,1.98,grain.w));
+  float spread=blur*(1.-0.53*detail);
+  float w=sqrt(.56+(.17-0.095*detail)*unit*unit+spread*spread);
   float opacity=r*r/(r*r+.285*w*w);
   float gain=opacity*strength*(1.29-.37*away)*(.97-.14*edge*edge)
         *smoothstep(-592.,-335.,z)*(1.-smoothstep(1540.,13000.,z)*.62)*(1.-smoothstep(10140.,13000.,z));
