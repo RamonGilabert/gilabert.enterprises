@@ -1834,224 +1834,466 @@ function glassEdges(){
   return {fit:measure,edge};
 }
 
-// Llum antiga · an original score for Univers
-// Forty-eight bars of 6/4. The phrases breathe around a one-second pulse.
-// The final suspended fifth is also the pickup to the first phrase.
+// Massa · frequencies are ratios of the same forty-hertz resonance.
+// Each row describes a gesture. The long curves are
+// [seconds, frequency ratio, pressure] at turning points of a single breath.
 function writeMusic(){
-  const key={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
-  function pitch(n){
-    return 12*(Number(n.at(-1))+1)+key[n[0]]+(n[1]==='#'?1:n[1]==='b'?-1:0);
+  const length=256,events=[];
+  function note(t,kind,ratio,d,g,p=0,x={}){
+    events.push({t,kind,f:40*ratio,g,d,p,...x});
   }
-  // Bass, divisi string voicing, notes of the broken lower chord.
-  const voices={
-    D:  ['D2','A2 D3 F#3 A3 E4','D3 A3 E4 F#4 A4'],
-    DM: ['D2','A2 F#3 C#4 E4 A4','D3 A3 C#4 F#4 E5'],
-    DA: ['A1','E3 A3 D4 F#4 A4','A2 D3 A3 E4 F#4'],
-    DF: ['F#1','F#2 D3 A3 D4 E4','F#2 D3 A3 E4 F#4'],
-    G:  ['G1','D3 G3 B3 D4 A4','G2 D3 A3 B3 D4'],
-    GL: ['G1','D3 B3 D4 F#4 A4','G2 D3 B3 D4 F#4'],
-    GB: ['B1','G2 D3 G3 A3 D4','B2 D3 G3 A3 D4'],
-    GM: ['Bb1','Bb2 F3 G3 D4 A4','Bb2 D3 G3 A3 D4'],
-    B:  ['B1','F#2 D3 F#3 C#4 D4','B2 F#3 A3 D4 F#4'],
-    BA: ['A1','A2 D3 F#3 B3 D4','A2 F#3 B3 D4 F#4'],
-    F:  ['F#1','C#3 F#3 A3 C#4 E4','F#2 C#3 A3 C#4 E4'],
-    FA: ['A1','E3 F#3 A3 C#4 E4','A2 E3 A3 C#4 E4'],
-    E:  ['E2','B2 G3 B3 D4 F#4','E3 B3 D4 F#4 G4'],
-    EG: ['G1','E3 G3 B3 D4 F#4','G2 E3 B3 D4 F#4'],
-    A:  ['A1','E3 A3 B3 C#4 E4','A2 E3 B3 C#4 E4'],
-    AC: ['C#2','A2 E3 A3 B3 E4','C#3 E3 A3 B3 E4'],
-    AS: ['A1','E3 A3 B3 D4 E4','A2 E3 A3 D4 E4'],
-    C:  ['C2','G2 E3 B3 D4 G4','C3 G3 E4 G4 B4'],
-    CG: ['G1','C3 G3 B3 D4 E4','G2 E3 B3 D4 E4'],
-    FM: ['F1','C3 F3 A3 C4 E4','F2 C3 A3 C4 E4'],
-    Bb: ['Bb1','F3 Bb3 D4 F4 A4','Bb2 F3 A3 D4 F4'],
-    DS: ['D2','A2 D3 A3 E4 A4','D3 A3 D4 E4 A4']
-  };
-  const changes=[
-    'D DM GL G B FA E AS',
-    'D AC B BA GL DF E A',
-    'F B G DA E C GB AS',
-    'DS C Bb FM G GM DS AS',
-    'D AC B BA GL DF E AS',
-    'DM GL B F G E DA AS'
-  ].join(' ').split(' ');
-  // Onset in beats / pitch / touch / time to damper. A much quieter
-  // returned phrase answers the three rising notes of the opening.
-  const melody=[
-    '.24/A4/85 1.69/D5/99 2.72/E5/78 4.84/C#5/81',
-    '.62/A4/74 3.72/F#4/67 5.26/E4/52',
-    '.14/D4/80 1.68/A4/73 2.76/B4/91 4.62/F#4/62',
-    '.39/G4/81 3.13/D4/55',
-    '.45/F#4/77 1.72/A4/71 2.65/D5/93 4.82/C#5/68',
-    '.23/A4/70 2.91/E4/60 4.54/F#4/75',
-    '.07/B4/84 2.86/A4/62 4.19/G4/71',
-    '.28/E4/69 2.03/D4/56 4.19/E4/55 5.43/A4/54',
-
-    '.04/D5/99 1.13/E5/74 2.91/A5/87 4.91/F#5/73',
-    '.7/E5/70 2.26/C#5/62 4.34/B4/77 5.41/A4/59',
-    '.12/F#4/80 1.66/B4/67 2.66/D5/90 4.82/C#5/69',
-    '.27/A4/73 2.69/B4/69 4.3/F#4/58',
-    '.1/D4/72 1.66/G4/76 2.66/A4/72 3.84/D5/87 5.32/E5/65',
-    '.2/F#5/80 2.55/E5/66 4.74/A4/62',
-    '.13/B4/86 2.78/G4/74 4.73/F#4/66',
-    '.21/E4/78 3.01/C#4/57 5.24/E4/51',
-
-    '.2/A4/72 2.91/C#5/77 4.3/E5/68',
-    '.32/D5/79 3.58/B4/56 4.79/A4/58',
-    '.25/G4/71 3.54/B4/67 5.01/D5/71',
-    '.47/E5/73 2.8/F#5/79 4.68/A5/68',
-    '.25/G5/80 1.62/F#5/59 2.77/E5/68 4.62/B4/64',
-    '.28/G4/72 2.73/D5/70 4.27/E5/57',
-    '.38/B4/68 2.41/A4/58 4.44/G4/53',
-    '.29/E4/67 3.81/A3/48',
-
-    '.49/A4/74 2.28/D5/70 3.43/E5/56',
-    '.08/B4/62 2.85/G4/52 4.81/E4/49',
-    '.08/F4/72 1.56/A4/59 2.71/D5/76 4.72/C5/61',
-    '.33/A4/70 3.2/G4/49 4.66/F4/57',
-    '.1/D4/70 2.22/B3/52 4.46/D4/56',
-    '.12/G4/75 2.22/A4/53 3.18/Bb4/65 5.37/G4/49',
-    '.43/A4/77 2.77/E5/65 4.87/D5/52',
-    '.29/B4/64 2.93/E4/53 4.16/A4/74 5.39/D5/82',
-
-    '.31/E5/91 1.77/F#5/81 2.8/A5/98 4.74/E5/74',
-    '.09/C#5/81 2.34/E5/73 4.61/B4/66 5.52/C#5/57',
-    '.11/D5/93 1.67/F#5/76 2.69/A5/91 4.6/B5/79',
-    '.26/F#5/82 2.83/E5/63 4.21/D5/78',
-    '.34/B4/81 1.62/D5/82 2.69/G5/87 4.5/F#5/77',
-    '.19/E5/72 1.72/D5/65 2.74/A4/79 4.44/F#4/57',
-    '.25/G4/71 1.72/B4/61 2.68/E5/83 4.68/D5/67',
-    '.12/B4/80 2.77/A4/70 4.8/E4/59',
-
-    '.41/A4/79 1.85/D5/87 2.87/E5/69 4.96/C#5/63',
-    '.69/B4/61 3.34/A4/62 4.95/F#4/58',
-    '.29/D4/65 2.61/F#4/52 4.08/B4/63',
-    '.53/A4/68 3.12/E4/52',
-    '.36/D4/65 2.94/G4/57 4.73/A4/53',
-    '.64/B4/58 3.55/G4/48',
-    '.33/F#4/55 2.69/E4/49 4.23/D4/55',
-    '.24/A3/52 2.93/E4/44'
+  const body=(t,r,d,g,x={})=>note(t,'body',r,d,g,0,x);
+  const plate=(t,r,d,g,p,rise=.06)=>note(t,'plate',r,d,g,p,{rise});
+  const skin=(t,r,g,p=0,d=2.6)=>note(t,'skin',r,d,g,p);
+  const wire=(t,r,g,p,l=1.4,k=.52)=>note(t,'wire',r,l,g,p,{tone:k});
+  const air=(t,r,d,g,p,rise=.6)=>note(t,'air',r,d,g,p,{rise});
+  const tide=(t,r,d,g,p,rise=.43,bend=0)=>note(t,'tide',r,d,g,p,{rise,bend});
+  function call(t,g,p,knots){
+    note(t,'call',knots[0][1],knots.at(-1)[0],g,p,{knots});
+  }
+  const line=[
+    [0,5.88,0],[.72,6,.69],[2.2,6.011,1],[3.14,5.99,.44],
+    [3.41,6.34,.33],[4.23,6.36,.74],[4.71,6.34,.43],
+    [5.06,5.98,.78],[6.9,6.005,.39],[7.39,4.55,.23],
+    [8.15,4.50,.67],[10.2,4.48,0]
   ];
-  // Long notes with independent breathing and a lower register reply.
-  const cantus={
-    3:'1.55/B3/3.4',4:'.4/D4/3.9 4.3/C#4/1.9',5:'.1/A3/4.3',
-    8:'.44/F#3/4.4',9:'.12/E3/3.8 4.12/A3/2.7',10:'1/B3/7.5',
-    11:'2.4/A3/3.4',12:'.22/G3/3.1 3.32/B3/2.8',13:'.15/A3/4',
-    14:'.38/E3/2.5 3.02/G3/2.6',15:'.12/A3/5.3',
-    16:'0/C#4/3.1 3.05/E4/3.1',17:'.16/F#4/4.8 5.1/D4/2.25',
-    18:'1.3/B3/2.7 4/G3/2.1',19:'.03/A3/4.7',
-    20:'.25/B3/2.9 3.2/D4/3',21:'.2/E4/3.3 3.5/G4/2.8',
-    22:'.27/D4/3 3.3/B3/2.65',23:'0/A3/5.25',
-    26:'1.55/D3/4.4',27:'0/C3/4.4',28:'.2/B2/4.9',29:'.2/Bb2/4.9',
-    30:'.14/A2/4.9',31:'.1/E3/2.47 2.65/A3/3.5',
-    32:'.08/D4/3.7 3.8/F#4/2.3',33:'.13/E4/3.55 3.7/C#4/2.2',
-    34:'.05/B3/3 3.15/D4/2.9',35:'0/F#4/3.95 4/E4/2.15',
-    36:'.18/D4/3 3.12/B3/3',37:'.09/A3/2.9 3.08/D4/2.88',
-    38:'0/E4/3.9 4.06/G4/2.3',39:'.32/E4/2.6 3.05/D4/2.9',
-    40:'0/C#4/3.11 3.17/A3/3.25',41:'.4/B3/3.65',42:'.07/F#3/3.4',
-    43:'.57/A3/3.9',44:'.2/G3/4.55',45:'.2/E3/4.4',46:'.4/D3/4.1'
-  };
-  const events=[];
-  const add=(t,kind,n,g,d,p=0)=>events.push({t,kind,n,g,d,p});
-  const arcs=[
-    [.38,.48,.53,.56,.61,.52,.54,.46], [.68,.64,.69,.63,.74,.64,.58,.54],
-    [.73,.81,.83,.87,.85,.82,.68,.5], [.29,.32,.44,.36,.42,.49,.49,.70],
-    [.93,.88,1,.91,.96,.85,.84,.76], [.64,.56,.52,.45,.46,.40,.32,.27]
-  ];
-  const bars=[0],stretch=[6.03,5.94,5.97,6.06,5.96,5.87,5.91,6.26];
-  const speed=[.125,-.0625,-.125,.1875,-.1875,.0625];
-  for(let i=0;i<48;i++)bars.push(bars[i]+stretch[i%8]+speed[i>>3]);
-  const length=bars[48];
-  for(let i=0;i<48;i++){
-    const a=i>>3,b=i%8,start=bars[i],time=(bars[i+1]-start)/6;
-    const [low,voicing,keys]=voices[changes[i]],arc=arcs[a][b];
-    const section=voicing.split(' ').map(pitch),notes=keys.split(' ').map(pitch);
-    const root=pitch(low);
-    add(start,'bass',root,.38+.59*arc,time*6.11);
-    // Stagger the desks and spread similar pitches across the stereo field.
-    section.forEach((n,j)=>{
-      const pan=[.18,-.48,.43,-.65,.58][j];
-      const weight=[.69,.79,.82,.74,.54][j];
-      add(start+.14*j-.11*(b%3)+.09*Math.sin(i*2+j),'strings',n,arc*weight,6.35*time,pan);
-    });
-    if(arc>.6)add(start+.83,'air',section[2]+12,arc*.53,time*5.21,-.32);
-    if(arc>.72)add(start+1.41,'air',section[3]+12,arc*.39,time*5.02,.42);
-    if(arc>.78)add(start+.63,'strings',root+12,arc*.59,time*5.9,-.12);
-    const bassLine=a===4?[0,1,2,3,2,1,2,4]:a===2?[0,1,2,4,3,2]:a===1?[0,1,2,3,1,2]:a===3||i>=44?[0,2]:[0,1,2,1];
-    const pattern=a===4?[.06,.82,1.54,2.32,3.07,3.81,4.57,5.29]:
-      a===2?[.06,.88,1.59,3.06,3.88,4.6]:a===1?[.02,.82,1.51,2.98,4.58,5.33]:
-      a===3||i>=44?[.12,2.25]:[.03,.94,2.25,3.99];
-    bassLine.forEach((id,j)=>{
-      if((i===0&&j===3)||(b===7&&j>2&&a!==3)||i>45&&j>0)return;
-      const vel=(j===0?.73:j===1?.52:j===3?.46:.39)*(.71+arc*.37);
-      add(start+time*pattern[j]+.027*Math.sin(i*3+j*1.71),'key',notes[id],vel,Math.min(5.8,6.3-pattern[j])*time,-.19+.055*id);
-    });
-    for(const part of melody[i].split(' ')){
-      const [when,n,v]=part.split('/'),t=Number(when),m=pitch(n);
-      const vel=Number(v)/100;
-      add(start+t*time,'key',m,vel,Math.min(5.3,7.24-t)*time,.055+(m-67)*.012);
-      if((a===4&&vel>.78)||(a===2&&m>=76&&vel>.76)){
-        add(start+t*time+.047,'key',m-12,vel*.54,3.78,-.12);
+  const spray=(t,r,d,g,p,speed=1.81)=>note(t,'spray',r,d,g,p,{speed});
+  const trace=(t,g,p,knots)=>note(t,'filament',knots[0][1],knots.at(-1)[0],g,p,{knots});
+  const pull=(t,r,d,g,p,rise=.58,bend=-.063)=>note(t,'pull',r,d,g,p,{rise,bend});
+  const dust=(t,r,g,p,d=.29)=>note(t,'dust',r,d,g,p);
+  // Unevenly spaced attacks. The second group sits between the first
+  // and last members of the lower group.
+  function turn(t,span,root,g,pattern,change=0){
+    const lane=[2.98,4.51,4.001,3.012,6.02,4.48,3.0,8.01];
+    const pan=[-.13,.38,-.34,.26,-.41,.19,-.07,.43];
+    for(let i=0;i<pattern.length;i++){
+      const [time,voice,weight]=pattern[i];
+      const at=t+time*span,ratio=lane[voice]*root;
+      const l=pan[voice]*(change%2?-1:1);
+      if(weight>.67){
+        skin(at,root*(voice===0?1.5:1.99),g*weight*.68,l*.28,span*.49);
+        wire(at+.027,ratio,g*weight*.84,l,span*.47,.51);
+      }else{
+        wire(at,ratio,g*weight,l,span*(.19+.21*weight),.39+.49*weight);
       }
-    }
-    if(cantus[i])for(const part of cantus[i].split(' ')){
-      const [when,n,len]=part.split('/');
-      add(start+Number(when)*time,'cello',pitch(n),(.38+.63*arc)*(a===0?.49:a===2?1:a===4?.98:.77),Number(len)*time,.09);
-    }
-    if([0,2,5,8,10,13,15,19,22,25,27,29,31,32,34,35,36,39,41,44,46].includes(i)){
-      const n=notes[b%3===0?2:3]+12;
-      add(start+time*(b%2?1.41:3.68),'star',n,.39+.29*arc,6.25,b%2?-.61:.58);
-      if(arc>.68)add(start+time*5.29,'star',section[4]+12,.31,5.6,b%2?.63:-.67);
+      if((i+change)%3===0)dust(at+.007,ratio*2.01,g*weight*.42,-l,.17);
     }
   }
-  events.sort((a,b)=>a.t-b.t);
-  return {length,events};
+  const A=[[0,0,.98],[.186,4,.34],[.316,3,.52],[.50,1,.77],[.573,5,.34],[.838,2,.49]];
+  const B=[[0,0,.94],[.127,3,.36],[.258,2,.33],[.49,1,.54],[.618,0,.77],[.834,3,.43],[.913,6,.32]];
+  const C=[[0,6,.72],[.165,5,.44],[.364,0,.87],[.751,1,.49]];
+  // Incoming pressure and a short double impulse.
+  air(0,4,6.4,.48,-.12,.067);
+  tide(0,3,11.9,.51,-.22,.07,-.016);
+  plate(.022,2,9,.61,-.17,.052);
+  body(.21,1,10.75,.8,{rise:.071});
+  skin(.29,1.49,.53);
+  pull(0,3,1.46,.68,-.19,.204,-.16);
+  wire(.35,3,.64,.08,2.38,.62);
+  dust(.32,8,.51,.44,.31);
+  skin(.92,2.02,.42,-.21,1.35);
+  call(1.03,.94,.14,line);
+  tide(2.24,9,12.6,.34,.42,.54,.008);
+  plate(4.43,3,6.2,.43,.36,.69);
+  pull(4.68,4.5,1.42,.287,-.33,.57,-.046);
+  wire(6.92,3,.52,-.09,2.4);
+  dust(7.4,11,.29,.34,.13);
+  skin(7.48,1.5,.42,.09);
+  tide(8.2,4,12,.55,.16,.57,.006);
+  body(9.21,.75,8.45,.73,{rise:.041});
+  plate(9.17,1.5,10.6,.69,.13,.068);
+  wire(9.28,2.25,.61,.22,2.88,.51);
+  pull(8.31,2.24,1.9,.63,.13,.43,.103);
+  wire(10.05,3,.43,-.13,2);
+  air(10.44,6,8.5,.38,.47,.61);
+  call(11.43,.58,-.21,[[0,8.99,0],[1.56,8.96,.82],[2.8,9,.79],[3.36,8.05,.39],[5.64,8,.92],[7,7.99,.4],[10.26,7.93,0]]);
+  tide(13.96,3,12.9,.42,-.13,.46,-.012);
+  skin(15.92,1.51,.49,.03,3.3);
+  wire(15.98,3,.58,-.09,3);
+  wire(16.34,4,.24,.32);
+  body(17.41,1,9.9,.67,{rise:.56});
+  tide(17.1,4.5,10.8,.46,-.5,.43,-.012);
+  plate(17.31,2.24,10.8,.44,.28,.43);
+
+  spray(.03,11.7,1.51,.31,-.51,.52);
+  spray(.81,7.47,1.53,.20,.49,.85);
+  trace(2.64,.45,-.42,[[0,12.12,0],[1.21,12.01,.69],[2.97,11.99,.35],[4.51,12.02,.91],[7.39,12.026,0]]);
+  spray(7.32,4.35,2.06,.29,.54,1.59);
+  spray(13.6,14.01,1.19,.19,-.54);
+  // The wake of the first sound becomes a rhythm.
+  pull(18.85,2,2.16,.53,.36,.69,.047);
+  dust(19.48,14,.26,.47,.37);
+  dust(19.78,9,.24,.31,.16);
+  turn(20.54,4.37,1,.62,C);
+  air(21.5,11.99,11.48,.34,.29,.7);
+  call(22.64,.72,.12,[
+    [0,5.81,0],[.72,6,.59],[1.67,6,.78],[2.01,6.34,.48],
+    [3.06,6.36,.86],[4.07,6.35,.36],[4.88,6,.6],[7.1,5.99,.81],
+    [8.22,5.4,.4],[10.7,5.33,.84],[14.3,5.37,0]
+  ]);
+  body(24.74,.89,9.45,.69,{rise:.11});
+  tide(24.27,2.665,13.9,.44,.26,.39);
+  plate(25,1.333,10.5,.52,-.41,.139);
+  turn(24.96,4.15,.889,.65,A,1);
+  pull(27.88,2.664,2.26,.43,-.19,.53,.13);
+  turn(29.14,4.03,.889,.51,B,2);
+  tide(29.27,7.998,14.23,.29,-.24,.44,-.014);
+  pull(30.27,3.997,4.32,.55,.32,.65,-.113);
+  turn(33.18,4.03,.75,.69,A);
+  body(33.07,.75,9.71,.83,{rise:.096});
+  air(33.73,5.34,8.9,.53,-.28,.67);
+  call(34.33,.66,-.18,[
+    [0,4.45,0],[1.92,4.5,.9],[4,4.48,.67],[4.81,4.01,.43],
+    [5.44,3.98,.86],[7.83,4,.41],[9.27,3.95,0]
+  ]);
+  tide(35.93,3,10,.53,-.5,.36,.047);
+  turn(37.21,4.13,.75,.58,C,1);
+  plate(37.54,3,9.8,.54,.18,.36);
+  pull(39.93,3.01,2.54,.64,-.17,.54,-.052);
+  skin(41.36,1.5,.53,-.12,3.13);
+  wire(41.46,3,.56,.04,2.09,.37);
+  skin(42.02,2,.34,.04,1.34);
+  plate(42,2,8.1,.53,-.15,.21);
+  tide(42.3,6.36,12.3,.38,.32,.61,-.018);
+  body(41.26,1,11.68,.72,{rise:.09});
+  pull(43.41,2,1.61,.38,-.28,.73);
+  pull(44.63,3,1.41,.51,.27,.61,.083);
+  pull(45.61,4.49,1.3,.47,-.35,.63);
+  pull(46.65,3,1.6,.54,.14,.6,.038);
+  for(let i=0;i<6;i++){
+    const t=[47.34,48.13,48.74,49.31,49.89,50.37][i];
+    const r=[6,4.49,6.01,4.5,3,2][i];
+    pull(t,r,1.19-i*.081,.32+i*.058,.33*Math.cos(i*3.12),.61,.04-.013*i);
+  }
+  dust(49.31,21,.32,.69,.25);dust(50.21,15,.31,-.7,.61);
+  // Much wider intervals open up against a stationary upper note.
+  tide(49.47,4.49,17.18,.71,.12,.29,-.014);
+  plate(50.81,2.25,14.33,.77,.09,.057);
+  skin(50.86,1.494,.74,-.1,3.94);
+  body(50.91,1.125,13.59,.91,{rise:.054});
+  wire(50.97,3.37,.74,.15,3,.4);
+  skin(51.46,2.25,.36,.15,2.16);
+  tide(51.1,3.369,13.92,.69,-.48,.45,.021);
+  call(50.36,.79,-.07,[
+    [0,8.89,0],[1.37,9,.7],[3.8,9.005,.98],[5.76,8.99,.44],
+    [6.21,9.49,.61],[8.3,9.51,.94],[9.33,9.49,.36],
+    [10.01,8.99,.62],[13.1,8.98,0]
+  ]);
+  pull(53.59,3.37,2.36,.44,.28,.59);
+  skin(55.14,1.68,.44,.04,2.8);
+  plate(55.34,4.5,12.6,.48,.41,.49);
+  air(55.44,7.1,15,.61,-.32,.77);
+  call(58.51,.61,.17,[[0,3.43,0],[2.11,3.375,.78],[3.63,3.371,.93],[5.4,3.37,.39],
+    [6.2,2.999,.44],[9.57,3,.91],[11.74,3.03,0]]);
+  tide(59.7,4.01,15.51,.71,.51,.37);
+  body(62.79,.75,9.7,.83,{rise:.15});
+  plate(63.17,1.5,10.2,.78,-.16,.081);
+  turn(63.42,3.84,.75,.74,A);
+  tide(63.83,6.01,12.31,.6,-.34,.42);
+  turn(67.28,3.81,.75,.76,B,1);
+  pull(69.32,3,2.66,.62,.27,.68,.118);
+  spray(27.17,8,1.99,.33,.59,.59);
+  spray(30.75,7.11,2.52,.39,-.46);
+  spray(39.44,7.8,1.14,.34,-.5,.61);
+  trace(41.86,.54,.28,[[0,11.89,0],[3.96,12,.7],[5,12,.36],[7.9,12.03,.81],[9,11.98,0]]);
+  spray(45.19,5.98,4.77,.33,.32);
+  spray(50.64,9,1.83,.39,-.41,.57);
+  spray(53.99,4.98,2.16,.34,.5,.68);
+  trace(56.82,.56,-.18,[[0,13.42,0],[1.77,13.501,.74],[3.15,13.48,.52],
+    [3.79,12.07,.62],[6.92,12.02,.86],[9.1,11.96,0]]);
+  // The main contour tilts while the lower voice stays still.
+  skin(71.11,1.51,.62,.17,2.84);
+  body(71.03,1,10.61,.87,{rise:.081});
+  plate(70.66,2,12.52,.58,-.31,.13);
+  tide(69.12,8.99,9.72,.45,.32,.41,.009);
+  tide(71.01,3,15,.68,-.19,.32);
+  turn(71.21,3.76,1,.63,C);
+  turn(74.98,3.62,1,.71,A,3);
+  call(70.32,.96,.11,[
+    [0,5.27,0],[1.7,5.34,.7],[2.17,6,.52],[3.7,5.99,.92],
+    [4.09,6,.74],[4.71,6.36,.62],[6.17,6.36,.91],[7.44,6.387,.47],
+    [7.89,7.99,.38],[10.62,8.01,.94],[13.61,8.02,.79],[15.13,7.98,.23],
+    [16.43,8.95,.43],[18.84,9,.77],[21.21,8.99,0]
+  ]);
+  air(73.2,6,9,.44,.38,.67);
+  trace(74.11,.52,.25,[[0,11.97,0],[1.4,12,.83],[3.1,12.04,.71],[4.68,11.93,.22],
+    [5.12,10.68,.79],[7.74,10.667,.96],[11.41,10.68,0]]);
+  spray(76.63,13,1.79,.31,-.47);
+  pull(77.55,2,1.44,.87,-.07,.64,-.143);
+  body(78.48,1.332,8.65,.69,{rise:.041});
+  plate(78.49,2.669,11,.69,.31,.039);
+  skin(78.54,1.331,.68,-.09,3.83);
+  skin(79.11,2,.51,-.13,2.16);
+  wire(79.16,4,.62,.21,3.81,.31);
+  tide(77.12,5.332,13.99,.51,.14,.29);
+  skin(81.22,2.67,.41,.07,1.32);
+  pull(82.13,2.67,2.4,.51,-.41,.75);
+  tide(82.85,6,12.86,.63,-.36,.57);
+  body(86.39,1.125,7.92,.91,{rise:.21});
+  turn(86.92,4.47,1.126,.71,C,1);
+  plate(88.71,2.25,8.63,.55,-.16,.56);
+  air(87.02,14,8.1,.39,.42,.83);
+  pull(90.1,3.37,1.54,.45,.33,.49,.051);
+  pull(91.4,2.25,1.99,.38,-.13,.48,-.067);
+  spray(90.91,11.38,2.87,.4,.39,1.41);
+  dust(93.43,9,.51,-.27,.21);
+  dust(93.59,8.916,.32,.39,.43);
+  // In the exposed middle, the same intervals occupy the very top.
+  // Suppress the direct low fundamental. Allow the previous space to ring.
+  trace(91.35,.49,-.16,[[0,17.88,0],[2.21,18.01,.6],[4.65,18,.82],[8.51,17.993,.26],[13,18.02,0]]);
+  air(96.44,3,13.76,.31,-.41,.53);
+  tide(98.82,4.5,17,.38,.18,.58,.012);
+  plate(100.45,4.51,11.8,.27,-.48,.27);
+  spray(101.16,4.02,2.91,.24,.64,.59);
+  wire(101.66,4.5,.27,-.33,3.4,.17);
+  trace(101.38,.69,.13,[
+    [0,11.91,0],[1.72,12,.58],[3.53,12.006,1],[4,12.03,.39],[4.86,12.69,.52],
+    [6.75,12.702,.78],[8.33,12.65,.43],[9.11,12.02,.57],
+    [11.36,12,.89],[13.13,11.98,.44],[13.71,9.07,.26],
+    [16.39,9.01,.69],[19.68,8.99,0]
+  ]);
+  wire(106.21,3,.28,.21,3,.3);
+  spray(108.23,7.34,3.1,.21,-.57);
+  plate(108.18,2.25,12.13,.23,.23,.49);
+  tide(109.9,3.007,19.17,.38,-.29,.51,-.011);
+  air(111.88,5.99,12.69,.27,.46,.46);
+  body(113.1,.75,12.88,.35,{rise:.49});
+  call(114.07,.56,-.23,[[0,3.94,0],[1.41,4.001,.72],[4,4.012,.39],[5.64,4.5,.54],
+    [9.32,4.49,.86],[11.84,4.51,.47],[13.92,4.42,0]]);
+  pull(117.83,1.5,2.14,.29,.32,.63,.05);
+  plate(119.6,3,10.4,.32,.21,.11);
+  dust(120.77,6,.31,-.26,.35);
+  dust(121.13,8,.18,-.38,.3);
+  trace(120.39,.48,.33,[[0,12.11,0],[3.72,12,.71],[5.52,12.01,.5],[7.15,11.94,0]]);
+  spray(123.23,6.2,3.71,.21,-.42,2.33);
+  // Each successive group returns a little earlier. The lower pulse
+  // stays at its own tempo. They align once, then separate again.
+  body(125.26,1,13.2,.49,{rise:.36});
+  skin(127.16,1.49,.35,.06,3.4);
+  wire(127.33,3,.35,.16,2.53,.44);
+  skin(127.84,2,.23,-.22,1.88);
+  tide(127,3,15.64,.43,-.27,.47,.03);
+  plate(127.89,2,10.03,.45,.22,.21);
+  pull(128.12,3,2.76,.33,.17,.61,.059);
+  trace(129.15,.58,.16,[
+    [0,8.93,0],[2.14,9,.71],[4.02,9.01,.44],[4.86,8.53,.73],[6.93,8.48,.66],
+    [8.62,8.03,.57],[10.84,8,.86],[14.1,7.98,0]
+  ]);
+  air(128.31,5.34,12,.29,.29,.72);
+  turn(131.28,4.61,1,.41,C,0);
+  turn(135.9,4.41,1,.49,A,1);
+  plate(135.11,1.51,12,.47,-.07,.31);
+  body(137.23,.752,12.65,.62,{rise:.19});
+  turn(140.34,4.18,.75,.59,B,2);
+  tide(139.28,4.5,15.94,.47,.31,.39);
+  spray(140.31,7.24,2.7,.27,-.39,1.38);
+  call(137.96,.74,-.18,[
+    [0,2.94,0],[.96,3,.7],[3.81,3.01,.86],[4.5,3.007,.34],[5.9,4.48,.43],
+    [7.22,4.5,.81],[9.2,4.52,.57],[9.91,4.501,.22],[10.69,4,.68],[12.75,3.991,.87],[15,3.945,0]
+  ]);
+  tide(142.37,6.74,11.15,.4,-.31,.59,-.012);
+  turn(144.53,3.94,.749,.54,C,3);
+  pull(146.36,2.249,3.09,.61,.18,.64,-.11);
+  body(148.22,.84375,10.32,.78,{rise:.09});
+  plate(148.48,1.69,10,.66,-.18,.068);
+  turn(148.5,3.79,.844,.68,A,0);
+  turn(152.29,3.61,.844,.73,B,3);
+  tide(150.16,3.375,11.31,.58,-.32,.48,.028);
+  call(151.05,.69,.23,[
+    [0,5.97,0],[2.47,6,.9],[3.06,6.03,.74],[3.8,6.347,.43],[5.22,6.36,.82],
+    [7,6.32,.36],[7.58,6.002,.63],[9.75,6.018,1],[13.2,5.998,0]
+  ]);
+  trace(152.11,.53,-.34,[[0,13.45,0],[2.7,13.501,.83],[4.03,13.51,.43],
+    [4.7,12.06,.52],[7,11.98,.83],[10.12,12.03,0]]);
+  air(151.09,6.03,9.44,.42,.38,.49);
+  plate(154.84,1.5,11,.54,.22,.18);
+  body(156.14,1,9.32,.74,{rise:.17});
+  tide(157,4,10.38,.53,.29,.39);
+  spray(155.67,11.3,3.08,.34,.33,1.11);
+  // A second, quieter subdivision runs across the decelerating bass.
+  const marks=[155.9,159.24,162.42,165.37,168.09,170.54,172.7,174.61,176.24,177.64,178.81,179.79,180.62];
+  for(let i=0;i<marks.length-1;i++){
+    const t=marks[i],l=marks[i+1]-t,step=i/11;
+    const r=i<4?1:i<8?.889:.75;
+    const pan=(i%2?1:-1)*(.18+.18*step);
+    const h=r*(i%3===2?4.509:3);
+    const drive=.52+step*.32;
+    pull(t-.26*l,h,.54*l,drive,-pan,.49,-.088+.004*i);
+    wire(t+.021,3*r,drive,pan*.71,.77*l,.34+.21*step);
+    if(i<6||!(i%2))skin(t,1.5*r,drive*.63,-pan*.39,l*.67);
+    const r2=r*(i%3===0?4.5:4);
+    pull(t+.21*l,r2,l*.44,drive*.66,pan,.53,.051);
+    wire(t+.63*l,r*3.01,.39+step*.11,pan,.42*l,.61);
+    if(i<8){
+      dust(t+.41*l,r*8,.29,pan+.11,.141);
+      dust(t+.84*l,r*9,.19,-pan-.17,.13);
+    }
+  }
+  tide(159.39,8.01,11.31,.42,-.15,.69,.023);
+  body(165.14,.889,9.19,.81,{rise:.15});
+  plate(164.09,2.667,11.31,.59,.29,.21);
+  tide(163.98,5.33,12.54,.49,.19,.61,-.018);
+  call(163.54,.84,-.13,[[0,5.92,0],[2.21,6.009,.78],[4.34,5.992,.62],
+    [4.89,5.331,.48],[6.48,5.332,.89],[8.34,5.34,.43],
+    [8.88,4.533,.54],[11.07,4.50,.83],[13.22,4.497,.38],[16.9,4.46,0]]);
+  trace(165.81,.67,.26,[[0,10.66,0],[3.16,10.67,.84],[5.24,10.65,.41],
+    [6.49,11.93,.59],[8.63,12.02,.79],[11.56,12.006,.97],[14.44,11.96,0]]);
+  air(169.13,5.33,11.47,.58,-.39,.81);
+  tide(170.04,3.0,11.04,.69,-.27,.68);
+  body(174.23,.75,6.43,.81,{rise:.26});
+  plate(173.88,1.503,7.11,.61,-.26,.52);
+  spray(174.61,7.04,3.57,.46,.43,1.33);
+  spray(177.39,13.06,2.84,.39,-.39,1.67);
+  dust(180.33,12.1,.43,.37,.21);
+  // Leave the centre empty for a breath. The returning note is played
+  // across three octaves, each reaching the new pitch at a different time.
+  trace(180.01,.34,-.43,[[0,18.08,0],[1.32,18.01,.52],[2.1,17.98,.9],[5.9,18.03,0]]);
+  pull(181.71,3,1.51,.79,-.09,.38,-.17);
+  plate(182.14,2,15.8,.81,-.14,.039);
+  skin(182.21,1.49,.91,.02,4.26);
+  skin(182.34,1.988,.34,-.12,2.12);
+  wire(182.28,3,.85,.15,3.57,.42);
+  body(182.27,1,13.16,.95,{rise:.046});
+  tide(182.08,3,21.3,.84,.17,.27,.012);
+  tide(182.25,8,15.82,.62,-.47,.32,-.016);
+  air(182.68,5.91,13.51,.5,-.41,.35);
+  call(181.83,1,.07,[
+    [0,5.91,0],[.73,6.013,.82],[2.39,6,.98],[3.32,5.98,.44],
+    [3.88,6.34,.53],[5.99,6.36,.88],[7.1,6.37,.54],
+    [7.49,6.005,.62],[9.9,5.99,1],[12.7,6.005,.68],
+    [13.82,6.04,.29],[14.42,7.97,.54],[17.08,8,.96],[18.9,8.015,.43],
+    [19.6,8.99,.56],[21.89,9.001,.93],[24.7,8.988,.63],[27.49,8.95,0]
+  ]);
+  trace(182.61,.8,.21,[[0,11.96,0],[2.34,12.007,.77],[2.9,12.04,.58],
+    [3.39,12.74,.81],[5.26,12.71,.61],[6.5,12.014,.45],[8.29,12.02,.99],
+    [12.16,12.04,.72],[13.27,12.03,.41],[14.17,10.69,.73],[18.74,10.66,0]]);
+  skin(182.91,2.012,.39,.21,2.04);
+  spray(183.03,9.01,2.69,.35,.53,.71);
+  plate(186.15,4,13.49,.62,.37,.44);
+  turn(186.24,4.16,1,.62,C,2);
+  pull(189.03,4.5,3.11,.61,.29,.43,.079);
+  skin(190.47,1.51,.61,-.11,3.54);
+  wire(190.55,3,.69,.24,3.07,.3);
+  call(188.01,.84,-.31,[
+    [0,3.011,0],[2.2,3,.97],[4.6,2.997,.56],[5.14,2.661,.46],
+    [7.53,2.663,.97],[11.41,2.657,.6],[13.48,2.73,0]
+  ]);
+  body(193.97,.889,10.27,.97,{rise:.094});
+  tide(192.26,5.334,13.8,.63,-.19,.58);
+  plate(194.28,1.777,12.31,.67,-.22,.16);
+  turn(194.55,4.08,.889,.69,A);
+  trace(195.61,.79,-.27,[[0,15.94,0],[2.59,15.99,.82],[4.39,16.006,.43],
+    [5.69,18,.74],[7.45,18.012,.86],[13.21,18.04,0]]);
+  turn(198.68,4.17,.889,.71,C,1);
+  air(199.81,9.01,12.6,.44,.38,.59);
+  pull(201.03,3,3.18,.71,-.11,.59,-.096);
+  body(202.66,.75,11.36,.93,{rise:.076});
+  plate(202.84,1.5,12.22,.79,.26,.069);
+  skin(202.91,1.493,.79,-.18,4.24);
+  skin(203.64,2.24,.54,.08,2.59);
+  wire(203.09,3,.71,-.13,3.22,.37);
+  tide(201.72,4.49,16.61,.72,-.18,.39,-.013);
+  tide(202.31,3,14.71,.76,.26,.47,.019);
+  call(203.32,.77,.17,[[0,6.01,0],[2.68,6,.81],[5.43,6.018,.64],[6.12,5.34,.53],
+    [8.26,5.34,.96],[10.34,5.32,.44],[11.34,4.51,.71],[13.67,4.5,.9],[18.96,4.48,0]]);
+  turn(207.04,4.38,.75,.56,C);
+  spray(209.19,10.8,2.28,.31,-.49);
+  plate(209.87,3.01,13.93,.53,-.12,.39);
+  trace(209.53,.68,.19,[[0,12.06,0],[3.2,12.001,.91],[7.74,12.005,.73],[11.84,11.98,0]]);
+  body(213.44,1,13.67,.71,{rise:.13});
+  skin(214.03,1.5,.54,.11,3.93);
+  pull(213.07,2,2.96,.51,.28,.33,-.09);
+  tide(216.13,3,14.32,.51,-.27,.52);
+  // Afterimage. In the loop these voices are still decaying when the
+  // opening is struck. The standalone master lets them die away.
+  air(218.14,6.001,12.65,.29,.27,.66);
+  wire(219.04,3,.34,-.18,3.84,.44);
+  wire(219.86,4.49,.26,.18,2.67,.23);
+  spray(221.73,4.81,2.31,.15,.41,.64);
+  tide(222.41,6,13.83,.29,.21,.47,.011);
+  trace(221.36,.58,-.14,[[0,8.98,0],[2.18,9,.84],[5.83,9.03,.59],[6.68,8.47,.41],
+    [8.35,8.479,.78],[10,8.48,.52],[11.23,8.01,.43],[14.51,8.004,.69],[18.01,7.93,0]]);
+  plate(226.38,2.25,16.78,.39,.04,.19);
+  body(228.16,.75,13.49,.52,{rise:.29});
+  skin(228.87,1.51,.29,-.04,3.17);
+  wire(229.01,3,.41,.21,2.35,.3);
+  tide(231.83,4.49,12.77,.31,-.26,.46,-.013);
+  call(232.64,.49,.12,[[0,2.97,0],[2.73,3,.83],[5.16,3.01,.68],[6.27,3,.26],
+    [7.39,4.01,.78],[10.6,4.01,.31],[13.05,3.94,0]]);
+  spray(234.44,6,3.76,.16,-.37);
+  plate(239.59,2,15.13,.38,-.21,.36);
+  air(239.93,5.99,16.28,.26,.18,.49);
+  body(241.48,1,12.43,.41,{rise:.44});
+  trace(242.27,.47,.34,[[0,12.13,0],[2.43,12.007,.81],[4.77,11.996,.46],
+    [6.37,12,.67],[9.74,12.002,.42],[13.62,12.05,0]]);
+  wire(246.29,3,.23,-.23,3.63,.26);
+  dust(246.82,9,.16,.26,.18);
+  tide(247.1,3,15.28,.39,-.31,.56,-.025);
+  plate(251.1,1.502,10.61,.22,.29,.53);
+  spray(251.46,4.92,4.68,.14,.29,1.38);
+  return {length,events:events.sort((a,b)=>a.t-b.t)};
 }
 
-// A wide, damped hall with two early reflections in musical time.
-// The delay network keeps ringing when the score returns to the top.
+// The dry sounds leave a wake. Read past fragments at different speeds
+// and send them backwards through the same space as the direct sound.
 function makeRoom(rate){
-  const delay=t=>new Float32Array(Math.round(t*rate));
-  const echoes=[delay(.753),delay(1.126)],pre=[delay(.0481),delay(.0607)];
+  const {round,pow,exp,sqrt,PI}=Math;
+  const tau=2*PI;
+  const delay=s=>new Float32Array(round(s*rate));
+  const pre=[delay(.0481),delay(.0607)];
   const diffusion=[.0043,.00771,.01217,.02579,.00491,.00863,.01567,.02279].map(delay);
-  const seconds=[.03713,.04353,.05239,.05957,.06779,.08129,.09353,.10973];
+  const seconds=[.041113,.04937,.06183,.05231,.08779,.07223,.10189,.12473];
   const lines=seconds.map(delay),pos=new Int32Array(8),ap=new Int32Array(8);
   const taps=new Float64Array(8),dark=new Float64Array(8),low=new Float64Array(8);
-  const feedback=seconds.map(t=>Math.pow(.001,t/9.2)/Math.sqrt(8));
-  const damping=1-Math.exp(-2*Math.PI*6700/rate);
-  const thin=1-Math.exp(-2*Math.PI*49/rate);
-  const hpf=1-Math.exp(-2*Math.PI*27/rate);
-  // Two overlapping grains read the diffuse tail at double speed. Only
-  // the upper register returns to the room, well below the played notes.
-  function shimmer(seconds){
-    const half=Math.floor(seconds*rate/2),length=2*half,store=new Float32Array(length);
-    const hp=1-Math.exp(-2*Math.PI*230/rate),lp=1-Math.exp(-2*Math.PI*2500/rate);
-    let bottom=0,top=0,cursor=0;
-    return input=>{
-      bottom+=hp*(input-bottom);top+=lp*(input-bottom-top);
-      const phase=cursor>=half?cursor-half:cursor;
-      const k=phase/half,w=k*k*(3-2*k);
-      let index=cursor+phase;
-      if(index>=length)index-=length;
-      const alt=index<half?index+half:index-half;
-      const result=w*store[index]+(1-w)*store[alt];
-      store[cursor]=top;
-      if(++cursor===length)cursor=0;
-      return result;
-    };
+  const feedback=seconds.map(t=>pow(.001,t/12.8)/sqrt(8));
+  const damping=1-exp(-tau*6470/rate),thin=1-exp(-tau*91/rate);
+  const hpf=1-exp(-tau*20/rate),mid=1-exp(-tau*87/rate);
+  // Avoid a pitched echo of the low end. The highest partials scatter
+  // across the room, leaving the low resonance at the centre.
+  const ring=delay(6),N=ring.length;
+  let write=0,seed=224733,hp=0,lp=0;
+  function random(){
+    seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+    return (seed>>>0)/4294967296;
   }
-  const riseL=shimmer(.2227),riseR=shimmer(.2543);
-  let haloL=0,haloR=0;
-  let ep=0,eq=0,el=0,er=0,pp=0,pq=0,dl=0,dr=0;
+  const motions=[-1,-1.003,-.988,-.5,-1.495,-2,-2.005,2,1.49,3,3.002,4,-3.99,6];
+  const grains=motions.map((speed,n)=>({n,speed,cycle:0,step:0,start:0,inc:0,left:0,right:0}));
+  const lo=1-exp(-tau*238/rate),hi=1-exp(-tau*3580/rate);
+  function scatter(head){
+    const n=head.n,speed=head.speed;
+    const d=(n<5?.48:n<10?.23:.052)*(.48+1.44*random());
+    head.cycle=Math.max(16,round(d*rate));head.step=0;
+    const lag=(.085+1.69*random())+d*Math.max(0,speed);
+    head.start=(write+N-lag*rate)%N;
+    head.inc=speed*(.994+.012*random());
+    const pan=(n%2?-1:1)*(.23+.71*random());
+    const gain=(n<5?.23:n<10?.19:.083)*(.75+.52*random());
+    head.left=gain*sqrt(1-pan);head.right=gain*sqrt(1+pan);
+  }
+  let pp=0,pq=0,dl=0,dr=0,mono=0,midL=0,midR=0,airL=0,airR=0;
+  const high=1-exp(-tau*2510/rate);
   return (L,R,sendL,sendR)=>{
     for(let i=0;i<L.length;i++){
       const l=sendL[i],r=sendR[i];
-      el+=.19*(echoes[0][ep]-el);er+=.17*(echoes[1][eq]-er);
-      echoes[0][ep]=l+.27*er;echoes[1][eq]=r+.31*el;
-      if(++ep===echoes[0].length)ep=0;
-      if(++eq===echoes[1].length)eq=0;
+      hp+=lo*((l+r)*.5-hp);lp+=hi*((l+r)*.5-hp-lp);
+      ring[write]=lp;
+      let revL=0,revR=0;
+      for(let j=0;j<grains.length;j++){
+        const head=grains[j];
+        if(head.step===head.cycle)scatter(head);
+        const q=head.start|0,t=head.start-q;
+        const m=head.step/head.cycle;
+        const e=4*m*(1-m);
+        const s=(ring[q]*(1-t)+ring[q===N-1?0:q+1]*t)*e*e;
+        revL+=head.left*s;revR+=head.right*s;
+        head.start+=head.inc;
+        if(head.start>=N)head.start-=N;
+        if(head.start<0)head.start+=N;
+        head.step++;
+      }
+      if(++write===N)write=0;
       let u=pre[0][pp],v=pre[1][pq];
-      pre[0][pp]=l+.21*er+.23*haloR;pre[1][pq]=r+.22*el+.23*haloL;
+      pre[0][pp]=l+.69*revL;pre[1][pq]=r+.69*revR;
       if(++pp===pre[0].length)pp=0;
       if(++pq===pre[1].length)pq=0;
       for(let j=0;j<4;j++){
@@ -2066,7 +2308,7 @@ function makeRoom(rate){
         const a=lines[j][pos[j]];
         dark[j]+=damping*(a-dark[j]);
         low[j]+=thin*(dark[j]-low[j]);
-        taps[j]=dark[j]-.54*low[j];
+        taps[j]=dark[j]-.66*low[j];
       }
       const a=taps[0]+taps[1],b=taps[0]-taps[1],c=taps[2]+taps[3],d=taps[2]-taps[3];
       const e=taps[4]+taps[5],f=taps[4]-taps[5],g=taps[6]+taps[7],h=taps[6]-taps[7];
@@ -2081,218 +2323,392 @@ function makeRoom(rate){
       lines[6][pos[6]]=r0+feedback[6]*(y-n);
       lines[7][pos[7]]=l0+feedback[7]*(w-q);
       for(let j=0;j<8;j++)if(++pos[j]===lines[j].length)pos[j]=0;
-      const tailL=.224*(a-d+f-g),tailR=.224*(b+c-e-h);
-      haloL=riseL(tailL+.19*u);haloR=riseR(tailR+.19*v);
-      const A=L[i]+.14*er+.132*u+tailL+.28*haloL;
-      const B=R[i]+.14*el+.132*v+tailR+.28*haloR;
+      const tailL=.274*(a-d+f-g),tailR=.274*(b+c-e-h);
+      const A=L[i]+.19*u+tailL+.68*revL;
+      const B=R[i]+.19*v+tailR+.68*revR;
       dl+=hpf*(A-dl);dr+=hpf*(B-dr);
-      const vl=1.44*(A-dl),vr=1.44*(B-dr);
-      L[i]=vl/Math.sqrt(1+vl*vl);R[i]=vr/Math.sqrt(1+vr*vr);
+      midL+=mid*(A-dl-midL);midR+=mid*(B-dr-midR);
+      mono=(midL+midR)*.5;
+      const xL=A-dl-midL+mono,xR=B-dr-midR+mono;
+      airL+=high*(xL-airL);airR+=high*(xR-airR);
+      const side=.34*(xL-xR);
+      const vl=1.74*(xL+side+.47*(xL-airL)),vr=1.74*(xR-side+.47*(xR-airR));
+      L[i]=vl/sqrt(1+vl*vl);R[i]=vr/sqrt(1+vr*vr);
     }
   };
 }
 
-// A streaming stereo instrument. All phases, envelopes and delay lines
-// survive buffer boundaries. This same renderer also makes the album file.
+// A sheet of metal with a tensioned wire and a very large cavity behind it.
+// Sibling resonances change pitch and damping independently. Everything,
+// including the noise and the spatial tail, is generated after activation.
 function makeSynth(rate,score){
   const tau=2*Math.PI,cycle=Math.round(score.length*rate);
-  let seed=41789;
-  function rand(){
-    seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
-    return (seed>>>0)/4294967296;
-  }
-  const sat=x=>Math.max(0,Math.min(1,x));
-  const ease=x=>{const f=sat(x);return f*f*(3-2*f)};
-  const panL=p=>Math.sqrt(1-p),panR=p=>Math.sqrt(1+p);
-  const N=4096;
-  // Two bow pressures per section. The swell changes the overtones
-  // independently of the fundamental, as it does on an acoustic string.
-  function table(coeffs){
-    const wave=new Float32Array(N+1);
-    for(let i=0;i<N;i++){
-      const p=tau*i/N;
-      for(let h=0;h<coeffs.length;h++)wave[i]+=coeffs[h]*Math.sin((h+1)*p+.31*h*h);
+  const {abs,max,min,exp,sqrt,sin,cos,log2,round}=Math;
+  const lim=x=>min(1,max(0,x));
+  function ease(x){x=lim(x);return x*x*(3-2*x)}
+  function curve(x,b){const a=log2(x/b);return exp(-a*a*6)}
+  const active=[],room=makeRoom(rate);
+  const events=score.events.map((v,i)=>({...v,at:round(v.t*rate),id:i}));
+  const sine=new Float32Array(32768);
+  for(let j=0;j<sine.length;j++)sine[j]=sin(tau*j/sine.length);
+  const tuning=4294967296/rate;
+  let clock=0,base=0,cursor=0;
+  // Local seeds keep the orchestration independent of audio packet sizes.
+  function start(e,sample){
+    let seed=(Math.imul(e.id+217,746528107)^0x193ed771)|0;
+    function rnd(){
+      seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+      return (seed>>>0)/4294967296;
     }
-    wave[N]=wave[0];
-    return wave;
-  }
-  const waves={
-    bass:[table([1,.34,.16,.052,.022]),table([1,.50,.23,.114,.061,.032,.012])],
-    strings:[table([1,.37,.19,.11,.065,.048,.028,.026,.02,.013,.009]),
-             table([1,.59,.41,.36,.29,.22,.16,.125,.100,.074,.054,.044,.036,.028,.023,.018,.014,.011,.009,.006])],
-    cello:[table([1,.63,.30,.16,.15,.08,.064,.045,.026,.012]),
-           table([1,.85,.7,.45,.36,.24,.135,.12,.083,.054,.037,.025,.014])],
-    air:[table([.88,.096,.046,.106,.022,.012]),table([.9,.16,.136,.095,.07,.043,.023,.01])]
-  };
-  const room=makeRoom(rate);
-  const active=[];
-  let clock=0,event=0,base=0;
-  const events=score.events.map(v=>({...v,at:Math.round(v.t*rate)}));
-  // Each piano string rings as a set of stretched, individually damped
-  // modes. The paired strings drift apart slightly during the decay.
-  function strike(v,f){
-    const bell=v.kind==='star',power=v.g,top=sat((v.n-43)/42);
-    const gain=(bell?.034:.14)*Math.pow(power,1.47)*(1.09-.24*top);
-    const modes=[];
-    function mode(h,ratio,weight,life,p,angle){
-      const hz=ratio*f;
-      if(hz>.41*rate)return;
-      const a=hz*tau/rate,decay=Math.exp(-1/(life*rate));
-      modes.push({v:Math.sin(angle)*weight,u:Math.sin(angle-a)*weight/decay,
-        x:2*decay*Math.cos(a),y:decay*decay,l:panL(p),r:panR(p),
-        end:Math.ceil(life*rate*(h>4?6.5:9.4))});
+    const signed=()=>rnd()*2-1;
+    const {kind:k,f,p,d,g}=e;
+    const v={...e,on:sample,age:0,size:round(d*rate),modes:[],noise:[],
+      voice:rnd()*tau,phase:rnd()*tau,amp:0,freq:1,breath:1,send:0,seed};
+    // ratio, strength, excitation width in cents, stereo extent and loss
+    function mode(h,a,width=0,stereo=0,loss=0,color=0){
+      const hz=f*h*2**(width*signed()/1200);
+      if(hz>rate*.42)return;
+      const pan=max(-.96,min(.96,p+stereo*signed()))*ease((hz-65)/150);
+      const phase=rnd()*tau;
+      v.modes.push({hz,a,loss,color,phase,spin:(.4+rnd()*2.1)*tau,
+        shimmer:(.072+.16*rnd())*tau,rough:min(1,width/16),harmonic:h,
+        x:(rnd()*4294967296)|0,level:0,l:sqrt(1-pan),r:sqrt(1+pan)});
     }
-    if(bell){
-      for(const [h,a,life] of [[1,1,2.51],[2.006,.19,1.28],[3.995,.088,1.14],[5.405,.033,.34],[6.82,.015,.64]]){
-        mode(h,h,a*.59,life,v.p-.14,0);
-        mode(h,h*1.0012,a*.47,life*.93,v.p+.14,.29);
+    // Filter the contact noise into bands which belong to the same object.
+    function scrape(ratio,bw,gain,side,loss=0){
+      const hz=min(f*ratio,rate*.4);
+      const pan=max(-.95,min(.95,p+side));
+      const w=hz*tau/rate,q=exp(-Math.PI*bw/rate);
+      v.noise.push({x:0,y:0,c:2*cos(w)*q,b:q*q,loss,level:0,
+        a:gain*sqrt(6*(1-q))*abs(sin(w)),l:sqrt(1-pan),r:sqrt(1+pan)});
+    }
+    if(k==='body'){
+      v.gain=.107*g;v.send=.21;
+      // A single centre below 75 Hz, then a broad, imperfect octave.
+      mode(1,1);mode(2,.46,2.3,.26);mode(3,.33,1.4,.27);
+      mode(3.017,.17,5,.64);mode(4.002,.16,3,.35);mode(5.968,.129,4,.51);
+      mode(7.018,.072,3,.55);mode(8.018,.068,6,.52);mode(11.993,.05,5,.64);
+      for(let j=0;j<6;j++)scrape(2.93+.064*j,7+j*2,.037,signed()*.61);
+    }else if(k==='skin'){
+      v.gain=.213*g;v.send=.72;
+      for(const [h,a,loss] of [[1,.87,5.6],[1.53,.56,6.5],[1.985,.41,8.4],[2.23,.28,11],
+        [2.924,.29,13],[3.16,.24,15],[4.07,.23,16],[4.885,.118,21],[6.73,.082,24],[9.11,.09,31],[13.47,.039,35]])
+        mode(h,a,5,.45,loss);
+      scrape(2.4,62,.33,-.11,17);scrape(4.7,68,.13,.24,26);
+      scrape(9.7,167,.14,-.55,49);scrape(17,438,.105,.32,61);
+    }else if(k==='plate'){
+      v.gain=.060*g;v.send=1.04;
+      // The centre and rim are never exactly in tune with one another.
+      const ratios=[1,1.5,2.002,2.059,2.827,3.011,3.952,4.336,4.98,5.897,
+        6.117,7.04,8.169,9.035,11.07,12.23,13.93,16.44,18.04,21.56,25.41,31.16];
+      const power=[.92,.49,.58,.14,.15,.421,.18,.086,.16,.142,.133,.14,.108,.097,
+        .088,.081,.068,.067,.047,.044,.04,.029];
+      ratios.forEach((r,i)=>{
+        const n=i<6?3:2;
+        for(let j=0;j<n;j++)mode(r,power[i]*(j===0?.68:.44),i<2?5:17,.76,1.4+.18*r+.5*rnd(),min(1,r/8));
+      });
+      for(const h of [2.02,3.01,5.12,8.16,12.1,17.39,24.3,33.09])
+        scrape(h,12+2*h,.132/(1+.08*h),signed()*.65,1.4+.31*h);
+    }else if(k==='call'){
+      v.gain=.055*g;v.send=1.24;v.segment=0;
+      for(let h=1;h<=24;h++){
+        const hz=f*h;
+        const a=(.72+.28*rnd())/(h**.95);
+        mode(h,a*.77,3.7,.29,0,1);
+        if(h<10){
+          mode(h,a*.39,9,.74,0,.72);
+          mode(h,a*.36,16,.84,0,.60);
+        }
+        if(h<15)scrape(h,8+hz*.023,.19/(h**.66),signed()*.81);
       }
-    }else{
-      const stiff=.000097+.00053*top**4;
-      const life=2.34/(1+.82*(f/390)**.83);
-      const hammer=.71+.38*power;
-      const weights=[.91,.366,.177,.114,.070,.051,.019,.034,.024,.018,.014,.01,.004];
-      for(let h=1;h<=weights.length;h++){
-        const harmonic=h*Math.sqrt((1+stiff*h*h)/(1+stiff));
-        const loss=1+Math.max(0,h*f-780)/2800;
-        const level=weights[h-1]*(1+(hammer-1)*Math.min(3,h-1))*(.94+.12*rand())/loss;
-        const sustain=life/(1+(h-1)*1.39+.071*h*h);
-        const a=.16*rand()-.093*h;
-        const drift=.00079+.00028*rand();
-        if(h<=5){
-          mode(h,harmonic*(1-drift),level*.48,sustain*1.04,v.p-.19,a);
-          mode(h,harmonic*(1+drift),level*.37,sustain*.95,v.p+.18,a+.11);
-          mode(h,harmonic,level*.15,sustain*1.14,v.p+.08,a-.14);
-        }else mode(h,harmonic,level,sustain,v.p,a);
+      scrape(1.49,171,.046,.41);scrape(10.4,434,.034,-.5);
+    }else if(k==='tide'){
+      v.gain=.039*g;v.send=1.18;
+      for(let h=1;h<=14;h++){
+        const n=h===1?11:h<4?6:3;
+        const r=h*sqrt(1+.000031*h*h);
+        const a=(h===1?.96:h===2?.39:h===3?.41:.97/(h**1.25))/sqrt(n);
+        for(let j=0;j<n;j++)mode(r,a*(.82+.36*rnd()),13+1.1*h,.92,0,min(1,h/5));
+        if(h<9)scrape(r,3+.009*f*h,.17/h,signed()*.83);
       }
+    }else if(k==='air'){
+      v.gain=.023*g;v.send=1.13;
+      for(const h of [.53,.98,1.04,1.507,2.03,2.97,3.12,4.01,4.8,6.02,7.95,12.031,17,23,33,42]){
+        const a=.38/(1+h*.07);
+        scrape(h,9+f*h*.051,a,signed()*.88);
+      }
+    }else if(k==='pull'){
+      // Separate bands of friction accelerate together under tension.
+      v.gain=.079*g;v.send=1.13;
+      for(const [h,a] of [[1,.65],[1.992,.44],[2.997,.21],[3.876,.127],[5.01,.151],[7.44,.075],[8.022,.066],[11.04,.051]]){
+        mode(h,a*.85,9,.46);mode(h*1.007,a*.43,11,.67);
+        scrape(h,27+.041*f*h,.31/(h**.44),signed()*.89);
+      }
+    }else if(k==='dust'){
+      v.gain=.062*g;v.send=.77;
+      for(const h of [1,1.41,2.114,3.14,4.77,6.01,9.31,15.2]){
+        scrape(h,f*h*.19,.37/(1+.17*h),signed()*.74,2.7+.21*h);
+        mode(h,.072/(1+.3*h),11,.71,2.9+.13*h);
+      }
+    }else if(k==='filament'){
+      // Above the low modes, a few unstable harmonics almost whistle.
+      // Only the most exposed part of the pitch comes sharply into focus.
+      v.gain=.035*g;v.send=1.6;v.segment=0;
+      for(let j=0;j<6;j++){
+        const h=[1,1.998,2.992,4.01,.501,6.03][j];
+        const a=[.68,.27,.058,.033,.36,.016][j];
+        mode(h,a,1.6,.26);mode(h,a*.56,7,.66);mode(h,a*.44,13,.93);
+        scrape(h,h*11,.16*a,signed()*.69);
+        scrape(h,h*47,.25*a,signed()*.83);
+      }
+      for(const h of [4.22,6.01,8.4,11.8,15.37])scrape(h,300,.046,signed()*.68);
+    }else if(k==='spray'){
+      v.gain=.0080*g;v.send=.72;
+      for(let j=0;j<12;j++){
+        const h=.54*1.372**j;
+        scrape(h,35+.105*f*h,.191+.17*rnd(),signed()*.59);
+      }
+      v.pops=Array.from({length:round(14+20*d)},()=>{
+        const x=rnd(),a=(.17+.86*rnd())*(rnd()<.1?1.9:1);
+        return {t:1-(1-x)**e.speed,a,w:1/(.004+.034*rnd())};
+      });
+    }else if(k==='wire'){
+      v.gain=.064*g;v.send=1.19;
+      wire(v,rnd);
     }
-    // Felt, soundboard and sympathetic octave ringing off the attack.
-    if(!bell){
-      mode(2,2.006,.204,.072,v.p+.04,.26);
-      mode(3,2.986,.102,.086,v.p-.09,.76);
-      mode(4,4.018,.144,.112,v.p+.13,.55);
-      mode(6,6.029,.074,.046,v.p-.11,-.42);
-      mode(5,.498,.108,.133,v.p,.23);
-      mode(8,93/f,.14,.052,-.24,0);
-      mode(9,143/f,.072,.035,.26,-.21);
-      mode(3,2.0002,.047,.85,v.p-.24,.17);
-      mode(4,4.0011,.024,.52,v.p+.24,.67);
+    v.seed=seed;active.push(v);
+  }
+  // A struck length of wound cable. A lossy fractional delay returns the
+  // transverse wave, so pitch relaxes with tension after each attack.
+  function wire(v,rnd){
+    const k=v.tone,period=rate/v.f,n=Math.ceil(period)+8;
+    const line=new Float32Array(n),shape=new Float32Array(n);
+    let x=0,y=0;
+    const cut=min(.93,(980+3350*k)*tau/rate);
+    for(let i=0;i<n;i++){
+      x+=cut*(2*rnd()-1-x);y+=cut*(x-y);shape[i]=y;
     }
-    const release=bell?2.1:.47;
-    const hit=1-Math.exp(-1/(rate*(bell?.083:.0022+.0023*(1-power))));
-    const damp=Math.exp(-1/(release*rate)),dust=Math.exp(-1/(rate*.031));
-    return {...v,gain,modes,bell,hit,damp,dust,down:v.d*rate,
-      size:Math.ceil((v.d+release*6)*rate),gate:0,damper:1,soft:1,lp:0,felt:0,age:0};
-  }
-  function bow(v,f){
-    const k=v.kind,solo=k==='cello',low=k==='bass',air=k==='air';
-    const gain=(low?.063:solo?.039:air?.021:.039)*v.g;
-    const players=[];
-    const seats=low?[0]:solo?[-1,1,0]:air?[-1,1]:[-1,1,-.38,.38];
-    for(const side of seats){
-      const detune=(solo?1.7:air?5.1:7.85)*side+(rand()-.5)*(low?0:1.7);
-      const step=N*f*2**(detune/1200)/rate;
-      const p=v.p+side*(solo?.21:air?.27:.31);
-      const a=low?1:solo?side===0?.57:.26:air?.65:.41;
-      players.push({step,pitch:rand()*tau,speed:tau*(.084+rand()*.123),vibrato:tau*(4.39+rand()*.79),
-        phase:N*rand(),level:0,drift:low?.00027:solo?.00168:.00355,l:a*panL(p),r:a*panR(p)});
+    const contact=round(period*(.115+rnd()*.24));
+    let total=0;
+    for(let i=0;i<n;i++){
+      const phase=tau*i/n;
+      const a=sin(phase)+.39*sin(phase*2+.3)+.077*sin(phase*5+.58);
+      const t=a*(.49-.31*k)+(shape[i]-shape[(i+contact)%n])*(.54+1.31*k);
+      line[i]=t;total+=t*t;
     }
-    const arrive=low?.87:solo?Math.min(v.d*.42,.69):air?3.1:1.83+.83*rand();
-    const tail=low?1.13:solo?1.08:air?3.98:2.5+.6*rand();
-    return {...v,age:0,gain,players,arrive,tail,solo,low,air,
-        size:Math.ceil((v.d+tail)*rate),swell:tau*rand(),tables:waves[k]};
+    const scale=sqrt(n/total)*.75;
+    for(let i=0;i<n;i++)line[i]*=scale;
+    Object.assign(v,{line,period,i:0,x:0,y:0,px:0,py:0,dull:0,
+      tension:.027+.031*k,loss:exp(-7.81/(v.d*v.f)),relax:exp(-1/(rate*.049)),
+      attack:1-exp(-1/(rate*.0046)),fade:exp(-1/(rate*.017)),
+      coeff:min(.97,(2400+6700*k)*tau/rate),edge:1,l:sqrt(1-v.p),r:sqrt(1+v.p)});
   }
-  function start(v){
-    const cents=v.kind==='key'?.00026*(v.n-63)**3:0;
-    const f=440*2**((v.n-69+cents/100)/12);
-    active.push(v.kind==='key'||v.kind==='star'?strike(v,f):bow(v,f));
+  function cable(v,s,n){
+    let {line,i,x,y,px,py,tension,amp,edge,seed,dull}=v;
+    const N=line.length,weight=v.tone*.43+.37;
+    const scatter=.41+.37*v.tone;
+    for(let j=s;j<n;j++){
+      const pos=i+N-v.period*(1-tension)+weight+.31;
+      let head=pos|0;const ft=pos-head;
+      if(head>=N)head-=N;
+      const a=line[head],b=line[head===N-1?0:head+1];
+      const step=a+(b-a)*ft;
+      const filtered=y*weight+step*(1-weight);
+      y=step;
+      const reflected=filtered*scatter+px-scatter*py;
+      px=filtered;py=reflected;
+      line[i]=v.loss*reflected;
+      if(++i===N)i=0;
+      tension*=v.relax;
+      seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+      x+=v.coeff*((seed/2147483648)-x);
+      amp+=v.attack*(1-amp);
+      dull+=.087*(step-dull);
+      const t=(dull+.48*x*edge)*amp*min(1,(v.size-v.age-j+s)/(.032*rate));
+      edge*=v.fade;
+      localL[j]=t*v.l;localR[j]=t*v.r;
+    }
+    Object.assign(v,{i,x,y,px,py,tension,amp,edge,seed,dull});
   }
-  let tmpL=new Float32Array(0),tmpR=tmpL,sendL=tmpL,sendR=tmpL;
-  function pull(count){
+  function envelope(v,age){
+    const t=age/rate,u=t/v.d;
+    let level=0,freq=1,bright=1,breath=1;
+    const a=sin(v.phase+2.3*t),b=sin(v.voice+.85*t),z=sin(v.phase+.31*t);
+    switch(v.kind){
+    case 'body': {
+      const enter=v.rise??.22;
+      level=ease(u/enter)*(1-ease((u-.44)/.56))*(.91+.09*b);
+      freq=1+.054*exp(-t*6)+.0027*b;
+      level*=.88+.12*sin(t*3.43+z);
+      bright=.66+.34*sin(3.14*ease(u/.86))+.16*a;
+      break;
+    }
+    case 'plate': {
+      const delta=max(0,u-v.rise);
+      level=ease(u/v.rise)*(1-ease((u-.56)/.44));
+      freq=1+.007*b-.049*exp(-t*2.67);
+      bright=.41+.59*ease((u-v.rise*.57)/.23);
+      breath=.61+.67*exp(-abs(u-v.rise)*18);
+      v.decay=delta;
+      break;
+    }
+    case 'spray': {
+      let pops=0;
+      for(const h of v.pops){
+        const q=(u-h.t)*h.w;
+        if(q>0&&q<5)pops+=h.a*q*exp(1-q);
+      }
+      level=ease(u/.13)*(1-ease((u-.61)/.39))*(.11+.89*pops);
+      break;
+    }
+    case 'filament':
+    case 'call': {
+      const path=v.knots;
+      if(t>=path[v.segment+1][0]&&v.segment+2<path.length)v.segment++;
+      const pa=path[v.segment],pb=path[v.segment+1];
+      const f=ease((t-pa[0])/(pb[0]-pa[0]));
+      const pitch=pa[1]+f*(pb[1]-pa[1]);
+      level=(pa[2]+(pb[2]-pa[2])*f)*(.933+.046*a+.021*b);
+      const vibrato=.0029*sin(v.voice+t*30.21+.94*sin(t*2.92))*ease(t/.77)*level;
+      freq=pitch/path[0][1]*(1+.0016*b+vibrato+.00078*sin(v.phase+t*15.12));
+      bright=.32+.68*level+.13*z;breath=1.31-.39*level+.12*a;
+      break;
+    }
+    case 'tide':
+      level=ease(u/v.rise)*(1-ease((u-v.rise)/(1-v.rise)))*(.92+.08*z);
+      freq=1+v.bend*(ease(u)-.5);
+      bright=.37+.5*level+.22*b;
+      break;
+    case 'air':
+      level=ease(u/v.rise)*(1-ease((u-v.rise)/(1-v.rise)));
+      breath=.7+.22*a+.24*z;
+      break;
+    case 'pull': {
+      const tension=ease(u/v.rise);
+      const release=max(0,(u-v.rise)/(1-v.rise));
+      const rasp=sin(39*t+v.phase+2.2*sin(6.1*t));
+      level=tension*exp(-5.2*release)*(1-ease(release));
+      const frequency=1+v.bend*.63*(1-tension)-.018*release;
+      freq=frequency*(1+.003*a+.001*rasp);
+      bright=.31+.73*tension+.16*rasp;
+      breath=.73+.56*tension+.33*rasp;
+      break;
+    }
+    case 'dust':
+      level=ease(u/.018)*(1-ease((u-.43)/.57));
+      v.decay=u;freq=1.04-.078*u;
+      break;
+    case 'skin':
+      level=ease(t/.013)*(1-ease((u-.59)/.41));
+      freq=1+.15*exp(-t*41)+.062*exp(-t*7);
+      v.decay=u;
+      break;
+    }
+    v.amp=level;v.freq=freq;v.bright=bright;v.breath=breath;v.time=t;
+  }
+  let localL=new Float32Array(0),localR=localL,sendL=localL,sendR=localL;
+  function vibrate(v,from,to){
+    const k=v.kind,call=k==='call',instant=k==='skin'||k==='dust',plate=k==='plate';
+    const motion=k==='tide'||k==='pull'||call||k==='filament'||plate;
+    let seed=v.seed;
+    for(let j=from;j<to;){
+      // Keep the control updates aligned even when the fallback uses
+      // shorter buffers than the worker.
+      const end=min(to,j+128-(j&127));
+      envelope(v,v.age+end-from);
+      const {time:t,freq,amp,bright,breath}=v;
+      const dt=1/(end-j);
+      for(const m of v.modes){
+        const slow=m.shimmer*t+m.phase;
+        let level=amp*m.a;
+        let hz=m.hz*freq;
+        if(motion){
+          const beating=sin(slow)+.51*sin(m.spin*t+m.phase);
+          hz*=1+.0046*m.rough*beating;
+          level*=.869+.181*beating;
+        }
+        if(call){
+          const form1=curve(hz,382+bright*209),form2=curve(hz,1050+bright*345);
+          const form3=curve(hz,2340);
+          level*=(.53*form1+.29*form2+.147*form3+.135)*m.color+
+            (m.harmonic===1?.96:0);
+          level*=bright/(1+hz/3700);
+        }else if(k==='filament'){
+          level*=.47+.53*amp+.17*sin(t*2.77+m.phase);
+        }else if(instant){
+          level*=exp(-v.decay*m.loss);
+        }else if(plate){
+          hz*=1+.065*m.color*exp(-t*.72);
+          level*=exp(-v.decay*m.loss)*(1-m.color+bright*m.color);
+        }else if(m.hz>95)level*=bright;
+        const dx=round(tuning*hz),step=(level-m.level)*dt;
+        let x=m.x,a=m.level;
+        const l=m.l,r=m.r;
+        for(let i=j;i<end;i++){
+          const s=sine[x>>>17]*a;
+          localL[i]+=l*s;localR[i]+=r*s;
+          a+=step;x=(x+dx)|0;
+        }
+        m.x=x;m.level=level;
+      }
+      for(const m of v.noise){
+        const gain=m.a*amp*breath*(m.loss?exp(-v.decay*m.loss):1);
+        const step=(gain-m.level)*dt;
+        const {b,c,l,r}=m;
+        let {x,y,level}=m;
+        for(let i=j;i<end;i++){
+          seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+          const s=seed/2147483648+c*x-b*y;
+          y=x;x=s;
+          localL[i]+=l*s*level;localR[i]+=r*s*level;
+          level+=step;
+        }
+        m.x=x;m.y=y;m.level=gain;
+      }
+      j=end;
+    }
+    v.seed=seed;
+  }
+  function render(count){
     const left=new Float32Array(count),right=new Float32Array(count);
-    if(tmpL.length<count){
-      tmpL=new Float32Array(count);tmpR=new Float32Array(count);
+    if(localL.length<count){
+      localL=new Float32Array(count);localR=new Float32Array(count);
       sendL=new Float32Array(count);sendR=new Float32Array(count);
     }
     sendL.fill(0,0,count);sendR.fill(0,0,count);
-    while(base+events[event].at<clock+count){
-      const v=events[event];
-      start({...v,on:base+v.at});
-      if(++event===events.length){event=0;base+=cycle;}
+    while(base+events[cursor].at<clock+count){
+      const next=events[cursor];
+      start(next,base+next.at);
+      if(++cursor===events.length){cursor=0;base+=cycle;}
     }
     for(let id=active.length-1;id>=0;id--){
-      const voice=active[id];
-      const from=Math.max(0,voice.on-clock);
-      const to=Math.min(count,from+voice.size-voice.age);
-      tmpL.fill(0,from,to);tmpR.fill(0,from,to);
-      if(voice.modes){
-        for(const m of voice.modes){
-          const stop=Math.min(to,from+m.end-voice.age);
-          if(stop<=from)continue;
-          const a=m.x,b=m.y,l=m.l,r=m.r;
-          let x=m.v,y=m.u;
-          for(let i=from;i<stop;i++){
-            tmpL[i]+=x*l;tmpR[i]+=x*r;
-            const next=a*x-b*y;y=x;x=next;
-          }
-          m.v=x;m.u=y;
-        }
-        let {gate,damper,soft,lp,felt}=voice;
-        const {hit,damp,dust,down,bell}=voice;
-        for(let i=from,t=voice.age;i<to;i++,t++){
-          gate+=hit*(1-gate);
-          if(t>=down)damper*=damp;
-          let breath=0;
-          if(!bell&&soft>.0003){
-            lp+=.22*(2*rand()-1-lp);felt+=.034*(lp-felt);
-            breath=(lp-felt)*soft*.40;soft*=dust;
-          }
-          const g=gate*damper;
-          tmpL[i]=(tmpL[i]+breath)*g;
-          tmpR[i]=(tmpR[i]+breath)*g;
-        }
-        voice.gate=gate;voice.damper=damper;voice.soft=soft;voice.lp=lp;voice.felt=felt;
-      }else{
-        const [mute,open]=voice.tables;
-        const {arrive,tail,d,solo,air,low,swell}=voice;
-        for(const player of voice.players){
-          let u=player.phase,amp=player.level;
-          const {step,pitch,speed,drift,vibrato,l,r}=player;
-          for(let h=from;h<to;){
-            const stop=Math.min(to,h+96),t=(voice.age+stop-from)/rate;
-            const vib=solo?Math.sin(vibrato*t+pitch)*.0041*ease(t/1.1):0;
-            const inc=step*(1+drift*Math.sin(pitch+t*speed)+vib-(solo?.0042:0)*Math.exp(-t*11));
-            const bloom=.39+.61*ease(t/(d*.77));
-            const pressure=.86+.085*Math.sin(swell+t*1.1)+.055*Math.sin(pitch+t*1.99);
-            const target=ease(t/arrive)*(1-ease((t-d)/tail))*pressure;
-            const change=(target-amp)/(stop-h);
-            const openness=sat(bloom*(low?.39:air?.62:solo?.65:.56)*pressure);
-            for(;h<stop;h++){
-              const k=u|0,v=u-k;
-              const a=mute[k]+(mute[k+1]-mute[k])*v,b=open[k]+(open[k+1]-open[k])*v;
-              const sample=(a+(b-a)*openness)*amp;
-              tmpL[h]+=sample*l;tmpR[h]+=sample*r;
-              amp+=change;u+=inc;if(u>=N)u-=N;
-            }
-          }
-          player.phase=u;player.level=amp;
+      const v=active[id],from=max(0,v.on-clock);
+      const to=min(count,from+v.size-v.age);
+      localL.fill(0,from,to);localR.fill(0,from,to);
+      if(v.line)cable(v,from,to);
+      else vibrate(v,from,to);
+      const {gain,send}=v;
+      // Soft saturation couples the vibrating modes through the body.
+      if(v.kind==='body'||v.kind==='pull'){
+        for(let i=from;i<to;i++){
+          const a=localL[i],b=localR[i];
+          localL[i]=a*(1.34/sqrt(1+.81*a*a));
+          localR[i]=b*(1.34/sqrt(1+.81*b*b));
         }
       }
-      const gain=voice.gain;
-      const send=voice.low?.17:voice.bell?1.40:voice.modes?1.21:voice.solo?.92:.74;
       for(let i=from;i<to;i++){
-        const l=tmpL[i]*gain,r=tmpR[i]*gain;
+        const l=gain*localL[i],r=gain*localR[i];
         left[i]+=l;right[i]+=r;
         sendL[i]+=l*send;sendR[i]+=r*send;
       }
-      voice.age+=to-from;
-      if(voice.age>=voice.size)active.splice(id,1);
+      v.age+=to-from;
+      if(v.age>=v.size)active.splice(id,1);
     }
     clock+=count;
     room(left,right,sendL,sendR);
     return {left,right};
   }
-  return pull;
+  return render;
 }
 
 // The renderer is built on the first gesture. A bounded queue of stereo
