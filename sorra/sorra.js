@@ -256,6 +256,73 @@ void main(){
     back=textureLod(uColor,record.xy,0.).rgb;
 }
 `,
+"collision": String.raw`// Intersect an actual particle trajectory with the front of the glass.
+// Random numbers affect the mineral's texture, never the impact location.
+uniform sampler2D uContact;
+out vec2 local;
+flat out vec4 material;
+flat out vec3 direction;
+
+void main() {
+    int nx=textureSize(uGrains,0).x;
+    bool chip=uOptions.x>.5, snapshot=uOptions.y>.5;
+    ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
+    vec4 record=vec4(0.);
+    if(chip){
+        record=texelFetch(uContact,ivec2(0),0);
+        index=ivec2(record.zw);
+    }
+    vec4 last=texelFetch(uLastGrains,index,0);
+    vec4 now=texelFetch(uGrains,index,0);
+    // A respawn has no continuous trajectory and cannot leave a trace.
+    // A still has no previous stroke. Expose just the thin layer already
+    // against the glass, at the exact visible coordinates of its grains.
+    bool crosses=crossesPane(last,now);
+    bool close=now.z>.052&&now.z<airDepth.x&&now.a>0.&&now.a<1.;
+    if(!chip&&!(snapshot?close:crosses)){
+        gl_Position=vec4(2.,2.,0.,1.);
+        return;
+    }
+    float distanceZ=last.z-now.z;
+    vec3 landing=paneHit(last,now);
+    vec2 hit=chip?record.xy:snapshot?now.xy:landing.xy;
+    if(any(greaterThan(abs(hit-.5),vec2(.505)))){
+        gl_Position=vec4(2.,2.,0.,1.);
+        return;
+    }
+    vec3 seed=particleSeed(index);
+    vec3 arrival=snapshot ? carrier(hit,now.z,airAt(hit,now.z)) : vec3(0.);
+    vec2 drift=snapshot?arrival.xy:(hit-last.xy)*vec2(uAspect,1.);
+    float speed=length(drift);
+    float angle=chip?fract(record.z)*TAU:seed.x*TAU;
+    vec2 axis=!chip&&speed>.00001 ? drift/speed : vec2(cos(angle),sin(angle));
+    float skim=chip?.59:smoothstep(.09,2.3,snapshot?speed:speed/max(.001,uDt*landing.z));
+    float normal=chip?1.5:clamp(snapshot?-arrival.z:distanceZ/max(.0001,uDt),.0,2.);
+    vec4 veil=textureLod(uVeil,veilUV(hit),0.);
+    float cloud=smoothstep(.045,.65,densityOf(veil).x);
+    vec3 q=materialAt(hit,uPlate);
+    vec4 a=grainsAt(q);
+    float group=packetLoad(a,gritAt(q,a));
+    float coarse=pow(seed.y,5.);
+    float energy=(.22+.85*cloud+.48*group)*(.39+.61*normal)*(.79+.25*uWind);
+    energy*=(snapshot?visibleFraction(now):visibleFraction(last))*(.32+.56*seed.z+.86*coarse);
+    if(snapshot)energy*=1.28*(1.-smoothstep(.172,airDepth.x,now.z));
+    if(chip)energy=1.18;
+    float count=uCount*min(uAspect,1./uAspect);
+    float scale=min(uSize.x,uSize.y)/800.*clamp(sqrt(8550./count),.448,1.27);
+    float radius=scale*(.67+.51*seed.x+2.23*coarse)*(.83+.23*normal);
+    if(chip)radius=3.9*min(uSize.x,uSize.y)/800.;
+    float pixels=max(.74,radius);
+    energy*=min(1.,sq(radius/pixels));
+    vec2 corner=vec2((gl_VertexID&1)==1?1.:-1.,(gl_VertexID&2)==2?1.:-1.);
+    local=corner*vec2(5.5+2.7*skim,5.25)+vec2(1.+2.7*skim,0.);
+    vec2 at=hit+(local.x*axis+local.y*perp(axis))*pixels/uSize;
+    gl_Position=vec4(at*2.-1.,0.,1.);
+    material=vec4(energy,pixels,skim,fract(seed.z*71.+seed.x*147.));
+    vec2 sunward=normalize(toView(sun().xy));
+    direction=vec3(dot(sunward,axis),dot(sunward,perp(axis)),chip?1.:0.);
+}
+`,
 "density": String.raw`void main(){
     vec3 pos=worldAtCell(gl_FragCoord.xy);
 #ifdef PHONE
@@ -298,7 +365,7 @@ void main(){
     vec4 state=texelFetch(uGrains,index,0);
     vec2 pos=state.xy;
     float z=state.z;
-    if(z>=1.18||z<=.043||state.w<=0.||state.w>=1.){
+    if(z>=1.18||z<=max(.043,uPlate)||state.w<=0.||state.w>=1.){
         gl_Position=vec4(2.,2.,0.,1.);
         return;
     }
@@ -391,7 +458,7 @@ float body(vec3 p, out vec3 detail) {
     // Subtract the principal ray of the portrait lens. Normalize the
     // transverse axes once in 3D, so the same banks cross a narrow view.
     vec3 rel=p-frontTravel();
-    vec2 halfFrame=.5*vec2(uAspect,1.)/focal();
+    vec2 halfFrame=.5*vec2(uAspect,1.)/bankFocal();
     rel.xy=(p.xy-lensShift()*p.z-uTrack.xy/frontScale)/halfFrame;
     vec3 passage=rel;
     rel+=vec3(cell.ba,cell.g)*vec3(.41,.59,.24);
@@ -582,22 +649,25 @@ vec3 blowingSand(vec3 base,vec3 dir) {
 }
 uniform sampler2D uResidue;
 uniform vec2 uSoil;
-// Lodged grains absorb transmitted light. Their rough edges and the film
-// of powder around them scatter light from the changing scene behind them.
+// Powder scatters a broad patch of the scene. Lodged fragments absorb
+// transmitted light and catch a smaller glint on the sunward side.
 vec3 dirtyGlass(vec3 base, vec2 dir) {
     vec4 film=texture(uResidue,uv);
-    vec2 stepUV=vec2(1./uAspect,1.)*.041;
+    vec2 stepUV=vec2(1./uAspect,1.)*.036*min(1.,uAspect);
     vec3 haze=texture(uColor,uv+stepUV*vec2(.96,.47)).rgb;
     haze+=texture(uColor,uv-stepUV*vec2(.28,.763)).rgb;
     haze+=texture(uColor,uv+stepUV*vec2(-.83,.36)).rgb;
     haze*=.333333;
     vec2 ray=dir-vec2(.363,.179);
-    float light=1./(1.+6.*dot(ray,ray));
-    vec3 scatter=vec3(1.,.534,.242)*(.061+.178*light+.052*sqrt(haze.r));
-    vec3 dust=mix(base,.56*haze+scatter,film.a*.302);
-    dust=mix(dust,.21*haze+scatter,film.r*.518);
-    dust*=exp(-vec3(.93,1.11,1.25)*film.g);
-    dust+=film.b*(.24+light*.42)*(scatter*1.23+.18*haze);
+    float light=1./(1.+8.*dot(ray,ray));
+    float loose=1.-exp(-1.12*film.r);
+    float fresh=1.-exp(-1.57*film.a);
+    float lip=1.-exp(-1.22*film.b);
+    vec3 scatter=vec3(1.,.561,.266)*(.062+.135*light+.072*sqrt(max(0.,haze.r)));
+    vec3 dust=mix(base,.26*haze+scatter,loose*.74);
+    dust*=exp(-vec3(1.11,1.28,1.42)*film.g);
+    dust+=lip*(.48+.41*light)*(scatter*1.51+.225*haze);
+    dust=mix(dust,scatter*1.56+.39*haze,fresh*.47);
     return mix(base,dust,smoothstep(0.,1.,uSoil.x));
 }
 
@@ -662,6 +732,18 @@ void main() {
     int nx=textureSize(uGrains,0).x;
     ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
     vec4 state=texelFetch(uGrains,index,0);
+    bool landing=uPlate>0.&&state.z<=uPlate;
+    float contactTime=1.;
+    if(landing){
+        vec4 previous=texelFetch(uLastGrains,index,0);
+        if(uDt<=0.||!crossesPane(previous,state)){
+            gl_Position=vec4(2.,2.,0.,1.);
+            return;
+        }
+        vec3 hit=paneHit(previous,state);
+        state.xyz=vec3(hit.xy,uPlate);
+        contactTime=hit.z;
+    }
     vec2 pos=state.xy;
     float z=state.z;
     vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
@@ -678,7 +760,7 @@ void main() {
     vec3 q=materialAt(pos,z);
     vec4 a=grainsAt(q),b=gritAt(q,a);
     float concentration=packetLoad(a,b);
-    vec2 velocity=trajectory(index,state)*uSize;
+    vec2 velocity=trajectory(index,state)*uSize/max(.001,contactTime);
     float speed=length(velocity);
     vec2 axis=speed<.00002?vec2(1.,0.):velocity/speed;
     vec2 across=perp(axis);
@@ -718,10 +800,14 @@ void main() {
     float shutter=mix(.0042,.009,rand.y)*pow(uWind,.70);
     float sweep=.5*speed*shutter;
     float lengthPx=sweep*inversesqrt(1.+sq(sweep/(.035*uSize.y)));
+    // Clip the end of the shutter at the surface. The centroid of the
+    // exposure trails the impact, so the flying grain cannot overshoot.
+    if(landing)lengthPx=min(lengthPx,.5*speed*uDt*contactTime);
     float stretch=max(.015,lengthPx/radii.x);
     float opacity=visibleFraction(state)*(.31+.49*rand.x+.34*coarse)
                  *(.95+.53*energy)*min(1.,.92*size/radii.y+.292);
     opacity*=mix(1.035,.956,smoothstep(.07,.55,resolved));
+    if(landing)opacity*=min(1.,uDt*contactTime/max(.001,shutter));
     opacity*=1.-.63*blur*blur/(base2+filter2);
 
     // Keep the grain inside its strand and fade it behind intervening dust.
@@ -780,8 +866,46 @@ void main() {
     vec2 offset=corner*vec2(lengthPx+radii.x,radii.y);
     footprint=offset/radii;
     offset.x+=shear*offset.y;
+    if(landing)offset.x-=lengthPx;
     pos+=(axis*offset.x+across*offset.y)/uSize;
     gl_Position=vec4(pos*2.-1.,0.,1.);
+}
+`,
+"imprint": String.raw`#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uNoise;
+in vec2 local;
+flat in vec4 material;
+flat in vec3 direction;
+layout(location=0) out vec4 result;
+
+// Dry, crushed sand has a darker core, a broken lit shoulder, and
+// fine fragments carried a little way along the original trajectory.
+void main(){
+    float energy=material.x, radius=material.y, skim=material.z;
+    vec4 grain=textureLod(uNoise,(gl_FragCoord.xy+floor(material.w*619.))/256.,0.);
+    vec4 rough=textureLod(uNoise,local*.015+material.w,0.)-.5;
+    vec2 p=local;
+    p.y+=.23*rough.b+.12*p.x*(material.w-.5);
+    p.x-=clamp(p.x,0.,1.+2.32*skim)*(.21+.44*skim);
+    float len=length(p);
+    float ramp=dot(p,direction.xy)/max(.1,len);
+    float aa=.53/radius+.156;
+    float edge=len-(.84+.43*rough.g+.25*(grain.a-.5));
+    float core=1.-smoothstep(-aa,aa,edge);
+    float lip=(1.-smoothstep(0.,aa+.125,abs(edge+.11)))*smoothstep(-.11,.93,ramp);
+    float tail=1.+.57*skim*max(0.,local.x);
+    vec2 track=vec2(local.x/tail,p.y);
+    float dust=exp(-.29*dot(track,track))*smoothstep(-4.5,-1.,p.x)
+              *(1.-smoothstep(3.+4.*skim,6.+5.*skim,local.x));
+    float fragments=smoothstep(.72,.91,grain.g+.29*rough.r);
+    float shell=mix(1.,smoothstep(.46,1.14,len),direction.z);
+    float powder=dust*(.089+.24*grain.r+.62*fragments)*shell;
+    float solid=(.46+.68*grain.a)*core*shell+fragments*dust*.54;
+    float rim=(.3+.7*grain.b)*lip*shell+powder*(.052+.17*grain.b);
+    float fresh=dust*(.46+.44*grain.b);
+    result=energy*vec4(powder,solid,rim,fresh);
 }
 `,
 "integrate": String.raw`// Each grain has a position in the camera frustum and an age. Advance depth
@@ -801,7 +925,7 @@ void main(){
     vec4 last=texelFetch(uGrains,index,0);
     float age=last.a+uDt*(.16+.201*seed.z);
     bool outside=any(greaterThan(abs(last.xy-.5),vec2(.565)));
-    bool spawn=uOptions.y>.5 || age>=1. || last.z<.037 || last.z>1.73 || outside;
+    bool spawn=uOptions.y>.5 || age>=1. || last.z<max(.037,uPlate) || last.z>1.73 || outside;
     // The grain that hit the cover stops here, leaving the pit behind.
     if(uOptions.z>.5)spawn=spawn||all(equal(ivec2(texelFetch(uContact,ivec2(0),0).zw),index));
     if(spawn){
@@ -1086,64 +1210,41 @@ void main() {
     result=vec4(v,min(1.12,s.w+support*uDt*length(curl)*.45));
 }
 `,
-"residue": String.raw`// A thin irregular deposit of powdered mineral on the outside of the glass.
-// R is loose dust, G is lodged grit, B is the sun-facing lip, A is haze.
-uniform vec2 uSoil;
-vec4 rough(vec2 p) {
-    return textureLod(uNoise,(p+uSoil.y*vec2(31.73,47.61))/256.,0.);
-}
-vec3 lump(vec2 p,float tile,float chance,float roughness,float aa){
-    vec2 st=p*tile;
-    vec2 cell=floor(st);
-    vec3 k=hash3(vec3(cell,39.*tile+uSoil.y));
-    if(k.z>chance)return vec3(0.);
-    vec3 shape=hash3(vec3(cell+307.,83.+tile));
-    vec2 d=fract(st)-(.218+.564*k.xy);
-    float r=.024+.127*shape.r*shape.r;
-    d.x+=d.y*(shape.g-.5)*.78;
-    d.y*=.7+1.034*shape.b;
-    float l=length(d);
-    float width=aa*tile+.036+.049*(1.-shape.r);
-    float sd=l-(r*(1.+.91*roughness));
-    float spot=1.-smoothstep(-width,width,sd);
-    float halo=1.-smoothstep(.0,.22+r,sd+.055);
-    float edge=smoothstep(-.15,.8,dot(d,vec2(.86,.51))/(.018+l));
-    float rim=clamp(1.-abs(sd+.12*width)/(.79*width),0.,1.)*edge;
-    return vec3(spot*(.52+.46*shape.g),rim,halo*.57);
-}
+"residue": String.raw`// Integrate suspended fines striking each point on the cover. The actual
+// moving foreground layer supplies the powder. Glass roughness only
+// determines how much of it sticks. Old deposits stay in glass space.
 void main(){
-    float shortSide=min(uSize.x,uSize.y);
-    vec2 p=(uv-.5)*uSize/shortSide;
-    vec2 q=p+uSoil.y*vec2(.324,.219);
-    float border=smoothstep(.16,.54,max(abs(uv.x-.5),abs(uv.y-.5)));
-    vec4 drift=textureLod(uCloud,vec3(q*.326,.169),0.)-.5;
-    vec4 coarse=textureLod(uCloud,vec3(q*1.256+drift.ba*.179,.351),0.)-.5;
-    vec4 grit=rough(q*164.);
-    vec4 fine=rough(q*490.);
-    vec4 fleck=rough(q*1011.);
-    float field=.132+.463*border+.86*drift.a+.74*drift.r+.66*coarse.r+.55*coarse.a;
-    // Broken, curved streaks formed where some of the powder was wiped away.
-    float curve=length(vec2(p.x+.317,p.y+.921))+.004*coarse.a;
-    vec2 along=vec2(p.x-p.y,curve);
-    vec4 sweep=rough(along*vec2(4.5,103.));
-    vec4 lines=rough(along*vec2(7.,375.));
-    float rub=(.58*sweep.g+.42*lines.r-.5)*smoothstep(-.27,.28,drift.g+.124*coarse.g);
-    float deposit=smoothstep(-.117,.87,field+1.114*rub);
-    float dusty=smoothstep(.43,.824,.62*grit.x+.38*fine.a+.112*coarse.g);
-    float streaks=smoothstep(.42,.76,sweep.r*.51+lines.g*.31+coarse.r*.35+grit.b*.18);
-    float powder=deposit*clamp(.246+.71*dusty+.48*(fleck.b-.5)+.69*rub+.34*streaks,0.,1.);
-    float roughness=grit.r+.57*fine.g-.785;
-    vec3 stuck=lump(p,13.,.065+.143*deposit,roughness,1.28/shortSide);
-    stuck+=lump(p,28.,.126+.227*deposit,roughness,1.05/shortSide);
-    stuck+=lump(p,71.,.16+.343*deposit,roughness,.83/shortSide);
-    stuck+=lump(p,148.,.1+.323*deposit,roughness,.74/shortSide);
-    // Blown, matte edges break the clumps into irregular patches.
-    stuck*=.16+.94*deposit;
-    stuck.r*=.59+.59*fine.b;
-    stuck.g*=.41+.54*grit.a;
-    stuck.r+=stuck.b*max(.0,2.37*fleck.g-1.56);
-    float sand=smoothstep(.72,.951,fine.r*.72+fleck.a*.28)*deposit;
-    result=vec4(powder,stuck.r+sand*.6,stuck.g+sand*.17,deposit*.53+stuck.b*.479);
+    vec4 flow=airAt(uv,airDepth.x);
+    vec3 wind=carrier(uv,airDepth.x,flow);
+    vec2 along=wind.xy*inversesqrt(.031+dot(wind.xy,wind.xy));
+    vec2 at=veilUV(uv);
+    vec2 drift=along/veilSpan();
+    vec4 front=textureLod(uVeil,at,0.);
+    vec4 upstream=textureLod(uVeil,at-.013*drift,0.);
+    // Subtract ambient extinction. Air alone must leave clean glass,
+    // even during a strong pressure pulse at maximum speed.
+    vec2 haze=densityOf(.74*front+.26*upstream)-densityOf(vec4(0.));
+    float depth=textureLod(uColor,uv,0.).a;
+    float bank=1.-smoothstep(.4,1.07,depth);
+    float dust=.87*haze.x+.13*haze.y;
+    float incoming=smoothstep(.019,.571,dust)*(.57+.62*bank+.54*flow.w);
+    float normal=clamp(-wind.z,0.,1.63);
+    float shear=length(uVelocity.xy-lensShift()*uVelocity.z);
+    float flux=normal*incoming*(.83+.24*uWind);
+    // A glancing current scours the exposed face. A dense eddy can
+    // deliver powder and remove the older, loosely bound portion.
+    float loss=.177+.136*normal+1.57*shear+.52*flow.w+.216*flux;
+    float removed=1.-exp(-uDt*loss);
+    float dose=.392*flux*removed/loss;
+    vec2 px=gl_FragCoord.xy;
+    vec4 coarse=textureLod(uNoise,px*(.043/256.),0.);
+    vec4 mid=textureLod(uNoise,px*(.331/256.),0.);
+    vec4 fine=textureLod(uNoise,px/256.,0.);
+    float grip=smoothstep(.146,.837,.473*coarse.b+.335*mid.r+.192*fine.g);
+    float flecks=smoothstep(.867,1.036,.68*fine.r+.29*mid.g+.09*coarse.g);
+    float stain=grip*(.19+.83*fine.b+.37*mid.a);
+    float grit=grip*(.024+.137*fine.a+1.78*flecks);
+    result=vec4(dose*vec3(stain,grit,grit*(.087+.21*fine.g)),removed);
 }
 `,
 "sand": String.raw`// Fine suspended sand and resolved grains share the same local eddy field.
@@ -1173,6 +1274,16 @@ float visibleFraction(vec4 state) {
     return smoothstep(0.,.031,state.a)*(1.-smoothstep(.89,1.,state.a))*smoothstep(.043,.114,state.z);
 }
 vec3 particleSeed(ivec2 index) {return hash3(vec3(index,197));}
+
+// Both the last airborne streak and the mark left on the pane must end
+// at the same intersection. Interpolate before perspective division.
+bool crossesPane(vec4 last,vec4 now) {
+    return last.z>uPlate&&now.z<=uPlate&&now.a>last.a&&last.a>0.&&last.a<1.;
+}
+vec3 paneHit(vec4 last,vec4 now) {
+    float t=sat((last.z-uPlate)/max(.000001,last.z-now.z));
+    return vec3(mix(last.xy*last.z,now.xy*now.z,t)/max(.001,uPlate),t);
+}
 `,
 "shared": String.raw`#version 300 es
 precision highp float;
@@ -1183,6 +1294,7 @@ in vec2 uv;
 layout(location=0) out vec4 result;
 uniform float uTime, uAspect, uDt, uFrame, uMode, uWind, uGlow, uStrength, uStir, uGrain, uCount;
 uniform vec2 uSize, uJitter;
+uniform float uPlate;
 uniform sampler2D uFlow, uWarp, uBefore, uMap, uShadow, uPrev, uColor, uNoise, uAux, uPowder, uLastGrains, uPressure, uGrains, uSpecks, uVeil;
 uniform sampler3D uCloud;
 uniform vec4 uGrid, uSim, uSquall;
@@ -1211,15 +1323,17 @@ mat2 rot(float a) {
     return mat2(c,s,-s,c);
 }
 #ifdef PHONE
-uniform vec3 uLens;
+uniform vec4 uLens;
 // Logical ray height, edge width, rows removed per edge and expansion.
 uniform vec4 uBands;
 float focal(){return uLens.x;}
+float bankFocal(){return uLens.w;}
 vec2 lensShift(){return uLens.yz;}
 #else
 float focal() {
     return 1.28*clamp(.74+.15*uAspect,.79,1.24);
 }
+float bankFocal(){return focal();}
 vec2 lensShift(){
     return vec2(.206,.039)*(1.-smoothstep(.44,1.5,uAspect));
 }
@@ -1378,7 +1492,7 @@ void main(){
         float loss=depth+.133*(1.-hash3(vec3(index,197.)).y);
         loss+=.145*(1.-smoothstep(.014,.045,grain.w))+.12*smoothstep(.85,.97,grain.w);
         if(min(margin.x,margin.y)<.069||center<.149)loss+=4.;
-        if(grain.z<.073||grain.w>.963)loss+=1.;
+        if(grain.z<max(.073,uPlate)||grain.w>.963)loss+=1.;
         if(uImpact.x<.5)loss+=.16*abs(center-.368);
         if(loss>=best)continue;
         for(int j=0;j<int(uImpact.x);j++){
@@ -1509,6 +1623,21 @@ out vec2 uv;
 void main() {
     uv=vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2));
     gl_Position=vec4(uv*2.0-1.0,0.0,1.0);
+}
+`,
+"turnPane": String.raw`// Rotate old marks with the physical glass when the device turns.
+void main(){
+    float c=uOptions.x,s=uOptions.y;
+    if(uOptions.w>.5){
+        vec4 mark=texelFetch(uPrev,ivec2(gl_FragCoord.xy),0);
+        vec2 p=mark.xy-.5;
+        mark.xy=.5+c*p+s*perp(p);
+        mark.z=floor(mark.z)+fract(mark.z+uOptions.z);
+        result=mark;
+    }else{
+        vec2 p=uv-.5;
+        result=textureLod(uPrev,.5+c*p-s*perp(p),0.);
+    }
 }
 `,
 "veil": String.raw`// Integrate the loose sand between the eye and the heavier dust front.
@@ -1656,7 +1785,7 @@ class Sandstorm {
     this.mobile=mobile;
     this.compact=false;
     this.inset=0;
-    this.lens=[1,0,0];
+    this.lens=[1,0,0,1];
     this.canvas=canvas;
     const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false,powerPreference:"high-performance",preserveDrawingBuffer:false});
     this.fullPrecision=!!g?.getExtension("EXT_color_buffer_float");
@@ -1674,6 +1803,7 @@ class Sandstorm {
     // Only the powder adhering to the glass stays in screen space.
     this.dirty=false;
     this.soil=[0,0];
+    this.exposure=0;this.snapshot=false;this.orientation=0;
     // Travel through the storm along the ray at the middle of the view.
     // Steering tilts this relative velocity, preserving existing particles.
     this.target=[0,0];this.aim=this.target.slice();
@@ -1691,7 +1821,9 @@ class Sandstorm {
     this.shader("integrate",["volume","sand"]);
     this.shader("packet",["volume","sand"],"","packet","deposit");
     this.shader("speck",["volume","sand","field"],"","speck","grain");
-    this.shader("residue");
+    this.shader("residue",["field","volume"]);
+    this.shader("imprint",["field","volume","sand"],"","imprint","collision");
+    this.shader("turnPane");
     this.shader("strike");
     this.shader("chip",[],"","chip","chipQuad");
     this.stir=0;
@@ -1790,14 +1922,23 @@ class Sandstorm {
       if(v===undefined)throw new Error("Missing uniform "+key);
       g[fn](loc,v);
     }
-    if(tag==="speck"||tag==="packet"||tag==="chip"){
-      if(tag!=="chip"){
+    if(tag==="residue"){
+      // Deposit plus the surviving part of the previous coat. A fresh puff
+      // loses contrast much faster than the minerals caught on the glass.
+      g.enable(g.BLEND);
+      g.blendColor(0,0,0,Math.exp(-8.6*overrides.dt));
+      g.blendFuncSeparate(g.ONE,g.ONE_MINUS_SRC_ALPHA,g.ZERO,g.CONSTANT_ALPHA);
+      g.drawArrays(g.TRIANGLES,0,3);
+      g.disable(g.BLEND);
+    }else if(tag==="speck"||tag==="packet"||tag==="chip"||tag==="imprint"){
+      if(tag==="speck"||tag==="packet"){
         g.clearColor(0,0,0,0);
         g.clear(g.COLOR_BUFFER_BIT);
       }
       g.enable(g.BLEND);
-      g.blendFunc(g.ONE,tag==="packet"?g.ONE:g.ONE_MINUS_SRC_ALPHA);
-      g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,tag==="chip"?this.impact[0]:this.count);
+      g.blendFunc(g.ONE,tag==="packet"||tag==="imprint"?g.ONE:g.ONE_MINUS_SRC_ALPHA);
+      const instances=tag==="chip"?this.impact[0]:tag==="imprint"&&overrides.options[0]?1:this.count;
+      g.drawArraysInstanced(g.TRIANGLE_STRIP,0,4,instances);
       g.disable(g.BLEND);
     }else g.drawArrays(g.TRIANGLES,0,3);
   }
@@ -1964,8 +2105,11 @@ class Sandstorm {
     this.frame=0;this.quality=quality;
     const k=Math.min(1,Math.max(0,(this.aspect-.44)/1.06));
     const shift=1-k*k*(3-2*k);
-    this.lens=[1.28*Math.min(1.24,Math.max(.79,.74+.15*this.aspect))-(this.mobile ? .143*shift : 0),
-      (this.mobile ? .137 : .206)*shift,.039*shift];
+    // The camera aperture and the physical span of the storm are
+    // independent. A wider phone view reveals more of each bank.
+    const reference=1.28*Math.min(1.24,Math.max(.79,.74+.15*this.aspect))-(this.mobile ? .143*shift : 0);
+    const zoom=this.mobile ? .85-.24*shift : 1;
+    this.lens=[reference*zoom,(this.mobile ? .137 : .206)*shift,.039*shift,reference];
     if(this.mobile){
       // Pack the finest voxels where the camera sees the leading folds.
       // The two outer ranges retain long shadows beyond the view.
@@ -2070,6 +2214,7 @@ class Sandstorm {
     if(!this.view)throw new Error("Call resize before rendering.");
     if(!Number.isFinite(dt)||dt<0)throw new RangeError("Expected a nonnegative time step in seconds.");
     const fn=this.frame++;
+    if(this.dirty)this.prepareDirt();
     const substeps=Math.min(4,Math.max(1,Math.ceil(dt/.045)));
     const tick=dt/substeps;
     if(!still||!fn){
@@ -2091,6 +2236,9 @@ class Sandstorm {
             {options:[0,fn||j?0:1,this.retireGrain?1:0,0]});
           this.retireGrain=false;
           this.swap("grains","newGrains");
+          // A fast frame can span several integration steps. Save each
+          // crossing before its pair of grain positions is overwritten.
+          if(this.dirty&&j+1<substeps&&(fn||j))this.imprint(tick);
         }
       }
       // The leading folds supply loose sand to the two nearby currents.
@@ -2113,8 +2261,10 @@ class Sandstorm {
     this.draw("temporal","history");
     this.draw("speck","specks",{color:"history",lastGrains:"newGrains"},{dt:tick});
     this.swap("history","prev");
-    if(this.dirty&&this.soil[0]<1){
-      this.soil[0]=Math.min(1,this.soil[0]+5.4*dt/Math.max(.001,this.wind));
+    if(this.dirty && !still && dt>0){
+      this.exposure+=dt;
+      this.soil[0]=Math.min(1,this.soil[0]+12*dt/Math.max(.001,this.wind));
+      if(fn||substeps>1)this.imprint(tick);
     }
     if(this.impact[2]>=0){
       const seconds=dt/Math.max(.001,this.wind);
@@ -2128,6 +2278,10 @@ class Sandstorm {
   setDirt(on,instant=false) {
     if(this.dirty===on)return;
     this.dirty=on;
+    // When paused, expose the current dust column once. Further still
+    // frames and repaints must leave the film completely unchanged.
+    this.snapshot=on&&instant;
+    this.exposure=this.snapshot ? 1.7 : 0;
     if(on){
       this.soil=[instant?1:0,this.soil[1]+1];
     }else{
@@ -2140,14 +2294,53 @@ class Sandstorm {
       }
     }
   }
-  prepareDirt() {
-    // Cache a single immobile film. A quality change leaves it in place.
+  get plate() {
+    return this.dirty ? .109 : 0;
+  }
+  orientPane(angle) {
+    const current=Math.round(angle/90);
+    const turn=(current-this.orientation+8)%4;
+    this.orientation=current;
+    if(!turn)return false;
+    if(this.textures.residue)this.prepareDirt(turn);
+    // The record carries the original grain ID and incidence direction.
+    // Turn its origin and direction together with the corresponding print.
+    if(this.impact[0]&&this.textures.glass){
+      const g=this.gl,glass=this.textures.glass;
+      const temp=this.alloc("turned",glass.w,glass.h);
+      this.turnMap("glass",turn,true);
+      g.bindTexture(g.TEXTURE_2D,glass.tex);
+      g.copyTexSubImage2D(g.TEXTURE_2D,0,0,0,0,0,glass.w,glass.h);
+      this.saveGlass();
+      g.deleteTexture(temp.tex);g.deleteFramebuffer(temp.fb);
+      delete this.textures.turned;
+    }
+    return true;
+  }
+  turnMap(key,turn,marks) {
+    const cs=[[1,0],[0,1],[-1,0],[0,-1]][turn];
+    this.draw("turnPane","turned",{prev:key},{options:[...cs,turn/4,marks?1:0]});
+  }
+  prepareDirt(turn=0) {
+    // Resizing the cloud buffer never changes the physical pane.
     const old=this.textures.residue;
-    if(old&&Math.abs(old.w/old.h-this.aspect)<.006)return;
-    const [w,h]=this.view;
-    const scale=Math.min(1,Math.sqrt((this.mobile?1170000:2200000)/(w*h)));
-    this.alloc("residue",Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),this.gl.RGBA8);
-    this.draw("residue","residue");
+    if(!turn&&old?.aspect===this.aspect)return;
+    const g=this.gl,[w,h]=this.view;
+    const scale=Math.min(1,Math.sqrt((this.mobile?1030000:1800000)/(w*h)));
+    const next=this.alloc("turned",Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+    if(old){
+      this.turnMap("residue",turn,false);
+      g.deleteTexture(old.tex);g.deleteFramebuffer(old.fb);
+    }else{
+      g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT);
+    }
+    next.aspect=this.aspect;
+    this.textures.residue=next;
+    delete this.textures.turned;
+  }
+  imprint(dt,chip=false,snapshot=false) {
+    this.draw("imprint","residue",{lastGrains:"newGrains",contact:chip?"contact":"noise"},
+      {dt,options:[chip?1:0,snapshot?1:0,0,0]});
   }
   setGlass(on,instant=false) {
     if(on===(this.impact[2]>=0))return;
@@ -2225,6 +2418,7 @@ class Sandstorm {
     g.bindTexture(g.TEXTURE_2D,this.textures.glass.tex);
     g.copyTexSubImage2D(g.TEXTURE_2D,0,this.impact[0],0,0,0,1,1);
     if(this.impact[0]>0)this.impact[2]=0;
+    if(this.dirty)this.imprint(0,true);
     this.retireGrain=true;
     this.impact[0]++;
     this.saveGlass();
@@ -2234,8 +2428,18 @@ class Sandstorm {
       3.75+3.52*(gap-Math.floor(gap))+Math.min(n,16)*.21;
   }
   present() {
+    if(this.dirty){
+      this.prepareDirt();
+      if(this.snapshot){
+        this.imprint(0,false,true);
+        this.snapshot=false;
+      }
+      if(this.exposure>=.036){
+        this.draw("residue","residue",{color:"prev"},{dt:this.exposure});
+        this.exposure=0;
+      }
+    }
     if(this.impact[2]>=0&&(this.nextHit<=0||!this.textures.glass))this.strike();
-    if(this.dirty)this.prepareDirt();
     this.draw("finish",null,{color:"prev",residue:this.dirty?"residue":"noise"});
     if(this.impact[2]>=0)this.draw("chip",null,{color:"prev"});
   }
@@ -2617,10 +2821,12 @@ function sizeScene() {
   const inset = tab && extent ? Math.max(0, overlap - 12) / extent : 0;
   const insetChanged = storm.inset !== inset;
   storm.inset = inset;
+  const angle = mobile ? (screen.orientation?.angle ?? window.orientation ?? 0) : 0;
   const nextLayout = [w, h, autoQ].join("/");
   if (layout === nextLayout && storm.frame > 0) {
     if (insetChanged) storm.scaleVolume(Math.sqrt(area / (w * h)));
-    if (!running && (tinting || insetChanged)) drawStill();
+    const turned = storm.orientPane(angle);
+    if (!running && (tinting || insetChanged || turned)) drawStill();
     return;
   }
   layout = nextLayout;
@@ -2629,6 +2835,7 @@ function sizeScene() {
   const initial = mobile ? budgets[mobileBudget.level] : (storm.compact ? 382000 : 704000);
   area = Math.min(w * h, initial);
   storm.resize(w, h, Math.sqrt(area / (w * h)), autoQ);
+  storm.orientPane(angle);
   lastFrame = elapsed = measured = stable = busy = 0;
   if (!pointer?.pressed) pointer = null;
   if (!running) drawStill();
@@ -2747,6 +2954,10 @@ function init() {
     storm = new Sandstorm(canvas, mobile);
     if (restoreView) {
       Object.assign(storm,restoreView.flight);
+      if (storm.dirty && !running) {
+        storm.snapshot = true;
+        storm.exposure = 1.7;
+      }
       if (storm.impact[2] >= 0) {
         storm.impact[2] = 1;
         if (restoreView.chips) storm.allocateGlass(restoreView.chips);
@@ -2785,12 +2996,14 @@ canvas.addEventListener("pointerleave", () => {
 });
 canvas.addEventListener("pointercancel", releaseInput);
 window.addEventListener("blur", releaseInput);
-window.addEventListener("resize", () => {
+function queueResize() {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     try { sizeScene(); } catch (error) { fallback(error); }
   }, 125);
-});
+}
+window.addEventListener("resize", queueResize);
+if (mobile) screen.orientation?.addEventListener("change",queueResize);
 window.addEventListener("keydown", e => {
   if (!storm || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || speedKey(e) || e.repeat) return;
   switch (e.code) {
@@ -2826,7 +3039,7 @@ canvas.addEventListener("webglcontextlost", e => {
     // objects, including the particle and fluid fields, will be rebuilt.
     const flight = {};
     for (const key of ["time","traced","target","aim","drift","ride","lean","head",
-                       "travel","velocity","track","wind","squall","impact","nextHit","dirty","soil"]) {
+                       "travel","velocity","track","wind","squall","impact","nextHit","dirty","soil","orientation"]) {
       flight[key] = storm[key];
     }
     restoreView = {flight, chips:storm.textures.glass?.saved};
