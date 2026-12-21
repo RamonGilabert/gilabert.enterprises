@@ -259,8 +259,19 @@ void main(){
 "density": String.raw`void main(){
     vec3 pos=worldAtCell(gl_FragCoord.xy);
 #ifdef PHONE
-    vec2 leftBottom=toView(sight()*pos.z-pos.xy)-pos.z*.5*vec2(uAspect,1.)/focal();
-    if(max(leftBottom.x,leftBottom.y)>.17||pos.z<.16){
+    // Extrude the camera frustum towards the light. A voxel outside
+    // this hull can neither be seen nor shadow anything that is seen.
+    vec2 slope=.5*vec2(uAspect,1.)/focal();
+    vec2 ray=toView(pos.xy-sight()*pos.z);
+    vec2 halfView=pos.z*slope;
+    vec3 L=sun();
+    vec2 move=toView(L.xy-L.z*sight());
+    vec2 cone=L.z*slope;
+    float pad=.198+.17*smoothstep(1.22,2.44,pos.z);
+    vec2 bound=(ray+halfView+pad)/(move+cone);
+    float dist=min(min(bound.x,bound.y),(pos.z-.05)/L.z);
+    vec2 beyond=ray-halfView-max(move-cone,vec2(0.))*dist;
+    if(min(ray.x+halfView.x,ray.y+halfView.y)<-.17||pos.z<.16||max(beyond.x,beyond.y)>pad){
         result=vec4(-.5,0.,0.,0.);
         return;
     }
@@ -287,6 +298,10 @@ void main(){
     vec4 state=texelFetch(uGrains,index,0);
     vec2 pos=state.xy;
     float z=state.z;
+    if(z>=1.18||z<=.043||state.w<=0.||state.w>=1.){
+        gl_Position=vec4(2.,2.,0.,1.);
+        return;
+    }
     vec2 velocity=trajectory(index,state)*vec2(uAspect,1.)/veilSpan()*uSize;
     float speed=length(velocity);
     vec2 axis=speed<.001?vec2(1.,0.):velocity/speed;
@@ -646,12 +661,19 @@ flat out vec3 facet;
 void main() {
     int nx=textureSize(uGrains,0).x;
     ivec2 index=ivec2(gl_InstanceID%nx,gl_InstanceID/nx);
-    vec3 seed=particleSeed(index);
-    vec3 rand=hash3(vec3(index,117));
-    vec3 rock=hash3(vec3(index,308));
     vec4 state=texelFetch(uGrains,index,0);
     vec2 pos=state.xy;
     float z=state.z;
+    vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
+    // The opacity below vanishes outside these bounds. Skip the facet,
+    // motion-blur and lighting work for fully hidden grains.
+    if(light.w-z<=-.245||state.w<=0.||state.w>=1.||z<=.043){
+        gl_Position=vec4(2.,2.,0.,1.);
+        return;
+    }
+    vec3 seed=particleSeed(index);
+    vec3 rand=hash3(vec3(index,117));
+    vec3 rock=hash3(vec3(index,308));
     float energy=airAt(pos,z).w;
     vec3 q=materialAt(pos,z);
     vec4 a=grainsAt(q),b=gritAt(q,a);
@@ -703,7 +725,6 @@ void main() {
     opacity*=1.-.63*blur*blur/(base2+filter2);
 
     // Keep the grain inside its strand and fade it behind intervening dust.
-    vec4 light=textureLod(uColor,clamp(pos,.001,.999),0.);
     float visibility=smoothstep(-.245,.095,light.w-z);
     float fold=smoothstep(.37,.96,z/max(.36,light.w+.086));
     float forward=1.-.58*smoothstep(.42,1.48,z);
@@ -873,6 +894,12 @@ void main(){
 "march": String.raw`// Integrate extinction and in-scattered light front to back.
 void main() {
     vec2 v=uv+uJitter/uSize;
+#ifdef PHONE
+    float y=gl_FragCoord.y+uJitter.y;
+    float edge=uBands.y-uBands.z;
+    float outside=min(y,edge)+max(0.,y-uSize.y+edge);
+    v.y=(y+outside*uBands.w)/uBands.x;
+#endif
     vec3 dir=vec3(frame(v),1.), rd=normalize(dir);
     float zEnd=3.03;
     vec3 bg=deepDust(dir);
@@ -880,7 +907,7 @@ void main() {
     // Move the blue-noise tile each frame. A small uncorrelated component
     // keeps its lattice out of bright, optically thick folds.
     vec2 shift=mod(floor(uFrame)*vec2(37.,19.),64.);
-    vec2 scramble=textureLod(uNoise,(gl_FragCoord.xy+shift)/256.,0.).gr;
+    vec2 scramble=textureLod(uNoise,(gl_FragCoord.xy+vec2(0.,uBands.z)+shift)/256.,0.).gr;
     float noise=fract(scramble.x+.618034*uFrame+.56*(scramble.y-.5));
     float z=.2035+.01*(noise-.5);
     float ds=.023;
@@ -898,6 +925,8 @@ void main() {
     vec3 indirect=vec3(.312,.11,.038)*(.41+.245*wide)*mix(1.,.55,uMode);
     vec3 ambient=mix(vec3(.021,.0086,.0047),vec3(.009,.0036,.0024),uMode);
     float weightZ=0.;
+    float rise=smoothstep(-.56,.62,dir.x+.53*dir.y);
+    vec3 bounce=vec3(.867,.402,.184)*(.54+.74*rise);
     for(int i=0;i<STEPS;i++){
         if(z>=zEnd||T<.013)break;
         ds=min(zEnd-z,ds);
@@ -914,62 +943,64 @@ void main() {
         vec2 s0=coordInTile(grid.xy,floor(layer));
         vec2 s1=coordInTile(grid.xy,floor(layer)+1.);
         float blend=fract(layer);
-        vec4 field=mix(textureLod(uMap,s0,0.),textureLod(uMap,s1,0.),blend);
-        vec3 q=pos+field.yzw-frontTravel()*1.013;
-        float d=field.r;
-        float details=0.;
-        if(d>-.114&&d<.238) {
-            vec3 billow=q-.02076*frontTravel();
-            vec4 lump=volumeNoise(billow*vec3(1.36,3.17,1.78));
-            details=dot(lump.rg,vec2(.146,.091));
-            vec3 thread=q+.018*vec3(lump.ba,lump.r)+.02365*frontTravel();
-            vec4 grit=volumeNoise(thread*vec3(3.86,9.1,5.67));
-            details+=dot(grit.rg,vec2(.083,.054));
-            if(pos.z<1.32){
-                vec4 closeGrain=volumeNoise(thread*vec3(9.32,20.71,14.6)+.108*grit.bag);
-                details+=dot(closeGrain.rg,vec2(.052,.033))*(1.-smoothstep(.71,1.32,pos.z));
+        // Density is already present in the shadow cache. In an empty
+        // interval there is no need to fetch material displacement.
+        vec4 light=mix(textureLod(uShadow,s0,0.),textureLod(uShadow,s1,0.),blend);
+        float baseDensity=light.b;
+        float d=baseDensity;
+        if(d>-.114){
+            vec3 warp=mix(textureLod(uMap,s0,0.).yzw,textureLod(uMap,s1,0.).yzw,blend);
+            vec3 q=pos+warp-frontTravel()*1.013;
+            float details=0.;
+            if(d<.238) {
+                vec3 billow=q-.02076*frontTravel();
+                vec4 lump=volumeNoise(billow*vec3(1.36,3.17,1.78));
+                details=dot(lump.rg,vec2(.146,.091));
+                vec3 thread=q+.018*vec3(lump.ba,lump.r)+.02365*frontTravel();
+                vec4 grit=volumeNoise(thread*vec3(3.86,9.1,5.67));
+                details+=dot(grit.rg,vec2(.083,.054));
+                if(pos.z<1.32){
+                    vec4 closeGrain=volumeNoise(thread*vec3(9.32,20.71,14.6)+.108*grit.bag);
+                    details+=dot(closeGrain.rg,vec2(.052,.033))*(1.-smoothstep(.71,1.32,pos.z));
+                }
+                details*=smoothstep(-.114,-.066,d)*(1.-smoothstep(.162,.238,d));
             }
-            details*=smoothstep(-.114,-.066,d)*(1.-smoothstep(.162,.238,d));
-        }
-        d+=details;
-        float rho=sigma(d);
-        // Use a short first attenuation interval after crossing an empty gap.
-        float stepLen=min(ds,.021*STEP_SCALE+.012);
-        if(rho>.001){
-            vec4 light=mix(textureLod(uShadow,s0,0.),textureLod(uShadow,s1,0.),blend);
-            vec4 ahead=vec4(0.,0.,light.a,sigma(light.a+.008));
-            light.a=sigma(light.b+.008);
-            vec4 close=volumeNoise((q+L*.014-.02076*frontTravel())*vec3(1.36,3.17,1.78));
-            float nearSample=d+.443*(ahead.z-light.z)-.72*details+dot(close.rg,vec2(.101,.054));
-            float local=.006*rho+.021*sigma(nearSample)+.028*ahead.a;
-            float regional=max(.0,light.g-light.a*.022);
-            float far=max(.0,light.r-light.g);
-            float tau=local+regional*.38;
-            float broad=exp(-.049*far);
-            float thin=exp(-.85*tau-.256*far);
-            float thick=exp(-.43*tau);
-            float occl=exp(-.43*local);
-            float rise=smoothstep(-.56,.62,dir.x+.53*dir.y);
-            vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.441+.735*rise)*(direct*thin+indirect*(.106+.91*broad)*(.78*thick+.22*occl));
-            // Sunlight scattered through surrounding dust reaches the
-            // lip of a billow more readily than a deeply recessed fold.
-            float curlShade=exp(-.35*regional-.585*local);
-            float lip=smoothstep(-.062,.078,d-nearSample);
-            vec3 bounce=vec3(.867,.402,.184)*(.54+.74*rise);
-            radiance+=bounce*(.253+.747*broad)*curlShade*(.194+2.12*lip);
-            // The nearest dust is largely in the shadow of the uprush.
-            // Hold the warm light in the recesses behind its silhouette.
-            float shade=1.-smoothstep(.24,.982,pos.z);
-            radiance*=1.-shade*(.337+.212*(1.-broad));
-            float trans=exp(-rho*stepLen/rd.z);
-            float a=T*(1.-trans);
-            col+=a*radiance;
-            weightZ+=a*z;
-            T*=trans;
+            d+=details;
+            float rho=sigma(d);
+            // Use a short first attenuation interval after crossing an empty gap.
+            float stepLen=min(ds,.021*STEP_SCALE+.012);
+            if(rho>.001){
+                float contact=sigma(light.a+.008);
+                vec4 close=volumeNoise((q+L*.014-.02076*frontTravel())*vec3(1.36,3.17,1.78));
+                float nearSample=d+.443*(light.a-light.b)-.72*details+dot(close.rg,vec2(.101,.054));
+                float local=.006*rho+.021*sigma(nearSample)+.028*contact;
+                float regional=max(.0,light.g-sigma(light.b+.008)*.022);
+                float far=max(.0,light.r-light.g);
+                float tau=local+regional*.38;
+                float broad=exp(-.049*far);
+                float thin=exp(-.85*tau-.256*far);
+                float thick=exp(-.43*tau);
+                float occl=exp(-.43*local);
+                vec3 radiance=ambient*(.56+.84*occl+.48*broad)+(.441+.735*rise)*(direct*thin+indirect*(.106+.91*broad)*(.78*thick+.22*occl));
+                // Sunlight scattered through surrounding dust reaches the
+                // lip of a billow more readily than a deeply recessed fold.
+                float curlShade=exp(-.35*regional-.585*local);
+                float lip=smoothstep(-.062,.078,d-nearSample);
+                radiance+=bounce*(.253+.747*broad)*curlShade*(.194+2.12*lip);
+                // The nearest dust is largely in the shadow of the uprush.
+                // Hold the warm light in the recesses behind its silhouette.
+                float shade=1.-smoothstep(.24,.982,pos.z);
+                radiance*=1.-shade*(.337+.212*(1.-broad));
+                float trans=exp(-rho*stepLen/rd.z);
+                float a=T*(1.-trans);
+                col+=a*radiance;
+                weightZ+=a*z;
+                T*=trans;
+            }
         }
         z+=ds;
 #ifdef PHONE
-        ds=mix(.018,.115,smoothstep(.044,.232,-field.r));
+        ds=mix(.018,.115,smoothstep(.044,.232,-baseDensity));
         ds=max(ds,(zEnd-z)/max(1.,float(STEPS-1-i))*.328);
 #else
         ds=mix(.0125,.081,smoothstep(.032,.263,-d))*STEP_SCALE;
@@ -1181,6 +1212,8 @@ mat2 rot(float a) {
 }
 #ifdef PHONE
 uniform vec3 uLens;
+// Logical ray height, edge width, rows removed per edge and expansion.
+uniform vec4 uBands;
 float focal(){return uLens.x;}
 vec2 lensShift(){return uLens.yz;}
 #else
@@ -1372,13 +1405,21 @@ void main(){
 void main(){
     vec2 stepUV=1./vec2(textureSize(uColor,0));
     vec2 at=uv-stepUV*uJitter;
+    // Undo the row spacing only when reading new rays. History, velocity
+    // and depth stay in screen coordinates, even when the toolbar moves.
+    float y=uv.y*uBands.x;
+    float outside=min(y,uBands.y)+max(0.,y-uBands.x+uBands.y);
+    at.y=(y-outside*uBands.z/max(1.,uBands.y)-uJitter.y)*stepUV.y;
     vec4 cur=textureLod(uColor,at,0.);
     // The four diagonal taps cover adjacent rays with bilinear weights.
     // Only filter the volume. Grains and the glass are composited later.
-    vec4 a=textureLod(uColor,at+stepUV*vec2(.747,.747),0.);
-    vec4 b=textureLod(uColor,at+stepUV*vec2(-.747,.747),0.);
-    vec4 c=textureLod(uColor,at-stepUV*vec2(.747,.747),0.);
-    vec4 d=textureLod(uColor,at-stepUV*vec2(-.747,.747),0.);
+    // Keep the filter's width in screen space at smaller ray budgets.
+    float tapRadius=clamp(.265+.482*sqrt(uBands.x/(395000.*stepUV.x)),.535,.747);
+    vec2 off=stepUV*tapRadius;
+    vec4 a=textureLod(uColor,at+off,0.);
+    vec4 b=textureLod(uColor,at+vec2(-off.x,off.y),0.);
+    vec4 c=textureLod(uColor,at-off,0.);
+    vec4 d=textureLod(uColor,at+vec2(off.x,-off.y),0.);
     vec4 mean=.25*(a+b+c+d);
     float variance=max(.0,.25*(a.x*a.x+b.x*b.x+c.x*c.x+d.x*d.x)-mean.x*mean.x);
     float dev=sqrt(variance);
@@ -1614,6 +1655,7 @@ class Sandstorm {
   constructor(canvas, mobile = false) {
     this.mobile=mobile;
     this.compact=false;
+    this.inset=0;
     this.lens=[1,0,0];
     this.canvas=canvas;
     const g=this.gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false,powerPreference:"high-performance",preserveDrawingBuffer:false});
@@ -1646,7 +1688,6 @@ class Sandstorm {
     this.shader("density",["field","dust","volume"]);this.shader("light",["field","dust"]);
     this.shader("temporal",["volume"]);this.shader("finish",["field","sky"]);
     this.shader("veil",["field","volume","sand"]);
-    this.noise();
     this.shader("integrate",["volume","sand"]);
     this.shader("packet",["volume","sand"],"","packet","deposit");
     this.shader("speck",["volume","sand","field"],"","speck","grain");
@@ -1656,15 +1697,23 @@ class Sandstorm {
     this.stir=0;
     for(const k of ["advect","differential","pressure","project","transport"])this.shader(k,["volume","solver"]);
 
+    // Queue the complete set before querying link status. Browsers can
+    // compile the independent shaders concurrently while we build the tile.
+    if(mobile)this.prepareMarch(0);
+    for(const tag of Object.keys(this.programs))this.link(tag);
+    this.noise();
+  }
+  prepareMarch(quality) {
+    const steps=this.mobile?39:[36,52,77,146][quality],ds=this.mobile?1.03:[1.68,1.21,.818,.465][quality];
+    this.marchTag="march"+quality;
+    if(!this.programs[this.marchTag])this.shader("march",["sky","field","dust","volume"],"#define STEPS "+steps+"\n#define STEP_SCALE "+ds.toFixed(3),this.marchTag);
+    if(this.textures.cloud)this.link(this.marchTag);
   }
   shader(name,includes=[],defines="",tag=name,vertex=null) {
     const g=this.gl;
     const compile=(kind,src)=>{
       const h=g.createShader(kind);
       g.shaderSource(h,src);g.compileShader(h);
-      if(!g.getShaderParameter(h,g.COMPILE_STATUS)){
-        throw new Error(name+" "+g.getShaderInfoLog(h));
-      }
       return h;
     };
     const program=g.createProgram();
@@ -1672,17 +1721,35 @@ class Sandstorm {
     const common=this.mobile ? GLSL.shared.replace("#version 300 es","#version 300 es\n#define PHONE 1") : GLSL.shared;
     const source=[common,defines,...includes.map(k=>GLSL[k]),GLSL[name]].join("\n");
     const vertexSource=vertex?[common.replace("in vec2 uv;","").replace("layout(location=0) out vec4 result;",""),defines,...includes.map(k=>GLSL[k]),GLSL[vertex]].join("\n"):GLSL.triangle;
-    const vs=compile(g.VERTEX_SHADER,vertexSource),fs=compile(g.FRAGMENT_SHADER,vertex?GLSL[name]:source);
+    const vs=vertex?compile(g.VERTEX_SHADER,vertexSource):(this.triangle??=compile(g.VERTEX_SHADER,vertexSource));
+    const fs=compile(g.FRAGMENT_SHADER,vertex?GLSL[name]:source);
     g.attachShader(program,vs); g.attachShader(program,fs);
-    g.linkProgram(program);g.deleteShader(vs);g.deleteShader(fs);
-    if(!g.getProgramParameter(program,g.LINK_STATUS)) throw new Error(name+" "+g.getProgramInfoLog(program));
-    const samplers={},values=[];
-    for(let i=0;i<g.getProgramParameter(program,g.ACTIVE_UNIFORMS);i++){
+    g.linkProgram(program);
+    this.programs[tag]={program,vs,fs};
+  }
+  link(tag) {
+    const g=this.gl, entry=this.programs[tag];
+    if(entry.values)return;
+    const {program,vs,fs}=entry;
+    if(!g.getProgramParameter(program,g.LINK_STATUS)){
+      throw new Error(tag+" "+[g.getShaderInfoLog(vs),g.getShaderInfoLog(fs),g.getProgramInfoLog(program)].join(" "));
+    }
+    if(vs!==this.triangle)g.deleteShader(vs);
+    g.deleteShader(fs);
+    g.useProgram(program);
+    // Sampler units never change between frames. Only the textures bound
+    // to those units can change as the simulation exchanges buffers.
+    const samplers=[],values=[];
+    const count=g.getProgramParameter(program,g.ACTIVE_UNIFORMS);
+    const setter={[g.FLOAT]:"uniform1f",[g.FLOAT_VEC2]:"uniform2fv",[g.FLOAT_VEC3]:"uniform3fv",[g.FLOAT_VEC4]:"uniform4fv"};
+    for(let i=0;i<count;i++){
       const {name:key,type}=g.getActiveUniform(program,i);
       const loc=g.getUniformLocation(program,key);
       const v=key[1].toLowerCase()+key.slice(2);
-      if(type===g.SAMPLER_2D||type===g.SAMPLER_3D) samplers[v]=loc;
-      else values.push([v,loc,({[g.FLOAT]:"uniform1f",[g.FLOAT_VEC2]:"uniform2fv",[g.FLOAT_VEC3]:"uniform3fv",[g.FLOAT_VEC4]:"uniform4fv"})[type]]);
+      if(type===g.SAMPLER_2D||type===g.SAMPLER_3D){
+        g.uniform1i(loc,samplers.length);
+        samplers.push(v);
+      } else values.push([v,loc,setter[type]]);
     }
     this.programs[tag]={program,samplers,values};
   }
@@ -1712,13 +1779,11 @@ class Sandstorm {
     g.bindFramebuffer(g.FRAMEBUFFER,dst.fb);
     g.viewport(0,0,dst.w,dst.h);
     g.useProgram(program);
-    let i=0;
-    for(const [key,location] of Object.entries(samplers)){
-      const src=textures[bindings[key]||key];
+    for(let i=0;i<samplers.length;i++){
+      const key=samplers[i],src=textures[bindings[key]||key];
       if(!src)throw new Error("Missing in "+tag+": "+key);
       g.activeTexture(g.TEXTURE0+i);
       g.bindTexture(src.target,src.tex);
-      g.uniform1i(location,i++);
     }
     for(const [key,loc,fn] of values){
       const v=overrides[key]??this[key];
@@ -1736,50 +1801,16 @@ class Sandstorm {
       g.disable(g.BLEND);
     }else g.drawArrays(g.TRIANGLES,0,3);
   }
-  // Ulichney-style void-and-cluster ranking on a torus. This small seed tile
-  // is generated locally and advanced through a different phase each frame.
-  ranks(random) {
-    const n=64,N=n*n,mask=n-1;
-    const bits=new Uint8Array(N),energy=new Float64Array(N),rank=new Uint8Array(N);
-    const taps=[];
-    for(let y=-5;y<=5;y++)for(let x=-5;x<=5;x++)taps.push([x,y,Math.exp(-(x*x+y*y)/(2*1.46*1.46))]);
-    const adjust=(i,sign)=>{
-      bits[i]=sign>0?1:0;
-      const x=i%64,y=i>>6;
-      for(const [dx,dy,w] of taps)energy[((y+dy)&mask)*n+((x+dx)&mask)]+=sign*w;
-    };
-    const extreme=occupied=>{
-      let best=-Infinity,index=0;
-      for(let i=0;i<N;i++)if(bits[i]===occupied){
-        const q=occupied?energy[i]:-energy[i];
-        if(q>best){best=q;index=i;}
-      }
-      return index;
-    };
-    const start=N>>3;
-    for(let j=0;j<start;){
-      const i=(random()<<4)|(random()&15);
-      if(!bits[i]){adjust(i,1);j++;}
-    }
-    for(let n=0;n<start;n++){
-      const i=extreme(1);adjust(i,-1);
-      const j=extreme(0);adjust(j,1);
-      if(i===j)break;
-    }
-    const seed=bits.slice(),field=energy.slice();
-    for(let j=start-1;j>=0;j--){const i=extreme(1);rank[i]=j>>4;adjust(i,-1);}
-    bits.set(seed);energy.set(field);
-    for(let j=start;j<N;j++){const i=extreme(0);rank[i]=j>>4;adjust(i,1);}
-    return rank;
-  }
   noise() {
     const g=this.gl;
     let s=2676321;
     const rnd=()=>{s^=s<<13;s^=s>>>17;s^=s<<5;return s&255;};
-    const data=Uint8Array.from({length:256*256*4},rnd);
-    const ranks=this.ranks(rnd);
+    const data=new Uint8Array(256*256*4);
+    for(let i=0;i<data.length;i++)data[i]=rnd();
+    // The same blue-noise tile for every visit. Rank it once in build.py.
+    const ranks=atob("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");
     for(let y=0;y<256;y++)for(let x=0;x<256;x++)
-      data[(y*256+x)*4+1]=ranks[(y%64)*64+x%64];
+      data[(y*256+x)*4+1]=ranks.charCodeAt((y%64)*64+x%64);
     this.alloc("noise",256,256,g.RGBA8,g.REPEAT,data);
     const N=128;
     const atlas=this.alloc("tiles",16*N,8*N,g.RGBA8);
@@ -1967,9 +1998,7 @@ class Sandstorm {
     this.upper=b.map((x,i)=>(1-x)/(this.boxMax[i]-this.boxB[i])-this.slope[i]);
     this.resetAir();
     const g=this.gl;
-    const steps=this.mobile?39:[36,52,77,146][quality],ds=this.mobile?1.03:[1.68,1.21,.818,.465][quality];
-    this.marchTag="march"+quality;
-    if(!this.programs[this.marchTag])this.shader("march",["sky","field","dust","volume"],"#define STEPS "+steps+"\n#define STEP_SCALE "+ds.toFixed(3),this.marchTag);
+    this.prepareMarch(quality);
     this.allocateField();
 
     this.count=Math.max(256,Math.round([39000,76000,108000,152000][quality]*Math.min(1.35,this.aspect/1.78)));
@@ -2014,7 +2043,13 @@ class Sandstorm {
         this.samples=0;
         this.alloc("history",x,y);this.alloc("prev",x,y);
       }
-      this.alloc("color",Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+      // Store fewer rows beyond the viewport. Integer offsets preserve
+      // both the viewing rays and the noise phase in the visible image.
+      const width=Math.max(1,Math.round(w*scale)), height=Math.max(1,Math.round(h*scale));
+      const band=Math.floor(height*this.inset), trim=Math.floor(.71*band);
+      this.bands=[height,band,trim,trim/Math.max(1,band-trim)];
+      const rows=height-2*trim, color=this.textures.color;
+      if(!color||width!==color.w||rows!==color.h)this.alloc("color",width,rows);
     }else{
       // Sample the last frame at its original resolution. Replace its
       // storage only after temporal reprojection has read it once.
@@ -2213,6 +2248,7 @@ class Sandstorm {
       g.deleteTexture(tex);
     }
     for(const {program} of Object.values(this.programs))g.deleteProgram(program);
+    g.deleteShader(this.triangle);
     this.textures={};this.programs={};this.view=null;
   }
 }
@@ -2415,7 +2451,7 @@ function sample(dt) {
 
 function outputSize(compact) {
   const px = canvas.clientWidth, py = canvas.clientHeight;
-  const maxPixels = mobile ? (compact ? 772000 : 1500000) : (compact ? 1820000 : 3460000);
+  const maxPixels = mobile ? 1500000 : (compact ? 1820000 : 3460000);
   const scale = Math.min(clamp(devicePixelRatio || 1, 1, 2),
     Math.sqrt(maxPixels / Math.max(1, px * py)),
     Math.min(4096, storm.limit) / Math.max(1, px, py));
@@ -2505,17 +2541,92 @@ function tintStatus(stamp) {
   });
 }
 
+// Only the cloud rays and, under heavier load, the lighting volume
+// change on a phone. Keep the canvas, particles and wake at full size.
+const budgets = [120000,152000,184000,232000,282000];
+class MobileBudget {
+  constructor() {
+    this.level = 3;
+    this.trial = -1;
+    this.capped = false;
+    this.hold = this.recent = 0;
+    this.reset();
+  }
+  reset() {
+    this.steady = this.slow = 0;
+    this.seconds = this.frames = this.thirty = this.late = 0;
+  }
+  sample(dt) {
+    if (!(dt > 0 && dt < .4)) return;
+    // Bound the effect of a single pause, e.g. a page returning to view.
+    this.seconds += Math.min(dt, .085);
+    this.frames++;
+    if (Math.abs(dt - 1/30) < .0025) this.thirty++;
+    if (dt > .022) this.late++;
+    const urgent = this.frames >= 7 && this.seconds > .043 * this.frames;
+    if (!urgent && this.seconds < .74) return;
+    const ms = 1000 * this.seconds / this.frames;
+    const fixed = this.thirty >= .86 * this.frames && Math.abs(ms - 1000/30) < 1.65;
+    const smooth = ms < 17.8 && this.late <= .045 * this.frames;
+    const uneven = ms > 17.9 && this.late > .067 * this.frames;
+    this.seconds = this.frames = this.thirty = this.late = 0;
+    this.steady = smooth ? this.steady + 1 : 0;
+    this.slow = ms > 18.9 || uneven ? this.slow + 1 : 0;
+    this.hold = Math.max(0, this.hold - 1);
+    this.recent = Math.max(0, this.recent - 1);
+    let next = this.level;
+    if (fixed) {
+      // A browser may itself be limited to 30 Hz. Try less work once.
+      // If the cadence is identical, restore the detail and stop probing.
+      if (this.trial >= 0) {
+        next = this.trial;
+        this.trial = -1;
+        this.capped = true;
+      } else if (!this.capped && this.level > 1) {
+        this.trial = Math.min(this.level, 3);
+        next = 1;
+      } else if (this.capped && !this.hold) {
+        next = 3;
+      }
+    } else {
+      this.trial = -1;
+      if (this.steady >= 2) this.capped = false;
+      if (ms > 20 || this.slow >= 2) {
+        next = ms > 37 ? 0 : Math.max(0, this.level - (ms > 25 ? 2 : 1));
+      } else if (!this.hold && this.steady >= 4) {
+        next = Math.min(this.level + 1, budgets.length - 1);
+      }
+    }
+    if (next === this.level) return;
+    // Back off longer if a quality increase immediately cost frames.
+    this.hold = next < this.level ? (this.recent && next === this.level - 1 ? 24 : 6) : 4;
+    this.recent = next > this.level ? 4 : 0;
+    this.level = next;
+    this.steady = this.slow = 0;
+    return budgets[next];
+  }
+}
+const mobileBudget = mobile ? new MobileBudget() : null;
+
 function sizeScene() {
   if (!storm) return;
   fitPhone();
   const [w, h] = outputSize(storm.compact);
+  // The same rays feed the page and Safari's frosted controls. Leave a
+  // buffer for the reconstruction filter before thinning the outer rows.
+  const inset = tab && extent ? Math.max(0, overlap - 12) / extent : 0;
+  const insetChanged = storm.inset !== inset;
+  storm.inset = inset;
   const nextLayout = [w, h, autoQ].join("/");
   if (layout === nextLayout && storm.frame > 0) {
-    if (!running && tinting) drawStill();
+    if (insetChanged) storm.scaleVolume(Math.sqrt(area / (w * h)));
+    if (!running && (tinting || insetChanged)) drawStill();
     return;
   }
   layout = nextLayout;
-  const initial = mobile ? (storm.compact ? 224000 : 281000) : (storm.compact ? 382000 : 704000);
+  mobileBudget?.reset();
+  if (mobile) storm.compact = mobileBudget.level < 2;
+  const initial = mobile ? budgets[mobileBudget.level] : (storm.compact ? 382000 : 704000);
   area = Math.min(w * h, initial);
   storm.resize(w, h, Math.sqrt(area / (w * h)), autoQ);
   lastFrame = elapsed = measured = stable = busy = 0;
@@ -2524,16 +2635,27 @@ function sizeScene() {
 }
 
 function calibrate(dt) {
-  if (dt <= 0 || dt > (mobile ? .4 : .18) || storm.frame < (mobile ? 14 : 28)) return;
+  if (mobile) {
+    if (storm.frame < 8) return;
+    const next = mobileBudget.sample(dt);
+    if (next) {
+      const [w,h] = storm.view;
+      storm.setCompact(mobileBudget.level < 2, w, h);
+      area = Math.min(w*h, next);
+      storm.scaleVolume(Math.sqrt(area / (w*h)));
+    }
+    return;
+  }
+  if (dt <= 0 || dt > .18 || storm.frame < 28) return;
   elapsed += dt;
   measured++;
-  if (elapsed < (mobile ? 1.52 : 1.8) || measured < (mobile ? 10 : 18)) return;
+  if (elapsed < 1.8 || measured < 18) return;
   const ms = 1000 * elapsed / measured;
   let target = area;
   elapsed = measured = 0;
   // Only enter the smaller field if the frame rate falls below a
   // steady 30 fps. The fluid and grain positions stay in the same volume.
-  const floor = mobile ? 230000 : 416000;
+  const floor = 416000;
   stable = ms < 18.3 ? stable + 1 : 0;
   // A single mixed window is common when the display changes cadence.
   busy = ms > 21 && ms < 30 ? busy + 1 : 0;
@@ -2544,19 +2666,18 @@ function calibrate(dt) {
     storm.setCompact(compact, w, h);
     layout = [w, h, autoQ].join("/");
     stable = 0;
-    target = mobile ? (compact ? 212000 : 281000) : (compact ? 382000 : 635000);
+    target = compact ? 382000 : 635000;
   } else if (ms > 37.5) {
     target *= clamp(32 / ms, .7, .82);
   } else if (stable) {
-    target *= mobile ? 1.18 : 1.1;
-  } else if (!mobile && busy >= 2) {
+    target *= 1.1;
+  } else if (busy >= 2) {
     target *= clamp(17 / ms, .72, .88);
   }
-  if (mobile) target = clamp(target, storm.compact ? 196000 : floor, storm.compact ? 281000 : 395000);
-  else target = clamp(target, storm.compact ? 252000 : floor, storm.compact ? 524000 : 995000);
+  target = clamp(target, storm.compact ? 252000 : floor, storm.compact ? 524000 : 995000);
   const pixels = canvas.width * canvas.height;
   target = Math.min(pixels, target);
-  if (Math.abs(target / area - 1) > (mobile ? .054 : .065)) {
+  if (Math.abs(target / area - 1) > .065) {
     area = target;
     storm.scaleVolume(Math.sqrt(area / pixels));
   }
