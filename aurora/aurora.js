@@ -1,8 +1,8 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js';
-import {landscape, stars, renderer, update, pick, project} from './cloud.js?v=65d90a4deae3';
+import {landscape, renderer, update, pick, project} from './cloud.js?v=546b3bedc99a';
 
 const $ = selector => document.querySelector(selector);
-const canvas = $('#island'), range = $('input'), play = $('#play');
+const canvas = $('#island'), range = $('input'), pause = $('#pause'), info = $('#info');
 const dialog = $('dialog'), probe = $('#probe');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const day = new Intl.DateTimeFormat('ca', {day:'numeric', month:'short', timeZone:'UTC'});
@@ -37,7 +37,6 @@ function apply(next) {
   const prior = selected?.time;
   data = next;
   let best = 0, highest = 0;
-  const bars = document.createDocumentFragment();
   for (let i = 0; i <= HOURS * 2; i++) {
     const hour = i / 2;
     const {values} = field(data, hour);
@@ -46,15 +45,7 @@ function apply(next) {
       highest = mean;
       best = hour;
     }
-    const level = Math.sqrt(mean) * (1.42 - .42 * mean);
-    const bar = document.createElement('i');
-    bar.style.height = 3 + 25 * level + 'px';
-    bars.appendChild(bar);
   }
-  $('#bars').replaceChildren(bars);
-  const until = data.start + HOURS * HOUR;
-  $('#ends span:first-child').textContent = day.format(data.start) + ' · ' + clock(data.start);
-  $('#ends span:last-child').textContent = day.format(until) + ' · ' + clock(until);
   $('#controls').hidden = false;
   const offset = (prior - data.start) / HOUR;
   seek(touched ? (offset >= 0 && offset <= HOURS ? offset * 60 : minute) : best * 60);
@@ -103,7 +94,6 @@ function seek(value) {
   range.value = Math.round(minute);
   selected = field(data, +range.value / 60);
   update(map, selected.values);
-  $('#marker').style.left = minute / end * 100 + '%';
   $('#date').textContent = day.format(selected.time);
   $('time').dateTime = new Date(selected.time).toISOString();
   $('time').textContent = clock(selected.time);
@@ -116,8 +106,8 @@ function seek(value) {
 function setPlaying(on) {
   playing = on;
   probe.setAttribute('aria-live', playing ? 'off' : 'polite');
-  play.classList.toggle('playing', on);
-  play.setAttribute('aria-label', on ? 'Atura la previsió' : 'Reprodueix la previsió');
+  info.hidden = playing;
+  pause.hidden = !playing;
   if (on && minute >= end) seek(0);
   schedule();
 }
@@ -125,7 +115,7 @@ function setPlaying(on) {
 function scrub(value) {
   touched = true;
   opening = 1;
-  setPlaying(false);
+  if (playing) setPlaying(false);
   seek(value);
 }
 
@@ -137,10 +127,12 @@ range.addEventListener('keydown', e => {
     scrub(minute + steps[e.key]);
   }
 });
-play.addEventListener('click', () => {
+$('#play').addEventListener('click', () => {
+  dialog.close();
   touched = true;
-  setPlaying(!playing);
+  setPlaying(true);
 });
+pause.addEventListener('click', () => setPlaying(false));
 
 function schedule() {
   if (!frame && !document.hidden && !dialog.open) frame = requestAnimationFrame(draw);
@@ -166,7 +158,6 @@ function draw(time) {
 }
 
 function resize() {
-  stars($('#sky'));
   scene.resize();
   showLocation();
   schedule();
@@ -180,10 +171,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 reduced.addEventListener('change', schedule);
-$('#info').addEventListener('click', () => {
-  setPlaying(false);
-  dialog.showModal();
-});
+info.addEventListener('click', () => dialog.showModal());
 dialog.addEventListener('close', schedule);
 dialog.addEventListener('click', e => {
   if (e.target !== dialog) return;
@@ -227,27 +215,64 @@ function showLocation() {
   $('#label').style.left = 3 + clamp(x, half, canvas.clientWidth - half) - x + 'px';
 }
 
-// Only a deliberate tap selects a place. The camera stays fixed.
-let tap;
+// The bottom uses a native range input. Vertical edge drags work on
+// either side, leaving taps for location selection and the camera fixed.
+let gesture;
+function atSide(x) {
+  const width = canvas.clientWidth;
+  return Math.min(x, width - x) < clamp(width * .055, 32, 76);
+}
+function clearGesture() {
+  gesture = null;
+  $('#controls').classList.remove('scrubbing');
+}
 canvas.addEventListener('pointerdown', e => {
-  tap = e.button === 0 && e.isPrimary ? e : null;
+  clearGesture();
+  if (e.button !== 0 || !e.isPrimary) return;
+  gesture = {id: e.pointerId, x: e.x, y: e.y, edge: atSide(e.x), moving: false};
+  canvas.setPointerCapture(e.pointerId);
 });
-canvas.addEventListener('pointermove', e => {
-  if (tap && Math.hypot(e.x - tap.x, e.y - tap.y) > 7) tap = null;
-});
-canvas.addEventListener('pointercancel', () => { tap = null; });
-canvas.addEventListener('pointerup', e => {
-  if (tap?.pointerId !== e.pointerId) return;
-  tap = null;
-  location = pick(map, canvas, e.offsetX, e.offsetY);
-  showLocation();
-});
+function follow(e) {
+  if (!gesture && e.pointerType === 'mouse') canvas.style.cursor = atSide(e.x) ? 'ns-resize' : '';
+  if (gesture?.id !== e.pointerId) return;
+  if (!gesture.moving) {
+    const dx = Math.abs(e.x - gesture.x), dy = Math.abs(e.y - gesture.y);
+    if (Math.max(dx, dy) < 6) return;
+    if (!gesture.edge || dx > dy) {
+      gesture = null;
+      return;
+    }
+    gesture.moving = true;
+    $('#controls').classList.add('scrubbing');
+  }
+  const position = clamp((e.y - 12) / Math.max(1, canvas.clientHeight - 24));
+  const value = Math.round(end * (1 - position));
+  if (playing || value !== minute) scrub(value);
+}
+canvas.addEventListener('pointermove', follow);
+function release(e) {
+  if (gesture?.id !== e.pointerId) return;
+  if (e.type === 'pointerup') {
+    follow(e);
+    if (gesture && !gesture.moving) {
+      location = pick(map, canvas, e.offsetX, e.offsetY);
+      showLocation();
+    }
+  }
+  clearGesture();
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('lostpointercapture', release);
 
 document.addEventListener('keydown', e => {
   if (dialog.open || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('button, a')) return;
   if (e.code === 'Space') {
     e.preventDefault();
-    if (!e.repeat) play.click();
+    if (!e.repeat) {
+      touched = true;
+      setPlaying(!playing);
+    }
     return;
   }
   if (e.key === 'Escape') {

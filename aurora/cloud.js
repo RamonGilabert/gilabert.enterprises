@@ -8,21 +8,38 @@ function randomStream(seed) {
   };
 }
 
-export function stars(canvas) {
+// A second, far quieter population drifts across the entire sky. The same
+// seeds survive a resize. Nearer grains are larger and move a little faster.
+export function sky(width, height) {
   const rand = randomStream(564);
-  const ctx = canvas.getContext('2d');
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  const scale = Math.min(2, devicePixelRatio, Math.sqrt(4200000 / (w*h)));
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  ctx.scale(scale, scale);
-  for (let i = 0; i < w * h / 850; i++) {
-    const x = rand() * w, y = rand() * h, power = rand() ** 5;
-    const r = .22 + .59 * rand() + power * .35;
-    ctx.fillStyle = 'rgba(190,216,255,' + (.06 + .38 * power) + ')';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
+  const count = clamp(Math.round(width * height / 146), 1100, 12000);
+  return Array.from({length: count}, () => {
+    const depth = rand() ** 4;
+    return {
+      x: rand(), y: rand(), phase: rand() * 6.28,
+      speed: .0015 + .007 * depth + .001 * rand(),
+      radius: .46 + .61 * rand() + depth * 2.25,
+      power: (.105 + .51 * rand() ** 4) / (1 + depth * 1.4)
+    };
+  });
+}
+
+export function drift(grains, output, w, h, dpr, t) {
+  let i = output.length - 6 * grains.length;
+  for (const p of grains) {
+    const age = p.y + p.speed*t;
+    const y = (age - Math.floor(age)) * 1.04 - .02;
+    const wave = sin(y*7 + p.x*5 + t*.052);
+    const fold = sin(16*p.x + y*4 + 2.1*wave - .047*t);
+    const x = p.x + .048*fold + .017*sin(p.phase + t*.12);
+    const pulse = .76 + .24*sin(p.phase + t*.4);
+    const k = p.power * pulse * (.96 + .21*wave);
+    output[i++] = (x*1.1 - .05)*w;
+    output[i++] = (1-y)*h;
+    output[i++] = 198*k;
+    output[i++] = 221*k;
+    output[i++] = 226*k;
+    output[i++] = Math.max(1, p.radius*dpr);
   }
 }
 
@@ -148,18 +165,18 @@ export function particles(map, output, w, h, t, rise) {
     const haze = k * (p.edge ? 1.3 + .35*ridge : (.51 + 1.18*ridge) * (1 - .93*strength));
     const veil = .5 + .5*sin(cloud - 1 + .45*sin(8*p.x - 9*p.y + t*.24));
     const emission = k * strength * map.exposure * (.85 + 5.6*veil*veil*veil*veil*veil);
+    // Cool silver in the unlit regions and a faint mint cast as the light rises.
     const tip = clamp((life-.57)*3.46);
-    output[i++] = haze*89 + emission*(32 + 221*tip);
-    output[i++] = haze*164 + emission*(344 - 218*tip);
-    output[i++] = haze*238 + emission*(208 + 243*tip);
+    output[i++] = haze*135 + emission*(170 + 65*tip);
+    output[i++] = haze*155 + emission*(301 - 63*tip);
+    output[i++] = haze*171 + emission*(255 + 14*tip);
     output[i++] = p.radius;
   }
 }
 
 export function renderer(canvas, map, redraw) {
-  const output = new Float32Array(6 * map.points.length);
   let layer = document.createElement('canvas');
-  let paint, w, h;
+  let paint, w, h, dpr, grains, output;
   function fallback() {
     if (layer === canvas) return;
     layer.remove();
@@ -193,9 +210,11 @@ export function renderer(canvas, map, redraw) {
 
   function resize() {
     const {clientWidth: width, clientHeight: height} = canvas;
-    const dpr = Math.min(2.6, Math.max(1.35, devicePixelRatio), Math.sqrt(2300000 / (width * height)));
+    dpr = Math.min(2.6, Math.max(1.35, devicePixelRatio), Math.sqrt(2300000 / (width * height)));
     w = layer.width = Math.max(1, Math.round(width * dpr));
     h = layer.height = Math.max(1, Math.round(height * dpr));
+    grains = sky(width, height);
+    output = new Float32Array(6 * (map.points.length + grains.length));
     try { paint.resize(w, h); }
     catch (error) {
       if (layer === canvas) throw error;
@@ -205,6 +224,7 @@ export function renderer(canvas, map, redraw) {
 
   function draw(t, rise) {
     particles(map, output, w, h, t, rise);
+    drift(grains, output, w, h, dpr, t);
     paint.draw(output);
   }
   return {draw, resize};

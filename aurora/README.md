@@ -4,12 +4,13 @@ At `/aurora/`, Iceland takes shape from drifting points of light. The camera sta
 
 ## Explore
 
-The opening selects the half-hour with the highest mean viewing estimate over land. The strip spans 48 hours starting at the current UTC hour. Each mint tick represents half an hour. Taller ticks indicate better conditions on average. Iceland uses UTC year-round.
+The opening selects the half-hour with the highest mean viewing estimate over land. The forecast spans 48 hours starting at the current UTC hour. The date and time at the bottom use Iceland’s local time, UTC year-round.
 
-- Drag the strip to scrub, or use Play to advance through the forecast. Space toggles playback. Focus the strip and use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
+- Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. The scrub area has no visible track.
+- Open the information panel to start playback. Tap Pause or scrub to stop it. Space also toggles playback. Tab to the time and use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
 - Tap a location to follow it while scrubbing. Tap the sea or press Escape to clear it. With the map focused, Return cycles through ten towns.
 
-Each particle has a geographic anchor, an individual drift and a slow cycle of rising and fading. Nearby particles move together in folds. The coastline gets a denser scattering of particles with less drift to keep the fjords recognizable. Reduced motion disables the opening and the drift. Both the WebGL 2 renderer and Canvas 2D fallback use the same particles. The sharing image is also the static fallback.
+The silver particles tracing Iceland drift around geographic anchors. They rise and fade together in folds, picking up a hint of mint as the sky becomes favourable. More particles follow the coastline to keep the fjords recognizable. A separate field of faint particles moves across the entire background independently of the selected time. Reduced motion disables the opening and both kinds of drift. The WebGL 2 renderer and Canvas 2D fallback use the same particles. The sharing image is also the static fallback.
 
 ## What height means
 

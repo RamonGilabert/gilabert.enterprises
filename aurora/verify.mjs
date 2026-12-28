@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, field, HOUR, HOURS, prepare, validForecast} from './forecast.js';
-import {particles, pick, project, update} from './cloud.js';
+import {drift, particles, pick, project, sky, update} from './cloud.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
 const midnight = Date.UTC(2026, 11, 31);
@@ -74,6 +74,27 @@ test('particles drift without moving their anchors and rise with the forecast', 
   const still = frame(.3, 0);
   frame(.9, 10);
   assert.deepEqual(frame(.3, 0), still);
+});
+
+test('the background moves independently and fills both sides at different sizes', () => {
+  for (const [width, height] of [[390, 844], [1280, 800], [3840, 2160]]) {
+    const grains = sky(width, height);
+    assert.ok(grains.length <= 12000);
+    function frame(t) {
+      const out = new Float32Array(6 * (1 + grains.length));
+      out.fill(-1, 0, 6);
+      drift(grains, out, width, height, 1, t);
+      assert.ok(out.subarray(0, 6).every(n => n === -1));
+      assert.ok(out.every(Number.isFinite));
+      return out;
+    }
+    const still = frame(0);
+    const xs = still.filter((x, i) => i > 0 && i % 6 === 0 && x >= 0 && x <= width);
+    assert.ok(xs.some(x => x < .05 * width));
+    assert.ok(xs.some(x => x > .95 * width));
+    assert.notDeepEqual(frame(1), still);
+    assert.deepEqual(frame(0), still);
+  }
 });
 
 test('darkness, Kp and hourly cloud cover affect viewing conditions', () => {
