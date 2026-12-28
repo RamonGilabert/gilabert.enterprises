@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ca">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#03060b">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Aurora</title>
+  <meta name="description" content="Explora 48 hores de previsió d’aurores boreals a Islàndia. Els punts s’alcen allà on és més probable veure’n.">
+  <link rel="canonical" href="https://gilabert.enterprises/aurora/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ca_ES">
+  <meta property="og:site_name" content="Gilabert Enterprises">
+  <meta property="og:title" content="Aurora">
+  <meta property="og:description" content="Explora 48 hores de previsió d’aurores boreals a Islàndia.">
+  <meta property="og:url" content="https://gilabert.enterprises/aurora/">
+  <meta property="og:image" content="https://gilabert.enterprises/aurora/og-aurora-926574878001.jpg">
+  <meta property="og:image:secure_url" content="https://gilabert.enterprises/aurora/og-aurora-926574878001.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Punts verds i violetes s’alcen damunt el relleu lluminós d’Islàndia.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Aurora">
+  <meta name="twitter:image" content="https://gilabert.enterprises/aurora/og-aurora-926574878001.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="preload" href="./iceland.png" as="image">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./aurora.js"></script>
+</head>
+<body>
+  <main data-poster>
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <canvas id="island" tabindex="0" aria-label="Islàndia. Els punts s’alcen on és més probable veure aurores. Arrossega o prem les fletxes per girar el mapa. Toca un lloc o prem Retorn per veure’n la previsió. Prem Inici per tornar a la vista inicial."></canvas>
+    <div id="probe" role="status" hidden>
+      <div id="label"><strong></strong><span></span><small></small></div>
+    </div>
+    <section hidden id="controls" aria-label="Previsió de les pròximes 48 hores">
+      <div id="readout"><span id="source" hidden></span><span id="date"></span><time></time><span>UTC</span></div>
+      <div id="timeline">
+        <button id="play" aria-label="Reprodueix la previsió">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+            <path id="triangle" d="M3 2Q3 .6 4.3 1.3L14 7Q15.5 8 14 9L4.3 14.7Q3 15.4 3 14Z"/>
+            <path id="pause" d="M3 1h3.5v14H3zm6.5 0H13v14H9.5z"/>
+          </svg>
+        </button>
+        <div id="track">
+          <div id="bars" aria-hidden="true"></div>
+          <div id="marker"></div>
+          <div id="ends" aria-hidden="true"><span></span><span></span></div>
+          <input type="range" min="0" max="2880" step="1" value="0" aria-label="Hora de la previsió a Islàndia">
+        </div>
+        <button id="info" aria-label="Com funciona Aurora" aria-haspopup="dialog">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+            <circle cx="9" cy="9" r="7.5"/><path stroke-linecap="round" d="M9 8v5"/><circle fill="currentColor" stroke="none" cx="9" cy="5.25" r="1"/>
+          </svg>
+        </button>
+      </div>
+    </section>
+    <dialog aria-labelledby="title">
+      <form method="dialog"><button aria-label="Tanca" autofocus>
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M3 3l12 12M15 3L3 15"/>
+        </svg>
+      </button></form>
+      <h1 id="title">Aurora</h1>
+      <p>Com més s’alcen els punts, més probable és veure l’aurora boreal en aquell indret d’Islàndia.</p>
+      <p>Mou la barra per recórrer 48 hores de previsió. Els traços més alts indiquen les millors hores per al conjunt del país.</p>
+      <p>Toca un lloc per seguir-ne la previsió. Arrossega el mapa per girar-lo o fes-hi dos tocs per tornar a la vista inicial.</p>
+      <p>Estimem les condicions a partir de l’activitat geomagnètica de la <a href="https://www.swpc.noaa.gov/products/aurora-30-minute-forecast">NOAA</a>, la nuvolositat d’<a href="https://open-meteo.com/">Open-Meteo</a> i la foscor del cel. L’hora local és UTC.</p>
+      <p id="freshness"></p>
+      <details>
+        <summary>Dades i crèdits</summary>
+        <p>La probabilitat és orientativa. Fem servir el model OVATION quan hi ha dades recents i l’índex Kp per a la resta de la previsió. Interpolem els núvols entre 77 punts i d’una hora a l’altra. El percentatge indica la part del cel coberta de núvols.</p>
+        <p>Nuvolositat d’<a href="https://open-meteo.com/">Open-Meteo</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). Costa de <a href="https://www.naturalearthdata.com/">Natural Earth</a>. Relleu adaptat de <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen Terrain Tiles</a>.</p>
+      </details>
+    </dialog>
+  </main>
+</body>
+</html>
