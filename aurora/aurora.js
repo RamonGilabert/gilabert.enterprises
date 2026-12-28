@@ -1,12 +1,10 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js';
-import {landscape, stars, renderer, bounds, update, pick, project} from './cloud.js';
+import {landscape, stars, renderer, update, pick, project} from './cloud.js?v=65d90a4deae3';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), range = $('input'), play = $('#play');
 const dialog = $('dialog'), probe = $('#probe');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const origin = {tilt: .91, yaw: -.054, zoom: 1};
-const view = {...origin};
 const day = new Intl.DateTimeFormat('ca', {day:'numeric', month:'short', timeZone:'UTC'});
 const clock = time => new Date(time).toISOString().slice(11, 16);
 const stamp = time => day.format(time) + ' ' + new Date(time).getUTCFullYear() + ', ' + clock(time) + ' UTC';
@@ -23,7 +21,7 @@ const [map, initial] = await Promise.all([
   landscape(), saved() || fetch('./archive.json').then(r => r.json())
 ]);
 const scene = renderer(canvas, map, schedule);
-const areas = map.inland.filter((p, i) => i % 200 === 0);
+const areas = map.points.filter((p, i) => i % 200 === 0);
 let data, selected, location, lastCheck = 0, pending, touched = false;
 let frame = 0, last = 0, elapsed = 0, playing = false, minute = 0;
 let opening = reduced.matches ? 1 : 0;
@@ -40,11 +38,9 @@ function apply(next) {
   data = next;
   let best = 0, highest = 0;
   const bars = document.createDocumentFragment();
-  const samples = [];
   for (let i = 0; i <= HOURS * 2; i++) {
     const hour = i / 2;
     const {values} = field(data, hour);
-    samples.push(values);
     const mean = average(values);
     if (mean > highest) {
       highest = mean;
@@ -52,11 +48,9 @@ function apply(next) {
     }
     const level = Math.sqrt(mean) * (1.42 - .42 * mean);
     const bar = document.createElement('i');
-    bar.style.height = (i % 6 ? 6 : 11) + 28 * level + 'px';
-    bar.style.color = 'rgb(' + (83 + 10 * level) + ',' + (95 + 160 * level) + ',' + (114 + 114 * level) + ')';
+    bar.style.height = 3 + 25 * level + 'px';
     bars.appendChild(bar);
   }
-  bounds(map, samples);
   $('#bars').replaceChildren(bars);
   const until = data.start + HOURS * HOUR;
   $('#ends span:first-child').textContent = day.format(data.start) + ' · ' + clock(data.start);
@@ -166,9 +160,9 @@ function draw(time) {
   }
   if (!reduced.matches) elapsed += dt;
   opening = reduced.matches ? 1 : Math.min(1, opening + dt / 1.8);
-  scene.draw(view, elapsed, opening * opening * (3 - 2 * opening));
+  scene.draw(elapsed, opening * opening * (3 - 2 * opening));
   frame = 0;
-  if (playing || (!reduced.matches && selected.values.some(v => v > .006))) schedule();
+  if (playing || !reduced.matches) schedule();
 }
 
 function resize() {
@@ -213,7 +207,7 @@ function showLocation() {
     return;
   }
   const {lon, lat} = location;
-  const [x, y] = project(location, view, canvas);
+  const [x, y] = project(location, canvas);
   if (x < 0 || x > canvas.clientWidth || y < 0 || y > canvas.clientHeight - 60) {
     probe.hidden = true;
     return;
@@ -233,71 +227,21 @@ function showLocation() {
   $('#label').style.left = 3 + clamp(x, half, canvas.clientWidth - half) - x + 'px';
 }
 
-function move(yaw, tilt, zoom = view.zoom) {
-  view.yaw += yaw;
-  view.tilt = clamp(view.tilt + tilt, 0, 1.38);
-  view.zoom = clamp(zoom, .65, 2.4);
-  showLocation();
-  schedule();
-}
-
-function reset() {
-  location = null;
-  Object.assign(view, origin);
-  showLocation();
-  schedule();
-}
-
-const pointers = new Map();
-let down, distance, tap;
-function span() {
-  const [a, b] = pointers.values();
-  return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-}
-
+// Only a deliberate tap selects a place. The camera stays fixed.
+let tap;
 canvas.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
-  canvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId, e);
-  down = pointers.size === 1 ? e : null;
-  if (pointers.size === 2) distance = span();
+  tap = e.button === 0 && e.isPrimary ? e : null;
 });
 canvas.addEventListener('pointermove', e => {
-  const prev = pointers.get(e.pointerId);
-  if (!prev) return;
-  pointers.set(e.pointerId, e);
-  if (pointers.size === 2) {
-    const d = span();
-    move(0, 0, view.zoom * d / distance);
-    distance = d;
-  } else if (pointers.size === 1) {
-    if (down && Math.hypot(e.x - down.x, e.y - down.y) < 5) return;
-    down = null;
-    move((e.x-prev.x) * .008, (e.y-prev.y) * .006);
-  }
+  if (tap && Math.hypot(e.x - tap.x, e.y - tap.y) > 7) tap = null;
 });
-
-function release(e) {
-  if (!pointers.delete(e.pointerId)) return;
-  if (down && e.type === 'pointerup') {
-    if (tap && e.timeStamp - tap.timeStamp < 320 && Math.hypot(e.x - tap.x, e.y - tap.y) < 24) {
-      reset();
-      tap = null;
-    } else {
-      tap = e;
-      location = pick(map, view, canvas, e.offsetX, e.offsetY);
-      showLocation();
-    }
-  }
-  down = null;
-}
-canvas.addEventListener('pointerup', release);
-canvas.addEventListener('pointercancel', release);
-canvas.addEventListener('lostpointercapture', release);
-canvas.addEventListener('wheel', e => {
-  e.preventDefault();
-  move(0, 0, view.zoom * Math.exp(-clamp(e.deltaY * .001, -.25, .25)));
-}, {passive: false});
+canvas.addEventListener('pointercancel', () => { tap = null; });
+canvas.addEventListener('pointerup', e => {
+  if (tap?.pointerId !== e.pointerId) return;
+  tap = null;
+  location = pick(map, canvas, e.offsetX, e.offsetY);
+  showLocation();
+});
 
 document.addEventListener('keydown', e => {
   if (dialog.open || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('button, a')) return;
@@ -311,24 +255,12 @@ document.addEventListener('keydown', e => {
     showLocation();
     return;
   }
-  if (e.target === range) return;
-  switch (e.key) {
-    case 'Home': case '0': reset(); break;
-    case 'ArrowLeft': move(-.12, 0); break;
-    case 'ArrowRight': move(.12, 0); break;
-    case 'ArrowUp': move(0, -.09); break;
-    case 'ArrowDown': move(0, .09); break;
-    case '+': case '=': move(0, 0, view.zoom * 1.1); break;
-    case '-': move(0, 0, view.zoom / 1.1); break;
-    case 'Enter': {
-      const [,lat,lon] = towns[town++ % towns.length];
-      location = {lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68, z: 0};
-      showLocation();
-      break;
-    }
-    default: return;
+  if (e.key === 'Enter' && e.target === canvas) {
+    e.preventDefault();
+    const [,lat,lon] = towns[town++ % towns.length];
+    location = {lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68};
+    showLocation();
   }
-  e.preventDefault();
 });
 
 apply(initial);

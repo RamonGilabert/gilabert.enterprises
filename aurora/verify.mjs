@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, field, HOUR, HOURS, prepare, validForecast} from './forecast.js';
-import {bounds, pick, project, update} from './cloud.js';
+import {particles, pick, project, update} from './cloud.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
 const midnight = Date.UTC(2026, 11, 31);
@@ -36,18 +36,44 @@ test('the 11 by 7 weather grid runs east, then north and clamps at the coast', (
   assert.equal(at(clouds, -19, 65), 38);
 });
 
-test('a pinned location tracks the same land sample through rotation, zoom and resize', () => {
-  const place = {x: -.23, y: .16, z: .02};
-  const map = {inland: [{x: .18, y: -.22, z: .01}, place]};
+test('a pin stays on the same sample in the fixed view across screen sizes', () => {
+  const place = {x: -.23, y: .16};
+  const map = {points: [{x: .18, y: -.22}, place]};
   for (const [clientWidth, clientHeight] of [[1280, 800], [390, 844], [844, 378]]) {
     const canvas = {clientWidth, clientHeight};
-    for (const [yaw, tilt, zoom] of [[-.054, .91, 1], [1.4, .45, 1.65], [-.7, 1.3, .7]]) {
-      const view = {yaw, tilt, zoom};
-      const [x, y] = project(place, view, canvas);
-      assert.equal(pick(map, view, canvas, x + 2, y - 1), place);
-      assert.equal(pick(map, view, canvas, 0, 0), undefined);
+    const [x, y] = project(place, canvas);
+    assert.equal(pick(map, canvas, x + 2, y - 1), place);
+    assert.equal(pick(map, canvas, 0, 0), undefined);
+  }
+});
+
+test('particles drift without moving their anchors and rise with the forecast', () => {
+  const point = {x: -.12, y: .14, lat: 64.3, lon: -20.3,
+    phase: .3, seed: .65, speed: .02, drift: .007, light: 1, radius: 1, wave: 1.3};
+  const map = {points: [point]};
+  const screen = {clientWidth: 1280, clientHeight: 800};
+  const pin = project(point, screen);
+  function frame(chance, time) {
+    const out = new Float32Array(6);
+    update(map, Array(77).fill(chance));
+    particles(map, out, 1280, 800, time, 1);
+    assert.ok(out.every(Number.isFinite));
+    return out;
+  }
+  assert.notDeepEqual(frame(0, 0), frame(0, 1));
+  assert.notDeepEqual(frame(.43, 0), frame(.43, 1));
+  for (const t of [0, 5, 16, 25]) {
+    let y = frame(0, t)[1];
+    for (let i = 1; i <= 100; i++) {
+      const next = frame(i / 100, t)[1];
+      assert.ok(next < y);
+      y = next;
     }
   }
+  assert.deepEqual(project(point, screen), pin);
+  const still = frame(.3, 0);
+  frame(.9, 10);
+  assert.deepEqual(frame(.3, 0), still);
 });
 
 test('darkness, Kp and hourly cloud cover affect viewing conditions', () => {
@@ -96,20 +122,16 @@ test('a broken feed cannot replace a working forecast', () => {
 
 test('the bundled forecast is usable and scrubbing is reversible', () => {
   assert.ok(validForecast(archive));
-  const map = {columns: [{lat: 64, lon: -18}, {lat: 65.5, lon: -22}]};
-  const samples = archive.hours.map((_, h) => field(archive, h).values);
-  bounds(map, samples);
-  const peaks = map.columns.map(p => p.peak);
+  const map = {points: [{lat: 64, lon: -18}, {lat: 65.5, lon: -22}]};
   const ratings = [];
   for (let minute = 0; minute <= HOURS * 60; minute++) {
     const {values} = field(archive, minute / 60);
     assert.ok(values.every(v => v >= 0 && v <= 1));
     update(map, values);
-    ratings.push(map.columns.map(p => p.chance));
+    ratings.push(map.points.map(p => p.chance));
   }
   assert.ok(ratings.some(([east, west]) => east > west));
   assert.ok(ratings.some(([east, west]) => west > east));
-  update(map, samples[0]);
-  assert.deepEqual(map.columns.map(p => p.chance), ratings[0]);
-  assert.deepEqual(map.columns.map(p => p.peak), peaks);
+  update(map, field(archive, 0).values);
+  assert.deepEqual(map.points.map(p => p.chance), ratings[0]);
 });

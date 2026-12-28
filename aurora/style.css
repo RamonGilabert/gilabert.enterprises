@@ -18,7 +18,7 @@ main {
   -webkit-user-select: none;
 }
 main[data-poster] {
-  background: #03060b url("./og-aurora-926574878001.jpg") center / contain no-repeat;
+  background: #03060b url("./og-aurora-de1d7472bc23.jpg") center / contain no-repeat;
 }
 main[data-poster] canvas { visibility: hidden; }
 canvas {
@@ -31,21 +31,23 @@ canvas {
   -webkit-touch-callout: none;
 }
 canvas:not(#sky) { mix-blend-mode: screen; }
-#island { cursor: grab; outline-offset: -3px; }
-#island:active { cursor: grabbing; }
+#island { outline-offset: -3px; }
 :focus-visible { outline: 1px solid #abe9df; outline-offset: 3px; }
+#controls :focus-visible { outline-color: currentColor; }
 #controls {
   position: absolute;
   left: 50%;
   bottom: max(clamp(20px, 4.6vh, 60px), calc(12px + env(safe-area-inset-bottom)));
-  width: min(460px, calc(100% - 24px));
+  width: min(492px, calc(100% - 24px));
+  color: #c4f8e8;
   transform: translateX(-50%);
 }
 #readout, #timeline { display: flex; align-items: center; justify-content: center; }
-#readout { gap: 9px; font-size: 13px; letter-spacing: .01em; color: #98a5b5; }
-#readout time { font-weight: 500; font-size: 15px; color: #f6f9ff; }
-#readout span:last-child { font-size: 11px; letter-spacing: .06em; }
-#timeline { gap: 12px; margin-top: 5px; }
+#readout { gap: 8px; font-size: 13px; letter-spacing: .02em; white-space: nowrap; }
+#readout time { font-weight: 500; font-size: 14px; }
+#readout span { opacity: .74; }
+#readout span:last-child { font-size: 10px; letter-spacing: .1em; }
+#timeline { gap: 9px; margin-top: 3px; }
 button {
   background: none;
   border: none;
@@ -56,36 +58,39 @@ button {
   height: 44px;
   padding: 0;
   cursor: pointer;
-  transition: color .18s ease;
+  transition: opacity .18s ease;
 }
-button:hover { color: #91ffcf; }
-#info:not(:hover) { color: #9aa8b9; }
+#timeline button:not(:hover, :focus-visible) { opacity: .78; }
+#timeline button svg { width: 15px; }
 #play:not(.playing) #pause, #play.playing #triangle { display: none; }
 #track { flex: 1; position: relative; height: 48px; }
-#bars { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; }
-#bars i { background: currentColor; width: 1.5px; border-radius: 2px; }
+#bars { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; opacity: .56; }
+#bars i { background: currentColor; width: 2px; border-radius: 2px; }
 #marker {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
+  top: 7px;
+  bottom: 7px;
   width: 2px;
   border-radius: 2px;
   transform: translateX(-50%);
-  background: white;
-  box-shadow: 0 0 0 1px #01081175, 0 0 8px #afffeb60;
+  background: currentColor;
+  box-shadow: 0 0 9px currentColor;
 }
 #marker::before {
   content: "";
   position: absolute;
-  width: 6px;
-  height: 6px;
-  left: -2px;
-  top: -1px;
+  width: 8px;
+  height: 8px;
+  left: -3px;
+  top: calc(50% - 4px);
   border-radius: 50%;
-  background: white;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
 }
 input {
   cursor: ew-resize;
+  color: inherit;
+  accent-color: currentColor;
   position: absolute;
   inset: 0 -12px;
   width: calc(100% + 24px);
@@ -106,14 +111,13 @@ input::-moz-range-thumb { border: 0; width: 24px; height: 48px; }
   display: flex;
   justify-content: space-between;
   opacity: 0;
-  color: #a4b0bf;
   font-size: 11px;
   transition: opacity .16s ease;
   pointer-events: none;
 }
-#track:has(:focus-visible) #ends, #track:active #ends { opacity: 1; }
-@media (hover: hover) { #track:hover #ends { opacity: 1; } }
-#track:has(:focus-visible) { outline: 1px solid #abe9df; outline-offset: 3px; }
+#track:has(:focus-visible) #ends, #track:active #ends { opacity: .75; }
+@media (hover: hover) { #track:hover #ends { opacity: .75; } }
+#track:has(:focus-visible) { outline: 1px solid currentColor; outline-offset: 3px; }
 @media (max-width: 500px) {
   #timeline { gap: 6px; }
   #bars i { width: 1px; }
@@ -127,9 +131,7 @@ input::-moz-range-thumb { border: 0; width: 24px; height: 48px; }
 @media (max-height: 540px) and (orientation: landscape) {
   canvas:not(#sky) { height: calc(100% - max(12px, env(safe-area-inset-bottom))); }
 }
-#source { color: #a7d6c9; }
 #source::after { content: " ·"; }
-#readout { white-space: nowrap; text-shadow: 0 1px 5px #03060b; }
 #probe {
   position: absolute;
   width: 7px;

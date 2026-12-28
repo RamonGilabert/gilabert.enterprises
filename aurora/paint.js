@@ -1,21 +1,3 @@
-// One row of the atlas describes a strand. Each texel stores a height fraction
-// and its RGB emission. Both drawing paths use exactly the same samples.
-const steps = 32;
-const rows = 512;
-const grains = new Float32Array(rows * steps * 4);
-for (let row = 0; row < rows; row++) {
-  for (let i = 0; i < steps; i++) {
-    const f = (row / rows + i * .618034) % 1;
-    const k = .35 + 2.4 * f * f;
-    const tip = Math.max(0, (f - .76) * 4.1);
-    const j = (row * steps + i) * 4;
-    grains[j] = f;
-    grains[j+1] = k * (52 + 180 * tip);
-    grains[j+2] = k * (405 - 283 * tip);
-    grains[j+3] = k * (213 + 258 * tip);
-  }
-}
-
 export function hardware(gl) {
   function program(vertex, fragment) {
     const result = gl.createProgram();
@@ -31,32 +13,32 @@ export function hardware(gl) {
     return result;
   }
 
+  // One point per drifting particle. Bright, nearby flecks have a wider
+  // soft kernel. Both renderers use the same projected coordinates and light.
   const dots = program(`
-    layout(location=0) in vec2 base;
-    layout(location=1) in vec3 value;
-    layout(location=2) in float row;
+    layout(location=0) in vec2 position;
+    layout(location=1) in vec3 emission;
+    layout(location=2) in float radius;
     uniform vec2 size;
-    uniform bool rising;
-    uniform highp sampler2D palette;
     out vec2 center;
     out vec3 light;
+    out float r;
     void main() {
-      center = base + .5;
-      light = value;
-      if (rising) {
-        vec4 grain = texelFetch(palette, ivec2(gl_VertexID, int(row)), 0);
-        center += grain.x * value.xy;
-        light = grain.yzw * value.z;
-      }
+      center = position + .5;
+      light = emission / 255.;
+      r = radius;
       gl_Position = vec4(center / size * 2. - 1., 0., 1.);
-      gl_PointSize = 2.;
+      gl_PointSize = 2. * ceil(r);
     }`, `
     in vec2 center;
     in vec3 light;
+    in float r;
     out vec4 color;
     void main() {
-      vec2 weight = max(vec2(0.), 1. - abs(center - gl_FragCoord.xy));
-      color = vec4(light * (weight.x * weight.y / 255.), 1.);
+      vec2 d = gl_FragCoord.xy - center;
+      vec2 w = max(vec2(0.), 1. - abs(d));
+      float a = max(0., 1. - dot(d, d) / (r*r));
+      color = vec4(light * (r == 1. ? w.x * w.y : a * a), 1.);
     }`);
   const glow = program(`
     out vec2 uv;
@@ -70,24 +52,22 @@ export function hardware(gl) {
     out vec4 color;
     void main() {
       vec3 light = textureLod(sky, uv, 0.).rgb;
-      light += textureLod(sky, uv, 3.2).rgb * .66;
-      light += textureLod(sky, uv, 5.2).rgb * .6;
+      light += textureLod(sky, uv, 3.1).rgb * .72;
+      light += textureLod(sky, uv, 5.4).rgb * .66;
       color = vec4(light, 1.);
     }`);
   const size = gl.getUniformLocation(dots, 'size');
-  const rising = gl.getUniformLocation(dots, 'rising');
-  const base = gl.createBuffer(), rays = gl.createBuffer();
+  const buffer = gl.createBuffer();
   const framebuffer = gl.createFramebuffer();
   gl.disable(gl.DITHER);
   gl.blendFunc(gl.ONE, gl.ONE);
-  gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, steps, rows, 0, gl.RGBA, gl.FLOAT, grains);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.useProgram(dots);
-  gl.uniform1i(gl.getUniformLocation(dots, 'palette'), 1);
-  gl.activeTexture(gl.TEXTURE0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(0);
+  gl.enableVertexAttribArray(1);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 24, 0);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 8);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 20);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -102,33 +82,13 @@ export function hardware(gl) {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('Framebuffer');
   }
-  function attribute(index, count, stride, offset, divisor) {
-    gl.enableVertexAttribArray(index);
-    gl.vertexAttribPointer(index, count, gl.FLOAT, false, stride * 4, offset * 4);
-    gl.vertexAttribDivisor(index, divisor);
-  }
-  function draw(ground, changed, columns, count) {
+  function draw(points) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.useProgram(dots);
-    gl.uniform1i(rising, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, base);
-    if (changed) gl.bufferData(gl.ARRAY_BUFFER, ground, gl.DYNAMIC_DRAW);
-    attribute(0, 2, 5, 0, 0);
-    attribute(1, 3, 5, 2, 0);
-    gl.disableVertexAttribArray(2);
-    gl.drawArrays(gl.POINTS, 0, ground.length / 5);
-
-    if (count) {
-      gl.uniform1i(rising, 1);
-      gl.bindBuffer(gl.ARRAY_BUFFER, rays);
-      gl.bufferData(gl.ARRAY_BUFFER, columns, gl.STREAM_DRAW, 0, count);
-      attribute(0, 2, 6, 0, 1);
-      attribute(1, 3, 6, 2, 1);
-      attribute(2, 1, 6, 5, 1);
-      gl.drawArraysInstanced(gl.POINTS, 0, steps, count / 6);
-    }
+    gl.bufferData(gl.ARRAY_BUFFER, points, gl.STREAM_DRAW);
+    gl.drawArrays(gl.POINTS, 0, points.length / 6);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
@@ -146,7 +106,7 @@ export function software(canvas) {
   const haze = fog.getContext('2d');
   const halo = document.createElement('canvas');
   const diffuse = halo.getContext('2d');
-  let frame, pixels, w, h, terrain;
+  let frame, pixels, w, h;
   function resize(width, height) {
     w = width;
     h = height;
@@ -156,52 +116,46 @@ export function software(canvas) {
     halo.height = Math.max(1, Math.round(h / 36));
     frame = ctx.createImageData(w, h);
     pixels = frame.data;
-    terrain = new Uint8ClampedArray(pixels.length);
   }
 
-  // Distribute each grain's light across its four nearest pixels. Additive
-  // blending keeps fine points visible through the translucent curtains.
-  function point(x, y, r, g, b) {
-    if (x < 0 || y < 0 || x >= w-1 || y >= h-1) return;
-    const u = x | 0, v = y | 0;
-    const tx = x-u, ty = y-v;
-    let k = (v * w + u) * 4;
-    const a = (1-tx)*(1-ty), c = tx*(1-ty), d = (1-tx)*ty, f = tx*ty;
-    pixels[k] += a*r; pixels[k+1] += a*g; pixels[k+2] += a*b;
-    pixels[k+4] += c*r; pixels[k+5] += c*g; pixels[k+6] += c*b;
-    k += w*4;
-    pixels[k] += d*r; pixels[k+1] += d*g; pixels[k+2] += d*b;
-    pixels[k+4] += f*r; pixels[k+5] += f*g; pixels[k+6] += f*b;
+  function add(i, k, r, g, b) {
+    pixels[i] += k*r;
+    pixels[i+1] += k*g;
+    pixels[i+2] += k*b;
   }
 
-  function draw(ground, changed, columns, count) {
-    if (changed) {
-      pixels.fill(0);
-      for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-      for (let i = 0; i < ground.length; i += 5) {
-        point(ground[i], ground[i+1], ground[i+2], ground[i+3], ground[i+4]);
-      }
-      terrain.set(pixels);
-    } else {
-      pixels.set(terrain);
-    }
-    for (let i = 0; i < count; i += 6) {
-      const x = columns[i], y = columns[i+1], dx = columns[i+2], dy = columns[i+3];
-      const k = columns[i+4], row = columns[i+5] * steps * 4;
-      for (let j = row; j < row + steps * 4; j += 4) {
-        const f = grains[j];
-        point(x + f*dx, y + f*dy, k * grains[j+1], k * grains[j+2], k * grains[j+3]);
+  function draw(points) {
+    pixels.fill(0);
+    for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+    for (let i = 0; i < points.length; i += 6) {
+      const x = points[i], y = points[i+1], r = points[i+2], g = points[i+3], b = points[i+4], radius = points[i+5];
+      if (x < radius || y < radius || x >= w-radius || y >= h-radius) continue;
+      if (radius === 1) {
+        const u = x | 0, v = y | 0;
+        const tx = x-u, ty = y-v;
+        const j = (v*w + u) * 4;
+        add(j, (1-tx)*(1-ty), r, g, b);
+        add(j+4, tx*(1-ty), r, g, b);
+        add(j+w*4, (1-tx)*ty, r, g, b);
+        add(j+w*4+4, tx*ty, r, g, b);
+      } else {
+        for (let v = Math.ceil(y-radius); v < y+radius; v++) {
+          for (let u = Math.ceil(x-radius); u < x+radius; u++) {
+            const weight = 1 - ((x-u)**2 + (y-v)**2) / (radius*radius);
+            if (weight > 0) add((v*w + u)*4, weight*weight, r, g, b);
+          }
+        }
       }
     }
     ctx.putImageData(frame, 0, 0);
     haze.imageSmoothingQuality = 'medium';
     haze.drawImage(canvas, 0, 0, fog.width, fog.height);
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = .66;
+    ctx.globalAlpha = .72;
     ctx.drawImage(fog, 0, 0, w, h);
     diffuse.imageSmoothingQuality = 'medium';
     diffuse.drawImage(fog, 0, 0, halo.width, halo.height);
-    ctx.globalAlpha = .6;
+    ctx.globalAlpha = .66;
     ctx.drawImage(halo, 0, 0, w, h);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
