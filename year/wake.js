@@ -1,7 +1,15 @@
 import {clamp, smooth, randomSource, sample} from './cloud.js?v=982764ad4bd5';
 
 const limit=(n,min,max)=>Math.max(min,Math.min(max,n));
-export const travelLimit=.96;
+export const travelLimit=3.0;
+
+function clearTexture(pixels) {
+  const plane=pixels.length/2;
+  pixels.fill(0);
+  for(let i=0;i<plane;i+=4) {
+    pixels[i]=pixels[i+1]=pixels[plane+i+3]=128;
+  }
+}
 
 // Position and velocity are stored separately. A cell follows a small
 // group of particles, with its rest position expressed in digit heights.
@@ -10,10 +18,12 @@ function makeGrid(view) {
   const [sx,sy]=view.scale;
   const w=limit(Math.ceil(84/sx),52,196), h=limit(Math.ceil(84/sy),52,196);
   const x0=-1/sx, y0=(-1-view.center)/sy;
-  const n=w*h;
+  const n=w*h,pixels=new Uint8Array(8*n);
+  clearTexture(pixels);
   return {w,h,x0,y0,stepX:2/(sx*w),stepY:2/(sy*h),
     velocity:new Float32Array(4*n),delta:new Float32Array(4*n),
-    charge:new Float32Array(n),spin:new Float32Array(n),pixels:new Uint8Array(4*n)};
+    charge:new Float32Array(n),spin:new Float32Array(n),drift:new Float32Array(n),
+    pixels};
 }
 
 // A tap, resting fingertip or hovering mouse stirs a local patch.
@@ -30,6 +40,7 @@ function brush(g,x,y,radius,dx,dy,spin,spread) {
       const falloff=1-rx*rx-ry*ry;
       if(falloff<=0) continue;
       const e=falloff*falloff, i=(col+row*w)*4;
+      g.pixels[i+velocity.length]=255;
       velocity[i]+=e*(dx-ry*spin);
       velocity[i+1]+=e*(dy+rx*spin);
       velocity[i+2]=Math.min(1.48,velocity[i+2]+spread*e);
@@ -45,43 +56,71 @@ function integral(x,a) {
   return x*(a*a+xx*(xx*.2-a*2/3));
 }
 
+function contact(along,side,d,radius) {
+  if(side*side>=radius*radius || along < -radius || along > d+radius) return 0;
+  const a=1-side*side/(radius*radius), edge=Math.sqrt(a);
+  const lo=Math.max(-edge,-along/radius);
+  const hi=Math.min(edge,(d-along)/radius);
+  return hi>lo ? radius*(integral(hi,a)-integral(lo,a)) : 0;
+}
+
 function drag(g,hand,dx,dy,d,seconds) {
-  const {w,h,x0,y0,stepX,stepY,velocity:v,delta:p,charge,spin}=g;
+  const {w,h,x0,y0,stepX,stepY,velocity:v,delta:p,charge,spin,drift}=g;
   const ux=dx/d,uy=dy/d;
-  const speed=Math.min(12,d/seconds);
-  const turn=hand.ux*uy-hand.uy*ux;
-  hand.ux=ux;hand.uy=uy;
+  // Use the entire segment for picking, but steer with a short history
+  // so a small wobble or a slow last sample can't brake a fast stroke.
+  const rate=Math.min(16,d/seconds);
+  const reversing=hand.ux*ux+hand.uy*uy<-.6;
+  const follow=hand.vx||hand.vy ? 1-Math.exp(-(seconds/.028+d*12)*(reversing?3:1)) : 1;
+  // Keep the filtered vector unnormalised between events. Many tiny
+  // samples in the opposite direction must be able to cancel it.
+  hand.vx+=follow*(ux*rate-hand.vx);
+  hand.vy+=follow*(uy*rate-hand.vy);
+  const speed=Math.hypot(hand.vx,hand.vy);
+  const fx=speed ? hand.vx/speed : ux, fy=speed ? hand.vy/speed : uy;
+  const turn=hand.ux*fy-hand.uy*fx;
+  hand.ux=fx;hand.uy=fy;
   hand.turn=limit(hand.turn+turn,-1.7,1.7);
   const drive=hand.drive=1-(1-hand.drive)*Math.exp(-d*.72);
   const radius=.32+.073*drive;
-  const reach=radius*radius;
-  const pull=speed/(1+speed*.17)*(1.13+.52*drive);
   const twist=hand.turn*speed/(speed+.7);
+  const straight=1/(1+twist*twist*1.6);
+  const pull=speed/(1+speed*(.17-.09*straight))*(1.09+.35*drive);
+  const sustain=clamp(hand.age*2.8)*(.12+.19/(1+.24*speed*speed));
+  const coast=straight*(.09+.36*speed/(speed+2)+.18*drive+sustain);
   const x=x0+stepX*.5-hand.x, y=y0+stepY*.5-hand.y;
   for(let row=0,i=0;row<h;row++) {
     for(let col=0;col<w;col++,i+=4) {
-      // Catch a strand where it is now, even when it has been pulled a
-      // long way from its resting point on a previous pass.
-      const ax=x+col*stepX+.65*p[i], ay=y+row*stepY+.65*p[i+1];
-      const side=ay*ux-ax*uy;
-      if(side*side>=reach) continue;
-      const along=ax*ux+ay*uy;
-      if(along < -radius || along > d+radius) continue;
-      const a=1-side*side/reach, edge=Math.sqrt(a);
-      const lo=Math.max(-edge,-along/radius);
-      const hi=Math.min(edge,(d-along)/radius);
-      if(hi<=lo) continue;
-      const length=radius*(integral(hi,a)-integral(lo,a));
+      // Sample both the moving body and the heavier trailing grains
+      // of a stretched strand. A second pass can catch either part.
+      const rx=x+col*stepX, ry=y+row*stepY;
+      const ax=rx+.65*p[i], ay=ry+.65*p[i+1];
+      let side=ay*ux-ax*uy;
+      let length=contact(ax*ux+ay*uy,side,d,radius);
+      const stretch=p[i]*p[i]+p[i+1]*p[i+1];
+      if(stretch>.02) {
+        const tx=rx+.16*p[i],ty=ry+.16*p[i+1];
+        const flank=ty*ux-tx*uy;
+        const tail=contact(tx*ux+ty*uy,flank,d,radius)*.72*straight*smooth((stretch-.02)*5);
+        if(tail>length) {length=tail;side=flank;}
+      }
+      if(!length) continue;
+      g.pixels[i+p.length]=255;
       const k=i>>2;
       const heat=charge[k]=1-(1-charge[k])*Math.exp(-length*(1.04+.18*speed));
-      const stretch=p[i]*p[i]+p[i+1]*p[i+1];
-      const grip=1-Math.exp(-length*(5.6+3.1*heat)/(1+1.6*stretch));
+      const grip=1-Math.exp(-length*(6.1+3.1*heat)/(1+.39*stretch));
       // A turning hand entrains a patch of air. The inside of a turn
       // travels more slowly, and the outer strands peel away.
-      const slide=side/radius*.52-twist*.23;
+      const slide=side/radius*(.52-.31*straight)-twist*.23;
       const target=pull*(.96+.18*heat)*(1-.47*twist*side/radius);
-      v[i]+=grip*((ux-uy*slide)*target-v[i]);
-      v[i+1]+=grip*((uy+ux*slide)*target-v[i+1]);
+      // Friction transfers momentum to grains lagging behind the hand.
+      // Faster grains slip past it. Reversing still redirects them.
+      const forward=v[i]*fx+v[i+1]*fy;
+      const slip=Math.max(0,forward-target)*.91*straight;
+      v[i]+=grip*((fx-fy*slide)*target+fx*slip-v[i]);
+      v[i+1]+=grip*((fy+fx*slide)*target+fy*slip-v[i+1]);
+      const carry=.21*straight*smooth(stretch*.68);
+      drift[k]+=grip*(coast+carry-drift[k]);
       spin[k]+=grip*(twist*2.85-spin[k]);
       v[i+2]=Math.min(1.48,v[i+2]+length*(2.9+.36*speed));
       v[i+3]=limit(v[i+3]+length*(hand.turn+side/radius*1.6),-1,1);
@@ -89,22 +128,30 @@ function drag(g,hand,dx,dy,d,seconds) {
   }
 }
 
-// Signed square-root encoding gives subpixel precision near a still surface.
-const encode=x=>128+Math.round(127*Math.sign(x)*Math.sqrt(Math.abs(x)/travelLimit));
+// The first half of the texture holds two 16-bit offsets per cell.
+// The second half holds a coverage mask, spread and twist.
+const encode=x=>32768+Math.round(x*(32767/travelLimit));
 function integrate(g,dt) {
-  const {pixels,delta:p,velocity:v,charge,spin}=g;
+  const {pixels,delta:p,velocity:v,charge,spin,drift}=g;
   const steps=Math.ceil(dt*120), h=dt/Math.max(1,steps);
   const cool=Math.exp(-1.04*dt), relax=Math.exp(-2.09*dt);
   const open=1-Math.exp(-13*dt), turn=1-Math.exp(-5*dt);
   for(let i=0,k=0;i<p.length;i+=4,k++) {
+    const mask=i+p.length;
+    if(!pixels[mask]) continue;
     let x=p[i],y=p[i+1],vx=v[i],vy=v[i+1];
-    // Repeated passes loosen the spring and reduce drag. A stronger
-    // restoring force at large extensions keeps a fling local.
     const heat=charge[k]*=cool;
     const omega=spin[k]*=relax;
-    const spring=15.4-9.2*heat, damping=6.1-3*heat;
+    // Let each swept patch coast independently. Bring the restoring
+    // force in gradually, with extra resistance on very long throws.
+    const glide=smooth((drift[k]-dt*.5)/.21);
+    drift[k]=Math.max(0,drift[k]-dt);
+    const spring=(15.4-7.5*heat)*(1-.99*glide);
+    const drag=(6.1-1.6*heat)*(1-.77*glide);
     for(let j=0;j<steps;j++) {
-      const tension=spring+8*(x*x+y*y);
+      const r2=x*x+y*y;
+      const tension=spring+(1.45-1.14*glide)*r2;
+      const damping=drag+.3*r2+Math.max(0,r2-1.6)*1.25;
       // The perpendicular acceleration keeps curving a loose strand
       // after a circular stroke, without adding energy on release.
       const ax=-tension*x-damping*vx-omega*vy;
@@ -124,8 +171,10 @@ function integrate(g,dt) {
     v[i+2]*=relax;v[i+3]*=relax;
     const spread=p[i+2]+=open*(clamp(v[i+2])-p[i+2]);
     const twist=p[i+3]+=turn*(v[i+3]-p[i+3]);
-    pixels[i]=encode(x);pixels[i+1]=encode(y);
-    pixels[i+2]=Math.round(spread*255);pixels[i+3]=128+Math.round(twist*127);
+    const u=encode(x),w=encode(y);
+    pixels[i]=u>>8;pixels[i+1]=w>>8;
+    pixels[i+2]=u&255;pixels[i+3]=w&255;
+    pixels[mask+2]=Math.round(spread*255);pixels[mask+3]=128+Math.round(twist*127);
   }
 }
 
@@ -144,7 +193,7 @@ export function wake({field},seed=Date.now()) {
   function start(id,x,y,stamp=time) {
     const spin=rand()>.5 ? 1 : -1;
     const seed=rand()*220;
-    hands.set(id,{x,y,spin,age:0,seed,stamp,ux:0,uy:0,turn:0,drive:0});
+    hands.set(id,{x,y,spin,age:0,seed,stamp,ux:0,uy:0,vx:0,vy:0,turn:0,drive:0});
     brush(grid,x,y,.43,.21*sample(field,seed,88),.12,.62*spin,1.45);
     remaining=Math.max(remaining,3.2);
     previous=null;
@@ -187,6 +236,8 @@ export function wake({field},seed=Date.now()) {
       grid.delta.fill(0);
       grid.charge.fill(0);
       grid.spin.fill(0);
+      grid.drift.fill(0);
+      clearTexture(grid.pixels);
       return null;
     }
     for(const hand of hands.values()) {

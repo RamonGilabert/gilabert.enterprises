@@ -1,5 +1,5 @@
 import {smooth, sample, STRIDE} from './cloud.js?v=982764ad4bd5';
-import {uniforms} from './view.js?v=33187d3c6fb1';
+import {uniforms} from './view.js?v=a9369ddb5f3d';
 
 export const ATTRS=7;
 const fract=x=>x-Math.floor(x);
@@ -25,6 +25,7 @@ export function simulation(cloud) {
       let x=data[i]+portrait*data[i+8], y=data[i+1]+portrait*data[i+9], z=data[i+2];
       const air=data[i+7]>1.5;
       if(air) { x/=scaleX; y/=scaleY; }
+      const homeX=x,homeY=y,homeZ=z;
       const fringe=smooth((abs(y)*framing[3]-.81)*2.8);
       const size=data[i+3];
       const loose=data[i+6];
@@ -53,9 +54,12 @@ export function simulation(cloud) {
       x*=zoom;y*=zoom;
       if(wake) {
         const {w,h,delta}=wake;
-        const px=max(0,min(w-1.001,(.5+.5*scaleX*x)*w-.5));
-        const py=max(0,min(h-1.001,(.5+.5*(scaleY*y+center))*h-.5));
-        const ix=px|0, iy=py|0, u=px-ix, v=py-iy;
+        const depth=sx*homeX+cx*homeZ;
+        const baseZoom=5.3/(5.3-sy*homeY-cy*depth);
+        const restX=baseZoom*(cx*homeX-sx*homeZ), restY=baseZoom*(cy*homeY-sy*depth);
+        const px=max(0,min(w-1,(.5+.5*scaleX*restX)*w-.5));
+        const py=max(0,min(h-1,(.5+.5*(scaleY*restY+center))*h-.5));
+        const ix=min(px|0,w-2), iy=min(py|0,h-2), u=px-ix, v=py-iy;
         const lo=(ix+iy*w)*4, hi=lo+w*4;
         for(let j=0;j<4;j++) {
           const a=delta[lo+j]+(delta[lo+4+j]-delta[lo+j])*u;
@@ -71,8 +75,8 @@ export function simulation(cloud) {
         const driftX=.12*curlX+.14*f+.275*(fract(strand*137.53+.61)-.5)+(.008+.14*scatter)*grainX;
         const driftY=.12*curlY+.14*m+.275*(fract(strand*49.19+.8)-.5)+(.008+.14*scatter)*grainY;
         const fan=turn*(fract(strand*49.19+.8)-.5);
-        x+=(.035+.91*lift)*local[0]+lift*(energy*driftX-.57*turn*driftY-fan*local[1]);
-        y+=(.035+.91*lift)*local[1]+lift*(energy*driftY+.57*turn*driftX+fan*local[0]);
+        x+=(.105+.88*lift)*local[0]+lift*(energy*driftX-.57*turn*driftY-fan*local[1]);
+        y+=(.105+.88*lift)*local[1]+lift*(energy*driftY+.57*turn*driftX+fan*local[0]);
         value*=1+energy*(air ? .72 : .09);
       }
       x*=scaleX;y=y*scaleY+center;

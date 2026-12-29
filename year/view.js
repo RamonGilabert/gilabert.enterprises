@@ -25,6 +25,7 @@ export function uniforms(state) {
     flow:[elapsed*2.83%256,elapsed*1.93%256,elapsed*Math.PI%256,elapsed*Math.sqrt(17)%256],
     camera,
     viewport:[...scale,state.center,grainScale*Math.sqrt(3/(1+2*detail*detail))],
-    framing:[portrait,detail,wake ? 1 : 0,state.edgeScale||0]
+    framing:[portrait,detail,wake ? 1 : 0,state.edgeScale||0],
+    wakeGrid:wake ? [wake.w,wake.h,1/wake.w,.5/wake.h] : [0,0,0,0]
   };
 }

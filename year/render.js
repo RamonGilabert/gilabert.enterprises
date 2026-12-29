@@ -1,6 +1,6 @@
 import {STRIDE} from './cloud.js?v=982764ad4bd5';
-import {uniforms} from './view.js?v=33187d3c6fb1';
-import {travelLimit} from './wake.js?v=6e441c010101';
+import {uniforms} from './view.js?v=a9369ddb5f3d';
+import {travelLimit} from './wake.js?v=a3035c1c702f';
 
 // Figure and background stay in the same buffer, including during touch.
 export const attributes = {home:3, pigment:4, primary:1, portrait:2};
@@ -12,7 +12,7 @@ attribute vec4 pigment;
 attribute float primary;
 attribute vec2 portrait;
 uniform highp sampler2D field, wakeMap;
-uniform vec4 flow, camera, viewport, framing;
+uniform vec4 flow, camera, viewport, framing, wakeGrid;
 varying mediump vec3 light;
 varying mediump float softness;
 
@@ -27,10 +27,24 @@ float noiseAt(float x, float y) {
 vec2 rotatePair(vec2 p, vec2 cs) {
   return cs.x*p + cs.y*vec2(-p.y,p.x);
 }
+
+// Hardware filtering can round each byte to eight bits before combining
+// them. Interpolate the four texels at full precision for a smooth glide.
+vec2 displacement(vec2 cell) {
+  vec2 base=min(floor(cell),wakeGrid.xy-2.);
+  vec2 f=cell-base, stepUV=wakeGrid.zw;
+  vec2 uv=(base+.5)*stepUV;
+  vec4 a=mix(texture2D(wakeMap,uv),texture2D(wakeMap,uv+vec2(stepUV.x,0.)),f.x);
+  vec4 b=mix(texture2D(wakeMap,uv+vec2(0.,stepUV.y)),texture2D(wakeMap,uv+stepUV),f.x);
+  vec4 bytes=mix(a,b,f.y);
+  return ((bytes.rg*256.+bytes.ba)*255.-32768.)*${travelLimit/32767};
+}
+
 void main() {
   vec3 p=home;
   bool air=primary>1.5;
   p.xy=air ? p.xy/viewport.xy : p.xy+portrait*framing.x;
+  vec3 anchor=p;
   float size=pigment.x, value=pigment.y, tone=pigment.z, loose=pigment.w;
   // Give the outer dust a slightly wider footprint so its currents
   // are still visible through the browser's blur.
@@ -66,10 +80,15 @@ void main() {
   float zoom=5.3/(5.3-p.z);
   vec2 pos=p.xy*zoom;
   if(framing.z>0.) {
-    vec2 uv=.5+.5*(pos*viewport.xy+vec2(0.,viewport.z));
-    vec4 wake=texture2D(wakeMap,uv);
-    vec2 shift=(wake.rg*255.-128.)/127.;
-    shift=shift*abs(shift)*${travelLimit};
+    // Sample at the grain's rest position so ambient turbulence cannot
+    // swap it onto a different trajectory halfway through a throw.
+    anchor.xz=rotatePair(anchor.xz,camera.xy);
+    anchor.yz=rotatePair(anchor.yz,camera.zw);
+    vec2 homePos=anchor.xy*(5.3/(5.3-anchor.z));
+    vec2 uv=.5+.5*(homePos*viewport.xy+vec2(0.,viewport.z));
+    vec2 cell=clamp(uv*wakeGrid.xy-.5,vec2(0.),wakeGrid.xy-1.);
+    vec4 wake=texture2D(wakeMap,(cell+.5)*wakeGrid.zw+vec2(0.,.5));
+    vec2 shift=wake.r>0. ? displacement(cell) : vec2(0.);
     float energy=wake.b;
     float turn=(wake.a*255.-128.)/127.;
     // Each grain has a stable affinity to its strand. Neighbours share the
@@ -83,7 +102,7 @@ void main() {
     vec2 offset=.12*curl+.14*vec2(f,m)+.275*(strand.yz-.5)+(.008+.14*scatter)*grain;
     // Curving strokes fan the loosened strands along different arcs.
     float fan=turn*(strand.z-.5);
-    pos+=(.035+.91*lift)*shift + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x)
+    pos+=(.105+.88*lift)*shift + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x)
       +fan*vec2(-shift.y,shift.x));
     value*=1.+energy*(air ? .72 : .09);
   }
@@ -189,7 +208,7 @@ export function renderer(gl, {data,field}) {
     const step=state.detail===0 ? 3 : 1;
     bind(step);
     if(state.wake) {
-      const {w,h,pixels}=state.wake;
+      const {w,pixels}=state.wake,h=state.wake.h*2;
       if(gridWidth!==w || gridHeight!==h) {
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
         gridWidth=w; gridHeight=h;
