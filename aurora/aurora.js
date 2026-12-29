@@ -1,10 +1,11 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=d46672df822f';
-import {landscape, renderer, update, pick, project, advanceSweep} from './cloud.js?v=bbf99e843cee';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=cc58ec3b51c1';
+import {overview, focus, anchor, zoomAt, interpolate, project, pick} from './view.js?v=045ae74c7b15';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
 const probe = $('#probe'), label = $('#label'), readout = $('#readout');
-const scrubber = $('#scrubber');
+const scrubber = $('#scrubber'), fit = $('#fit');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const day = new Intl.DateTimeFormat('ca', {day:'2-digit', month:'short', timeZone:'UTC'});
 const clock = time => new Date(time).toISOString().slice(11, 16);
@@ -32,6 +33,7 @@ let data, selected, location, lastCheck = 0, pending, touched = false;
 let frame = 0, last = 0, elapsed = 0, playing = false, minute = 0;
 let opening = reduced.matches ? 1 : 0;
 let visibleGrid, blending = false, sweep;
+let camera = overview, flight;
 const end = HOURS * 60;
 
 function average(grid) {
@@ -147,6 +149,28 @@ function schedule() {
   if (!frame && !document.hidden) frame = requestAnimationFrame(draw);
 }
 
+function moveCamera(to, duration = 680) {
+  fit.hidden = to === overview;
+  if (reduced.matches || !duration) {
+    flight = null;
+    camera = to;
+    positionPin();
+  } else {
+    flight = {from: camera, to, start: performance.now(), duration};
+  }
+  schedule();
+}
+
+function animateCamera(time) {
+  const {from, to, start, duration} = flight;
+  const t = reduced.matches ? 1 : clamp((time - start) / duration);
+  // Ease a deliberate location change, but let wheel input respond immediately.
+  const progress = duration < 300 ? 1 - (1-t)**3 : 1 - (1-t)**4 * (1+4*t);
+  camera = t < 1 ? interpolate(from, to, progress) : to;
+  if (t === 1) flight = null;
+  positionPin();
+}
+
 // Show the chosen minute immediately. Ease the local weather values once per
 // frame so a long jump never flashes through the intervening days and nights.
 function blendForecast(dt) {
@@ -186,7 +210,8 @@ function draw(time) {
     scrubber.style.setProperty('--stretch', 1 + .55 * Math.abs(sweep?.flow || 0));
   }
   opening = reduced.matches ? 1 : Math.min(1, opening + dt / (touched ? .32 : 1.8));
-  scene.draw(elapsed, opening * opening * (3 - 2 * opening), sweep);
+  if (flight) animateCamera(time);
+  scene.draw(elapsed, opening * opening * (3 - 2 * opening), sweep, camera);
   frame = 0;
   if (playing || !reduced.matches) schedule();
 }
@@ -249,13 +274,14 @@ function updateConditions() {
 
 function positionPin() {
   if (!location) return;
-  const [x, y] = project(location, view);
+  const [x, y] = project(location, view, camera);
+  probe.hidden = x < 0 || x > view.clientWidth || y < 0 || y > controls.offsetTop;
+  if (probe.hidden) return;
   const half = label.offsetWidth / 2 + 10;
   const below = controls.offsetTop - y - label.offsetHeight - 22;
   const above = below < 24;
   const room = above ? y - label.offsetHeight - 22 : below;
-  const south = project({x: 0, y: .34}, view)[1];
-  const stem = above ? 48 : Math.max(56, south - y + 10);
+  const stem = above ? 48 : 64;
   probe.style.left = x + 'px';
   probe.style.top = y + 'px';
   probe.classList.toggle('above', above);
@@ -263,8 +289,68 @@ function positionPin() {
   label.style.left = 2.5 + clamp(x, half, view.clientWidth - half) - x + 'px';
 }
 
-// Only gestures starting at an edge can scrub. A drag across the map
-// cancels the tap without changing the view or the pinned location.
+let lastTap;
+function resetView() {
+  lastTap = null;
+  selectLocation(null);
+  moveCamera(overview);
+}
+fit.addEventListener('click', resetView);
+
+function visit(place, zoom = Math.max(2, camera.zoom)) {
+  selectLocation(place);
+  moveCamera(focus(place, zoom));
+}
+
+function tap(x, y, time) {
+  // The first tap may already have moved the coast under a second tap.
+  if (lastTap && time - lastTap.time < 340 && Math.hypot(x-lastTap.x, y-lastTap.y) < 25) {
+    visit(lastTap.place, Math.max(3.35, camera.zoom * 1.65));
+    lastTap = null;
+    return;
+  }
+  const place = pick(map, view, x, y, camera);
+  if (!place) return resetView();
+  if (location) {
+    const [px, py] = project(location, view, camera);
+    if (Math.hypot(px - x, py - y) < 16) return resetView();
+  }
+  lastTap = {place, time, x, y};
+  visit(place);
+}
+
+function magnify(x, y, factor) {
+  lastTap = null;
+  const start = flight?.to || camera;
+  const origin = anchor(map, view, start, x, y);
+  moveCamera(zoomAt(view, start, origin.x, origin.y, start.zoom * factor), 190);
+}
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.clientHeight : 1;
+  const amount = e.deltaY * unit * (e.ctrlKey ? .009 : .0023);
+  magnify(e.clientX, e.clientY, Math.exp(-amount));
+}, {passive: false});
+
+// Safari reports trackpad magnification as gesture events. Touchscreen
+// pinches already have two captured pointers and are handled below.
+let trackpad;
+canvas.addEventListener('gesturestart', e => {
+  e.preventDefault();
+  if (gesture) return;
+  trackpad = {camera, ...anchor(map, view, camera, e.clientX, e.clientY)};
+});
+canvas.addEventListener('gesturechange', e => {
+  e.preventDefault();
+  if (!trackpad || gesture) return;
+  const {camera: start, x, y} = trackpad;
+  moveCamera(zoomAt(view, start, x, y, start.zoom * e.scale), 0);
+});
+canvas.addEventListener('gestureend', () => { trackpad = null; });
+
+// Only gestures starting at an edge can scrub. A single drag across the
+// country leaves the view alone. A second finger starts an anchored zoom.
 let gesture, hold, ignoreClick = false;
 function atSide(x) {
   const width = view.clientWidth;
@@ -284,14 +370,33 @@ function revealScrubber() {
 function seekPosition(position, length) {
   scrub(Math.round(end * clamp((position - 12) / Math.max(1, length - 24))));
 }
+
+function finger(e) {
+  return {id: e.pointerId, x: e.clientX, y: e.clientY};
+}
+function distance(a, b) {
+  return Math.max(12, Math.hypot(a.x - b.x, a.y - b.y));
+}
 view.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || fit.contains(e.target)) return;
+  if (!e.isPrimary) {
+    if (!gesture || gesture.kind === 'pinch' || e.pointerType !== 'touch') return;
+    const a = gesture.current, b = finger(e);
+    clearGesture();
+    ignoreClick = true;
+    lastTap = null;
+    view.setPointerCapture(b.id);
+    gesture = {
+      kind: 'pinch', a, b, camera, distance: distance(a, b),
+      ...anchor(map, view, camera, (a.x + b.x) / 2, (a.y + b.y) / 2)
+    };
+    return;
+  }
   clearGesture();
-  if (!e.isPrimary) return;
   ignoreClick = false;
   const bottom = controls.contains(e.target);
   const kind = bottom ? 'time' : atSide(e.clientX) ? 'side' : 'map';
-  gesture = {id: e.pointerId, x: e.clientX, y: e.clientY, kind, moving: false};
+  gesture = {...finger(e), current: finger(e), kind, moving: false};
   const onDate = readout.contains(e.target);
   (onDate ? readout : view).setPointerCapture(e.pointerId);
   if (kind !== 'map') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
@@ -299,31 +404,46 @@ view.addEventListener('pointerdown', e => {
 });
 function follow(e) {
   if (!gesture && e.pointerType === 'mouse' && e.target === canvas) {
-    canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' : '';
+    canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' :
+      pick(map, view, e.clientX, e.clientY, camera) ? 'zoom-in' : camera.zoom > 1 ? 'zoom-out' : '';
+  }
+  if (gesture?.kind === 'pinch') {
+    const g = gesture;
+    if (e.pointerId === g.a.id) g.a = finger(e);
+    else if (e.pointerId === g.b.id) g.b = finger(e);
+    else return;
+    const zoom = g.camera.zoom * distance(g.a, g.b) / g.distance;
+    moveCamera(zoomAt(view, g.camera, g.x, g.y, zoom), 0);
+    return;
   }
   if (gesture?.id !== e.pointerId) return;
+  gesture.current = finger(e);
   const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
   if (!gesture.moving) {
     if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
-    if (gesture.kind === 'map' || (gesture.kind === 'side' && Math.abs(dx) > Math.abs(dy))) {
-      clearGesture();
-      return;
-    }
     gesture.moving = true;
-    revealScrubber();
+    if (gesture.kind === 'side' && Math.abs(dx) > Math.abs(dy)) {
+      clearTimeout(hold);
+      gesture.kind = 'map';
+    }
+    if (gesture.kind !== 'map') revealScrubber();
   }
   if (gesture.kind === 'side') {
     seekPosition(view.clientHeight - e.clientY, view.clientHeight);
-  } else {
+  } else if (gesture.kind === 'time') {
     seekPosition(e.clientX, view.clientWidth);
   }
 }
 function release(e) {
+  if (gesture?.kind === 'pinch') {
+    if (gesture.a.id === e.pointerId || gesture.b.id === e.pointerId) clearGesture();
+    return;
+  }
   if (gesture?.id !== e.pointerId) return;
   if (e.type === 'pointerup') {
     follow(e);
     if (gesture && !gesture.moving && gesture.kind !== 'time' && !ignoreClick) {
-      selectLocation(pick(map, view, e.clientX, e.clientY));
+      tap(e.clientX, e.clientY, e.timeStamp);
     }
   }
   clearGesture();
@@ -336,7 +456,7 @@ window.addEventListener('blur', clearGesture);
 
 document.addEventListener('keydown', e => {
   if (e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.code === 'Space' && e.target !== readout) {
+  if (e.code === 'Space' && e.target !== readout && e.target !== fit) {
     e.preventDefault();
     if (!e.repeat) {
       touched = true;
@@ -344,14 +464,17 @@ document.addEventListener('keydown', e => {
     }
     return;
   }
-  if (e.key === 'Escape') {
-    selectLocation(null);
+  if (e.key === 'Escape' || e.key === '0') return resetView();
+  if (['+', '=', '-'].includes(e.key)) {
+    e.preventDefault();
+    const zoom = (flight?.to || camera).zoom * (e.key === '-' ? 1/1.35 : 1.35);
+    moveCamera(focus(location || camera, zoom), 190);
     return;
   }
   if (e.key === 'Enter' && e.target === canvas) {
     e.preventDefault();
     const [,lat,lon] = towns[town++ % towns.length];
-    selectLocation({lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68});
+    visit({lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68});
   }
 });
 

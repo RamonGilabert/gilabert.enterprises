@@ -1,5 +1,6 @@
-import {hardware, software} from './paint.js?v=9caceaa405fc';
+import {hardware, software} from './paint.js?v=5018eed6419b';
 import {at, clamp} from './forecast.js?v=d46672df822f';
+import {projection} from './view.js?v=045ae74c7b15';
 
 function randomStream(seed) {
   return () => {
@@ -74,8 +75,8 @@ export async function landscape() {
       light: (.13 + .86 * rand() ** 3 + .9 * flare) * (edge ? 1.8 : 1),
       radius: flare > .80 ? 1.08 + flare * 1.44 : 1,
       // Pin the coast and a scattering of inland lights to the surface.
-      edge, ground: edge || points.length % 6 === 0,
-      wave: 30*y + .92*Math.sin(26*x + 11*y) + .42*Math.sin(47*x - 19*y)
+      edge, ground: edge || points.length % 4 === 0,
+      wave: 28*y + .73*Math.sin(26*x + 11*y) + .35*Math.sin(47*x - 19*y)
     });
   }
   return {points};
@@ -97,35 +98,6 @@ export function update(map, values) {
   map.exposure = 1 / (1 + Math.max(0, total / map.points.length - .15) * .9);
 }
 
-// A fixed low view leaves just enough depth to distinguish north from south.
-// The lights rise vertically above the same ground used for picking and pins.
-function projection(width, height) {
-  const scale = Math.min(width * (width < height ? .93 : .8), height * 1.24);
-  return {
-    scale, dx: width * .5, dy: height * .505 + scale * .074,
-    depth: scale * .25, lift: height * .62 + scale * .58
-  };
-}
-
-export function project(p, frame) {
-  const {scale, dx, dy, depth} = projection(frame.clientWidth, frame.clientHeight);
-  return [dx + p.x * scale, dy + p.y * depth];
-}
-
-export function pick(map, frame, x, y) {
-  const m = projection(frame.clientWidth, frame.clientHeight);
-  let nearest, distance = 22 * 22;
-  for (const p of map.points) {
-    const dx = m.dx + p.x * m.scale - x;
-    const dy = m.dy + p.y * m.depth - y;
-    const d = dx * dx + dy * dy;
-    if (d < distance) {
-      nearest = p;
-      distance = d;
-    }
-  }
-  return nearest;
-}
 
 // Interpolate a single sine cycle. The drift field samples it many times per
 // particle, including on phones using the software renderer.
@@ -149,13 +121,19 @@ export function advanceSweep(state, target, dt) {
   return {position: state.position + step, flow, vertical: state.vertical};
 }
 
-export function particles(map, output, w, h, t, rise, {padX = 0, padY = 0, sweep} = {}) {
-  const {scale, dx, dy, depth, lift} = projection(w, h);
-  const light = clamp(scale / 1120, .14, 2) ** 1.52;
+export function particles(map, output, w, h, t, rise, {padX = 0, padY = 0, camera, sweep} = {}) {
+  const {scale, dx, dy, depth, lift, base, zoom} = projection(w, h, camera);
+  const size = Math.sqrt(zoom);
+  const light = 1.22 * clamp(base / 1120, .14, 2) ** 1.52 * size;
   const energy = sweep ? Math.abs(sweep.flow) : 0;
   const direction = sweep && Math.sign(sweep.flow);
+  const centerX = camera?.x || 0, centerY = camera?.y || 0;
   let i = 0;
   for (const p of map.points) {
+    // At higher magnification, skip whole columns before computing any folds.
+    const px = padX + dx + scale * p.x;
+    const y = dy + depth * p.y;
+    if (px < -6 || px >= w+2*padX+6 || y < -padY-6) continue;
     // Neighbouring lights brighten together, each on its own vertical path.
     const flow = sin(10*p.x - 6*p.y + t*.14);
     const wave = p.wave + 2.4*flow + .75*sin(17*p.x + 9*p.y - t*.23) + t*.15;
@@ -165,50 +143,63 @@ export function particles(map, output, w, h, t, rise, {padX = 0, padY = 0, sweep
     const age = p.seed + t*p.speed;
     const life = age - Math.floor(age);
     const envelope = Math.min(1, life*16, (1-life)*7);
-    const f = life * (.46 + .54*life);
-    const y = dy + depth * p.y;
-    const strength = p.ground ? 0 : p.glow * rise;
+    const f = life * (.72 + .28*life);
+    const glow = p.glow * rise;
+    const strength = p.ground ? 0 : glow;
     // Compress only very tall plumes as they approach the upper margin.
     const z = p.ground ? 0 : p.lift * rise * (.85 + .30*ridge + p.drift*sin(orbit));
     const reach = lift * z;
-    const ratio = reach / (y - h*.035);
+    const ratio = reach / Math.max(h * .2, y - h*.04);
     const height = f * reach / Math.sqrt(Math.sqrt(1 + ratio*ratio*ratio*ratio));
-    const cloud = wave - 40*height/scale;
-    const px = padX + dx + scale * p.x;
     let py = padY + y - height;
 
-    // Let a curved silver crest roll through the existing folds. The shore
-    // stays in place and the transient light never enters the forecast grid.
+    // Keep the crest in the visible region, even over a single fjord.
+    // Transient light never enters the forecast grid.
     let flash = 0;
     if (energy) {
-      const axis = sweep.vertical ? -1.32*p.y + .12*p.x : p.x + .21*p.y;
+      const east = (p.x-centerX)*zoom, south = (p.y-centerY)*zoom;
+      const axis = sweep.vertical ? -1.32*south + .12*east : east + .21*south;
       const bend = .047*sin(12*p.y + 9*p.x + t*.25) + .014*arc + .018*(p.seed-.5);
       const d = direction * (.5 + axis - sweep.position + bend);
       const u = d / (d > 0 ? .1 : .12 + .16*energy);
       if (u*u < 1) {
         const band = energy * (1-u*u) * (1-u*u);
         const fold = sin(50*d + 1.4 + .67*arc);
-        const push = scale * band * strength * (.012 + .045*p.seed*p.seed);
+        const push = base * band * strength * (.012 + .045*p.seed*p.seed);
         py -= push * (1 + fold);
         const crest = .5 + .5*fold;
         flash = band * (.21 + 2.75*crest*crest*crest) * (.42 + .58*arc);
       }
     }
 
+    if (py > h+2*padY+6) continue;
     const sparkle = .84 + .33*sin(orbit*2.2 + flow);
-    const k = light * p.light * envelope * sparkle;
-    const haze = k * (p.edge ? 1.3 + .35*ridge : (.51 + 1.18*ridge) * (1 - .93*strength));
-    const veil = .5 + .5*sin(cloud - 1 + .45*sin(8*p.x - 9*p.y + t*.24));
-    const emission = k * strength * map.exposure * (.85 + 5.6*veil*veil*veil*veil*veil);
-    // Cool silver in the unlit regions and a faint mint cast as the light rises.
-    const tip = clamp((life-.57)*3.46);
+    // Keep fine grains sharp at scale. Only the brighter flecks grow in size.
+    const grain = p.radius === 1 && p.light < .74;
+    const k = light * p.light * envelope * sparkle * (grain ? size : 1);
+    const tint = clamp(strength * (2.1 + .6*life));
+    const haze = k * (p.edge ? 1.45 + .40*ridge : (.37 + .95*ridge) * (1 - .93*tint));
+    let emission = 0;
+    if (strength) {
+      const layer = p.y - height/depth;
+      const fold = 2.25*sin(11*p.x + t*.19 + layer*3.1) + .88*sin(22*p.x + t*.24 + .87)
+        + .39*sin(39*p.x - 3*p.y - t*.32);
+      const veil = .5 + .5*sin(22*layer + fold + 1.66 + .22*flow);
+      const thread = veil*veil*veil*veil;
+      const band = thread*thread*thread;
+      emission = k * strength * map.exposure * (.80 + 2.6*thread + 18*band*band);
+    }
+    // Let silver develop into emerald through the lift, cooling at the tips.
+    const tip = clamp((life-.67)*3);
+    const wash = p.edge ? .3*glow : glow;
     output[i++] = px;
     output[i++] = py;
-    output[i++] = haze*135 + emission*(170 + 65*tip) + k*flash*198;
-    output[i++] = haze*155 + emission*(301 - 63*tip) + k*flash*221;
-    output[i++] = haze*171 + emission*(255 + 14*tip) + k*flash*226;
-    output[i++] = p.radius;
+    output[i++] = haze*(139-120*wash) + emission*(195 - tint*(174 - 39*tip)) + k*flash*113;
+    output[i++] = haze*(163+230*wash) + emission*350 + k*flash*271;
+    output[i++] = haze*(172+18*wash) + emission*(249 - tint*(78 - 47*tip)) + k*flash*191;
+    output[i++] = grain ? 1 : p.radius * size;
   }
+  return i;
 }
 
 export function renderer(canvas, map, redraw) {
@@ -267,12 +258,13 @@ export function renderer(canvas, map, redraw) {
     }
   }
 
-  function draw(t, rise, sweep) {
-    particles(map, output, viewWidth, viewHeight, t, rise, {
-      sweep, padX: (w - viewWidth) / 2, padY: (h - viewHeight) / 2
+  function draw(t, rise, sweep, camera) {
+    const length = particles(map, output, viewWidth, viewHeight, t, rise, {
+      camera, sweep, padX: (w - viewWidth) / 2, padY: (h - viewHeight) / 2
     });
-    drift(grains, output, w, h, dpr, t);
-    paint.draw(output);
+    const visible = output.subarray(0, length + 6*grains.length);
+    drift(grains, visible, w, h, dpr, t);
+    paint.draw(visible);
   }
   return {draw, resize};
 }

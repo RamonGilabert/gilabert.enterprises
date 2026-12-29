@@ -25,7 +25,7 @@ main {
   -webkit-touch-callout: none;
 }
 main[data-poster] {
-  background: #030506 url("./og-aurora-d151f0c9cd55.jpg") center / contain no-repeat;
+  background: #030506 url("./og-aurora-77041347f426.jpg") center / contain no-repeat;
 }
 main[data-poster] canvas { visibility: hidden; }
 canvas {
@@ -60,6 +60,25 @@ canvas {
 #island { outline-offset: -3px; }
 button, strong, small { font: inherit; }
 [hidden] { display: none; }
+#fit {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  animation: resolve .35s ease both;
+}
+#fit svg {
+  display: block;
+  margin: auto;
+  filter: drop-shadow(0 0 4px #b5ffdd8c);
+}
 
 #controls {
   --base: clamp(48px, 7dvh, 72px);
@@ -99,6 +118,14 @@ input {
   cursor: pointer;
 }
 #readout > * { animation: resolve .54s .12s backwards; }
+#fit:not([hidden]) ~ #controls #readout::before {
+  content: "";
+  position: absolute;
+  inset: -36px -70px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(ellipse, #030506f5 20%, #030506b5 39%, transparent 70%);
+}
 /* Reserve space for the longest date. Neither playback nor the archive
    indicator should shift the clock when a gesture starts. */
 #date { width: 11ch; text-align: left; }
@@ -194,8 +221,8 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
 #label::before {
   content: "";
   position: absolute;
-  inset: -18px -28px;
-  background: radial-gradient(ellipse, #030506ee 15%, #030506b5 45%, transparent 72%);
+  inset: -27px -50px;
+  background: radial-gradient(ellipse, #030506f5 20%, #030506cc 45%, transparent 73%);
   z-index: -1;
   animation: resolve .4s .12s both;
 }

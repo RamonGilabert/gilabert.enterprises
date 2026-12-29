@@ -6,12 +6,12 @@ At `/aurora/`, Iceland takes shape from drifting points of light. The particles 
 
 The opening selects the half-hour with the highest mean viewing estimate over land. The forecast spans 48 hours starting at the current UTC hour. The date and time at the bottom use Iceland’s local time, UTC year-round.
 
-- Iceland stays in a low, fixed profile. The shoreline and a scattering of inland lights stay in place as the aurora rises vertically. A little north–south depth keeps places at the same longitude distinct.
-- Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. Holding or dragging reveals a small track beneath the stationary clock. A silver ripple follows the gesture and fades as the particles settle into the selected forecast.
+- Iceland opens at a 41° elevation. Tap a location to focus on its forecast at 2×, or double-tap to move closer. Tap another location to shift focus. The wheel, a two-finger pinch and the + and − keys adjust magnification from 1× to 4×. The angle stays fixed.
+- Tap the sea, the selected pin or the top-right button to see the whole island again. Escape and 0 also reset the view. With the map focused, Return cycles through ten towns.
+- Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. Holding or dragging reveals a small track beneath the stationary clock. A ripple follows the gesture across the visible region and fades as the particles settle into the selected forecast.
 - Tap the date or time to play or pause the forecast. Scrubbing pauses playback. Space also toggles playback. Tab to the time slider and use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
-- Tap a location to follow it while scrubbing. Tap the sea or press Escape to clear it. With the map focused, Return cycles through ten towns.
 
-The silver particles rise and fade together in folds, picking up a hint of mint as the sky becomes favourable. More particles follow the coastline to keep the fjords recognizable. A separate field of faint particles extends behind mobile browser controls and moves independently of the selected time. Reduced motion disables drift, the ripple and the animated transitions. The WebGL 2 renderer and Canvas 2D fallback use the same particles. The sharing image is also the static fallback.
+Silver particles turn emerald and rise in folds as the local viewing estimate increases. Some particles stay on the ground, tracing the coast and tinting the land below the lights. A soft green glow extends upward from the bright particles. A separate field of faint particles extends behind mobile browser controls and moves independently of the selected time. Reduced motion makes zoom immediate and disables drift, the ripple and the animated transitions. The WebGL 2 renderer and Canvas 2D fallback share the same points and glow. The sharing image is also the static fallback.
 
 ## What height means
 
@@ -30,7 +30,7 @@ A successful response is cached locally for up to 30 minutes or the next hour bo
 
 ## Verify
 
-Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, vertical motion, fixed pin alignment and reversible scrubbing at different frame rates.
+Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, zoom anchoring, pin alignment and reversible scrubbing at different frame rates.
 
 For the sharing images, load the bundled forecast with reduced motion, hide the controls, and capture the default view at 1200 × 630, 1080 × 1080 and 1200 × 600. Use the first twelve characters of each JPEG’s SHA-256 digest in its filename and metadata. The 1200 × 630 image is also the CSS fallback. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
 

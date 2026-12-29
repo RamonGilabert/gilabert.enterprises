@@ -2,7 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, bulletin, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
-import {advanceSweep, drift, particles, pick, project, sky, update} from './cloud.js';
+import {advanceSweep, drift, particles, sky, update} from './cloud.js';
+import {anchor, focus, interpolate, maxZoom, overview, pick, project, zoomAt} from './view.js';
+import {afterglow} from './paint.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
 const midnight = Date.UTC(2026, 11, 31);
@@ -76,7 +78,7 @@ test('the 11 by 7 weather grid runs east, then north and clamps at the coast', (
   assert.equal(at(clouds, -19, 65), 38);
 });
 
-test('the low profile preserves distinct north and south targets across screen sizes', () => {
+test('the oblique view keeps the coastline readable and pin targets aligned at every scale', () => {
   const north = {x: -.23, y: -.22}, south = {x: -.23, y: .16};
   const map = {points: [north, south]};
   for (const [clientWidth, clientHeight] of [[1280, 800], [390, 844], [844, 378]]) {
@@ -87,11 +89,87 @@ test('the low profile preserves distinct north and south targets across screen s
     assert.equal(x, east);
     assert.ok(x > 0 && x < center);
     assert.ok(y > 0 && bottom < clientHeight);
-    assert.ok(bottom - y > 22 && bottom - y < (center - x) / 2);
+    const depth = (bottom - y) / (south.y - north.y);
+    const scale = (center - x) / -north.x;
+    assert.ok(depth > scale * .6 && depth < scale * .75);
     assert.equal(pick(map, frame, x + 2, y - 1), north);
     assert.equal(pick(map, frame, x - 1, bottom + 2), south);
     assert.equal(pick(map, frame, 0, 0), undefined);
+    for (const point of [north, south]) {
+      for (const zoom of [1.25, 2, 3.35, 4]) {
+        const camera = focus(point, zoom);
+        const [u, v] = project(point, frame, camera);
+        assert.ok(u > 0 && u < clientWidth && v > 0 && v < clientHeight);
+        assert.equal(pick(map, frame, u, v, camera), point);
+      }
+    }
   }
+});
+
+test('pinch and wheel zoom preserve the pointer anchor even between animation frames', () => {
+  const place = {x: -.26, y: .16};
+  const map = {points: [place, {x: .34, y: -.22}]};
+  for (const [clientWidth, clientHeight] of [[1280, 800], [390, 844], [844, 378]]) {
+    const frame = {clientWidth, clientHeight};
+    const [x, y] = project(place, frame);
+    assert.deepEqual(anchor(map, frame, overview, x+1, y+1), {x: x+1, y: y+1});
+    assert.deepEqual(anchor(map, frame, overview, 0, clientHeight), {x, y});
+    const goal = zoomAt(frame, overview, x, y, 100);
+    assert.equal(goal.zoom, maxZoom);
+    assert.equal(zoomAt(frame, goal, x, y, .2), overview);
+    for (let i = 0; i <= 20; i++) {
+      const camera = interpolate(overview, goal, i/20);
+      const [u, v] = project(place, frame, camera);
+      assert.ok(Math.hypot(u-x, v-y) < 1e-8);
+      assert.equal(pick(map, frame, x, y, camera), place);
+    }
+  }
+});
+
+test('zoom crops offscreen points and leaves the marker over the selected ground', () => {
+  const p = {x: .28, y: .1, lat: 64.5, lon: -16, ground: true,
+    phase: 0, seed: .5, speed: .02, drift: 0, light: 1, radius: 1, wave: 0};
+  const camera = focus(p, 3);
+  const frame = {clientWidth: 390, clientHeight: 844};
+  const map = {points: [{...p, x: -.35}, p]};
+  const out = new Float32Array(12);
+  update(map, Array(77).fill(.75));
+  const used = particles(map, out, 780, 1688, 1, 1, {padY: 224, camera});
+  assert.equal(used, 6);
+  const [x, y] = project(p, frame, camera);
+  assert.ok(Math.abs(out[0] / 2 - x) < .001);
+  assert.ok(Math.abs((out[1] - 224) / 2 - y) < .001);
+});
+
+test('ice silver turns green with the forecast, with a matching tint at the source', () => {
+  const p = {x: .1, y: .1, lat: 64.5, lon: -18, phase: 0, seed: .5,
+    speed: .02, drift: 0, light: 1, radius: 1, wave: 0};
+  const map = {points: [p, {...p, ground: true}]};
+  const render = chance => {
+    update(map, Array(77).fill(chance));
+    const data = new Float32Array(12);
+    particles(map, data, 390, 844, 0, 1);
+    return data;
+  };
+  const silver = render(0), green = render(.45);
+  assert.ok(silver[4] > silver[3] && silver[10] > silver[9]);
+  assert.ok(green[3] > 1.5 * green[4] && green[3] > green[2]);
+  assert.ok(green[9] > green[10] && green[9] > green[8]);
+  assert.equal(green[7], silver[7]);
+  assert.ok(green[1] < silver[1]);
+  assert.deepEqual(render(0), silver);
+});
+
+test('green light scatters upward, stays in its own column and clears on a time change', () => {
+  const glow = afterglow(60, 200);
+  const at = (col, row) => glow.pixels[(row*glow.width + col)*4 + 1];
+  glow.draw([31.5, 152.5, 15, 350, 115, 2]);
+  assert.ok(at(10, 30) > at(10, 28) && at(10, 28) > 0);
+  assert.equal(at(10, 32), 0);
+  assert.equal(at(7, 30), 0);
+  glow.draw([31.5, 152.5, 139, 163, 172, 2]);
+  assert.equal(at(10, 30), 0);
+  assert.equal(at(10, 28), 0);
 });
 
 test('the ground stays fixed as lights rise vertically, including under mobile browser bars', () => {

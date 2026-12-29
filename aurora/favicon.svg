@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <defs>
     <radialGradient id="halo">
-      <stop stop-color="#86ddca" stop-opacity=".48"/>
-      <stop offset="1" stop-color="#456f71" stop-opacity="0"/>
+      <stop stop-color="#27eb91" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#0b6749" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="veil" x2="0" y2="1">
-      <stop stop-color="#91d9cf" stop-opacity="0"/>
-      <stop offset="1" stop-color="#adf5e3" stop-opacity=".5"/>
+      <stop stop-color="#28ff91" stop-opacity="0"/>
+      <stop offset="1" stop-color="#44ffab" stop-opacity=".74"/>
     </linearGradient>
   </defs>
   <rect width="32" height="32" rx="8" fill="#030506"/>
@@ -27,6 +27,8 @@
     <circle cx="9" cy="23" r=".75"/>
     <circle cx="15" cy="24" r="1"/>
     <circle cx="23" cy="23" r=".8"/>
+  </g>
+  <g fill="#7affc3">
     <circle cx="7" cy="13" r="1"/>
     <circle cx="15" cy="5" r=".95"/>
     <circle cx="15" cy="10" r="1.35"/>

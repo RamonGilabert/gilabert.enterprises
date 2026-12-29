@@ -1,3 +1,42 @@
+// Scatter only the green light into a fine upward veil. A small shared grid
+// keeps the luminous shafts aligned with the dots in both renderers.
+export function afterglow(w, h) {
+  const width = Math.ceil(w / 3), height = Math.ceil(h / 5);
+  const energy = new Float32Array(width * height);
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  const decay = Math.exp(-1 / (height * .055));
+  const sx = width / w, sy = height / h;
+  for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+  function draw(points) {
+    energy.fill(0);
+    for (let i = 0; i < points.length; i += 6) {
+      const green = points[i+3] - .8*points[i+2] - .5*points[i+4];
+      if (green <= 0) continue;
+      const x = points[i] * sx - .5, y = points[i+1] * sy - .5;
+      if (x < 0 || x >= width-1 || y < 0 || y >= height-1) continue;
+      const u = x|0, v = y|0, tx = x-u, ty = y-v;
+      const k = points[i+5] * green / (green + 460);
+      const j = v*width + u;
+      energy[j] += k*(1-tx)*(1-ty);
+      energy[j+1] += k*tx*(1-ty);
+      energy[j+width] += k*(1-tx)*ty;
+      energy[j+width+1] += k*tx*ty;
+    }
+    // An exponential falloff along each column gives bright folds a long,
+    // feathered top without storing any light from the preceding forecast.
+    for (let j = energy.length - width - 1; j >= 0; j--) energy[j] += decay * energy[j+width];
+    for (let j = 0; j < energy.length; j++) {
+      const e = energy[j];
+      const light = e / (e + 5);
+      pixels[j*4] = light * 5;
+      pixels[j*4+1] = light * 89;
+      pixels[j*4+2] = light * 47;
+    }
+    return pixels;
+  }
+  return {draw, width, height, pixels};
+}
+
 export function hardware(gl) {
   function program(vertex, fragment) {
     const result = gl.createProgram();
@@ -49,13 +88,19 @@ export function hardware(gl) {
     }`, `
     in vec2 uv;
     uniform sampler2D sky;
+    uniform sampler2D rays;
     out vec4 color;
     void main() {
       vec3 light = textureLod(sky, uv, 0.).rgb;
       light += textureLod(sky, uv, 3.1).rgb * .72;
       light += textureLod(sky, uv, 5.4).rgb * .66;
+      light += texture(rays, uv).rgb;
       color = vec4(light, 1.);
     }`);
+  gl.useProgram(glow);
+  gl.uniform1i(gl.getUniformLocation(glow, 'rays'), 1);
+  const veil = gl.createTexture();
+  let rays;
   const size = gl.getUniformLocation(dots, 'size');
   const buffer = gl.createBuffer();
   const framebuffer = gl.createFramebuffer();
@@ -74,6 +119,14 @@ export function hardware(gl) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   function resize(w, h) {
+    rays = afterglow(w, h);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, veil);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, rays.width, rays.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.viewport(0, 0, w, h);
     gl.useProgram(dots);
     gl.uniform2f(size, w, h);
@@ -93,6 +146,9 @@ export function hardware(gl) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.generateMipmap(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rays.width, rays.height, gl.RGBA, gl.UNSIGNED_BYTE, rays.draw(points));
+    gl.activeTexture(gl.TEXTURE0);
     gl.useProgram(glow);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -106,16 +162,24 @@ export function software(canvas) {
   const haze = fog.getContext('2d');
   const halo = document.createElement('canvas');
   const diffuse = halo.getContext('2d');
-  let frame, pixels, w, h;
+  const veil = document.createElement('canvas');
+  const shafts = veil.getContext('2d');
+  const black = new Uint32Array(Uint8Array.of(0, 0, 0, 255).buffer)[0];
+  let frame, pixels, rgba, w, h, rays, image;
   function resize(width, height) {
     w = width;
     h = height;
+    rays = afterglow(w, h);
+    veil.width = rays.width;
+    veil.height = rays.height;
+    image = new ImageData(rays.pixels, rays.width, rays.height);
     fog.width = Math.max(1, Math.round(w / 9));
     fog.height = Math.max(1, Math.round(h / 9));
     halo.width = Math.max(1, Math.round(w / 36));
     halo.height = Math.max(1, Math.round(h / 36));
     frame = ctx.createImageData(w, h);
     pixels = frame.data;
+    rgba = new Uint32Array(pixels.buffer);
   }
 
   function add(i, k, r, g, b) {
@@ -125,8 +189,7 @@ export function software(canvas) {
   }
 
   function draw(points) {
-    pixels.fill(0);
-    for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+    rgba.fill(black);
     for (let i = 0; i < points.length; i += 6) {
       const x = points[i], y = points[i+1], r = points[i+2], g = points[i+3], b = points[i+4], radius = points[i+5];
       if (x < radius || y < radius || x >= w-radius || y >= h-radius) continue;
@@ -158,6 +221,9 @@ export function software(canvas) {
     ctx.globalAlpha = .66;
     ctx.drawImage(halo, 0, 0, w, h);
     ctx.globalAlpha = 1;
+    rays.draw(points);
+    shafts.putImageData(image, 0, 0);
+    ctx.drawImage(veil, 0, 0, w, h);
     ctx.globalCompositeOperation = 'source-over';
   }
   return {draw, resize};
