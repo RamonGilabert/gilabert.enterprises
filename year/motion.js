@@ -74,9 +74,12 @@ export function simulation(cloud) {
         const grainY=fract(data[i+2]*47.31)+fract(size*62.79)-1;
         const driftX=.12*curlX+.14*f+.275*(fract(strand*137.53+.61)-.5)+(.008+.14*scatter)*grainX;
         const driftY=.12*curlY+.14*m+.275*(fract(strand*49.19+.8)-.5)+(.008+.14*scatter)*grainY;
-        const fan=turn*(fract(strand*49.19+.8)-.5);
-        x+=(.105+.88*lift)*local[0]+lift*(energy*driftX-.57*turn*driftY-fan*local[1]);
-        y+=(.105+.88*lift)*local[1]+lift*(energy*driftY+.57*turn*driftX+fan*local[0]);
+        const stretched=smooth((local[0]*local[0]+local[1]*local[1])*32);
+        const side=fract(strand*49.19+.8)-.5;
+        const fan=turn*((1-stretched)*lift*side+stretched*(.53*side+.85*(lift-.51)));
+        const along=.105+.88*lift-.60*stretched*turn*fan;
+        x+=along*local[0]-fan*local[1]+lift*(energy*driftX-.57*turn*driftY);
+        y+=along*local[1]+fan*local[0]+lift*(energy*driftY+.57*turn*driftX);
         value*=1+energy*(air ? .72 : .09);
       }
       x*=scaleX;y=y*scaleY+center;

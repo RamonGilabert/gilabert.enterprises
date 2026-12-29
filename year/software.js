@@ -1,4 +1,4 @@
-import {simulation, ATTRS} from './motion.js?v=6bb2c1afb1c0';
+import {simulation, ATTRS} from './motion.js?v=06485fe28686';
 
 // Add the soft footprint of each point directly into an opaque image. This
 // path is for devices with WebGL or vertex texture sampling disabled.

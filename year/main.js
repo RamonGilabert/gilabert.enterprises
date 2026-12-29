@@ -1,9 +1,9 @@
 import {cloud} from './cloud.js?v=982764ad4bd5';
-import {renderer} from './render.js?v=2e471f7e1bef';
-import {software} from './software.js?v=2bde3a2a5262';
+import {renderer} from './render.js?v=a4d16504d21a';
+import {software} from './software.js?v=d1257d600fa9';
 import {framing} from './view.js?v=a9369ddb5f3d';
 import {screenEdges} from './edges.js?v=83e58f4dbc9a';
-import {wake} from './wake.js?v=a3035c1c702f';
+import {wake} from './wake.js?v=8323b003bf38';
 
 let canvas = document.getElementById('scene');
 const box=canvas.parentElement;

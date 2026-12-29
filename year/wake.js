@@ -14,16 +14,25 @@ function clearTexture(pixels) {
 // Position and velocity are stored separately. A cell follows a small
 // group of particles, with its rest position expressed in digit heights.
 // The shader varies the attachment of each strand within the group.
-function makeGrid(view) {
+function makeGrid(view,field) {
   const [sx,sy]=view.scale;
   const w=limit(Math.ceil(84/sx),52,196), h=limit(Math.ceil(84/sy),52,196);
   const x0=-1/sx, y0=(-1-view.center)/sy;
+  const stepX=2/(sx*w), stepY=2/(sy*h);
   const n=w*h,pixels=new Uint8Array(8*n);
+  const current=new Float32Array(n);
+  for(let row=0,k=0;row<h;row++) {
+    const y=y0+(row+.5)*stepY;
+    for(let col=0;col<w;col++,k++) {
+      const x=x0+(col+.5)*stepX;
+      current[k]=sample(field,43+x*24,123+y*24);
+    }
+  }
   clearTexture(pixels);
-  return {w,h,x0,y0,stepX:2/(sx*w),stepY:2/(sy*h),
+  return {w,h,x0,y0,stepX,stepY,
     velocity:new Float32Array(4*n),delta:new Float32Array(4*n),
     charge:new Float32Array(n),spin:new Float32Array(n),drift:new Float32Array(n),
-    pixels};
+    roll:new Float32Array(n),age:new Float32Array(n),current,pixels};
 }
 
 // A tap, resting fingertip or hovering mouse stirs a local patch.
@@ -122,6 +131,13 @@ function drag(g,hand,dx,dy,d,seconds) {
       const carry=.21*straight*smooth(stretch*.68);
       drift[k]+=grip*(coast+carry-drift[k]);
       spin[k]+=grip*(twist*2.85-spin[k]);
+      // The shear on either side of a moving finger leaves opposite
+      // circulations. The ambient current bends their dividing line.
+      const shear=side/radius*2.5+.44*hand.spin+.54*g.current[k];
+      const curl=straight*shear/Math.sqrt(.31+shear*shear);
+      g.roll[k]+=grip*(curl-g.roll[k]);
+      // A glancing touch catches only a fraction of a spinning strand.
+      g.age[k]*=Math.exp(-length*144);
       v[i+2]=Math.min(1.48,v[i+2]+length*(2.9+.36*speed));
       v[i+3]=limit(v[i+3]+length*(hand.turn+side/radius*1.6),-1,1);
     }
@@ -129,11 +145,12 @@ function drag(g,hand,dx,dy,d,seconds) {
 }
 
 // The first half of the texture holds two 16-bit offsets per cell.
-// The second half holds a coverage mask, spread and twist.
+// The second holds coverage, low twist byte, spread and high twist byte.
 const encode=x=>32768+Math.round(x*(32767/travelLimit));
 function integrate(g,dt) {
+  if(!dt) return;
   const {pixels,delta:p,velocity:v,charge,spin,drift}=g;
-  const steps=Math.ceil(dt*120), h=dt/Math.max(1,steps);
+  const steps=Math.ceil(dt*120), h=dt/steps;
   const cool=Math.exp(-1.04*dt), relax=Math.exp(-2.09*dt);
   const open=1-Math.exp(-13*dt), turn=1-Math.exp(-5*dt);
   for(let i=0,k=0;i<p.length;i+=4,k++) {
@@ -144,7 +161,15 @@ function integrate(g,dt) {
     const omega=spin[k]*=relax;
     // Let each swept patch coast independently. Bring the restoring
     // force in gradually, with extra resistance on very long throws.
-    const glide=smooth((drift[k]-dt*.5)/.21);
+    const coast=drift[k]-dt*.5;
+    const glide=smooth(coast/.21);
+    // Delay the roll until this patch is free of the finger. A wider
+    // orbit turns more slowly, so fast throws keep their initial heading.
+    const age=g.age[k]+dt*.5;
+    const rolling=smooth((age-.17)/.31)*smooth(1-coast/.59);
+    const angle=dt*rolling*5.9*g.roll[k]/(1+.48*(x*x+y*y));
+    g.age[k]=Math.min(.5,age+dt*.5);
+    g.roll[k]*=Math.exp(-dt*1.35*rolling);
     drift[k]=Math.max(0,drift[k]-dt);
     const spring=(15.4-7.5*heat)*(1-.99*glide);
     const drag=(6.1-1.6*heat)*(1-.77*glide);
@@ -160,6 +185,16 @@ function integrate(g,dt) {
       vy+=h*ay;
       x+=h*vx;y+=h*vy;
     }
+    if(angle) {
+      // Advect the offset and its velocity together. This preserves
+      // their lengths as the patch turns through the top of its arc.
+      const c=Math.cos(angle),s=Math.sin(angle);
+      const x0=x, v0=vx;
+      x=c*x-s*y;
+      y=s*x0+c*y;
+      vx=c*vx-s*vy;
+      vy=s*v0+c*vy;
+    }
     const r2=x*x+y*y;
     if(r2>travelLimit*travelLimit) {
       const scale=travelLimit/Math.sqrt(r2);
@@ -170,11 +205,12 @@ function integrate(g,dt) {
     p[i]=x;p[i+1]=y;v[i]=vx;v[i+1]=vy;
     v[i+2]*=relax;v[i+3]*=relax;
     const spread=p[i+2]+=open*(clamp(v[i+2])-p[i+2]);
-    const twist=p[i+3]+=turn*(v[i+3]-p[i+3]);
+    const twist=p[i+3]+=turn*(limit(v[i+3]+rolling*g.roll[k],-1,1)-p[i+3]);
     const u=encode(x),w=encode(y);
     pixels[i]=u>>8;pixels[i+1]=w>>8;
     pixels[i+2]=u&255;pixels[i+3]=w&255;
-    pixels[mask+2]=Math.round(spread*255);pixels[mask+3]=128+Math.round(twist*127);
+    const spinBytes=32768+Math.round(twist*32767);
+    pixels[mask+1]=spinBytes&255;pixels[mask+2]=Math.round(spread*255);pixels[mask+3]=spinBytes>>8;
   }
 }
 
@@ -184,7 +220,7 @@ export function wake({field},seed=Date.now()) {
   let grid, remaining=0, previous=null, time=0;
 
   function resize(view) {
-    grid=makeGrid(view);
+    grid=makeGrid(view,field);
     remaining=0;
     hands.clear();
     previous=null;
@@ -237,6 +273,8 @@ export function wake({field},seed=Date.now()) {
       grid.charge.fill(0);
       grid.spin.fill(0);
       grid.drift.fill(0);
+      grid.roll.fill(0);
+      grid.age.fill(0);
       clearTexture(grid.pixels);
       return null;
     }

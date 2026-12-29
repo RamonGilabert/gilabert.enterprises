@@ -1,6 +1,6 @@
 import {STRIDE} from './cloud.js?v=982764ad4bd5';
 import {uniforms} from './view.js?v=a9369ddb5f3d';
-import {travelLimit} from './wake.js?v=a3035c1c702f';
+import {travelLimit} from './wake.js?v=8323b003bf38';
 
 // Figure and background stay in the same buffer, including during touch.
 export const attributes = {home:3, pigment:4, primary:1, portrait:2};
@@ -30,14 +30,21 @@ vec2 rotatePair(vec2 p, vec2 cs) {
 
 // Hardware filtering can round each byte to eight bits before combining
 // them. Interpolate the four texels at full precision for a smooth glide.
-vec2 displacement(vec2 cell) {
+vec4 wakeAt(vec2 cell) {
   vec2 base=min(floor(cell),wakeGrid.xy-2.);
   vec2 f=cell-base, stepUV=wakeGrid.zw;
   vec2 uv=(base+.5)*stepUV;
-  vec4 a=mix(texture2D(wakeMap,uv),texture2D(wakeMap,uv+vec2(stepUV.x,0.)),f.x);
-  vec4 b=mix(texture2D(wakeMap,uv+vec2(0.,stepUV.y)),texture2D(wakeMap,uv+stepUV),f.x);
+  vec2 dx=vec2(stepUV.x,0.), dy=vec2(0.,stepUV.y);
+  vec4 a=mix(texture2D(wakeMap,uv),texture2D(wakeMap,uv+dx),f.x);
+  vec4 b=mix(texture2D(wakeMap,uv+dy),texture2D(wakeMap,uv+stepUV),f.x);
   vec4 bytes=mix(a,b,f.y);
-  return ((bytes.rg*256.+bytes.ba)*255.-32768.)*${travelLimit/32767};
+  vec2 shift=((bytes.rg*256.+bytes.ba)*255.-32768.)*${travelLimit/32767};
+  uv.y+=.5;
+  a=mix(texture2D(wakeMap,uv),texture2D(wakeMap,uv+dx),f.x);
+  b=mix(texture2D(wakeMap,uv+dy),texture2D(wakeMap,uv+stepUV),f.x);
+  bytes=mix(a,b,f.y);
+  float turn=((bytes.a*256.+bytes.g)*255.-32768.)/32767.;
+  return vec4(shift,bytes.b,turn);
 }
 
 void main() {
@@ -87,10 +94,10 @@ void main() {
     vec2 homePos=anchor.xy*(5.3/(5.3-anchor.z));
     vec2 uv=.5+.5*(homePos*viewport.xy+vec2(0.,viewport.z));
     vec2 cell=clamp(uv*wakeGrid.xy-.5,vec2(0.),wakeGrid.xy-1.);
-    vec4 wake=texture2D(wakeMap,(cell+.5)*wakeGrid.zw+vec2(0.,.5));
-    vec2 shift=wake.r>0. ? displacement(cell) : vec2(0.);
-    float energy=wake.b;
-    float turn=(wake.a*255.-128.)/127.;
+    float covered=texture2D(wakeMap,(cell+.5)*wakeGrid.zw+vec2(0.,.5)).r;
+    vec4 wake=covered>0. ? wakeAt(cell) : vec4(0.);
+    vec2 shift=wake.xy;
+    float energy=wake.z, turn=wake.w;
     // Each grain has a stable affinity to its strand. Neighbours share the
     // same curl, but some lift away further and return along different arcs.
     vec3 strand=fract(pigment.z*vec3(73.53,137.53,49.19)+vec3(.17,.61,.8));
@@ -100,10 +107,11 @@ void main() {
     vec2 grain=fract(vec2(pigment.x*17.73,home.z*47.31))
                +fract(vec2(pigment.y*241.44,pigment.x*62.79))-1.;
     vec2 offset=.12*curl+.14*vec2(f,m)+.275*(strand.yz-.5)+(.008+.14*scatter)*grain;
-    // Curving strokes fan the loosened strands along different arcs.
-    float fan=turn*(strand.z-.5);
-    pos+=(.105+.88*lift)*shift + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x)
-      +fan*vec2(-shift.y,shift.x));
+    // As a strand stretches, loose grains overtake the heavier core.
+    float stretched=ease(dot(shift,shift)*32.);
+    float fan=turn*mix(lift*(strand.z-.5),.53*(strand.z-.5)+.85*(lift-.51),stretched);
+    pos+=(.105+.88*lift-.60*stretched*turn*fan)*shift + fan*vec2(-shift.y,shift.x)
+      + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x));
     value*=1.+energy*(air ? .72 : .09);
   }
   float diameter=size*viewport.w*zoom*max(mod(primary,2.),framing.y)*(1.+.55*fringe);
