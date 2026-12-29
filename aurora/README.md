@@ -6,7 +6,8 @@ At `/aurora/`, Iceland takes shape from drifting points of light. The particles 
 
 The clock opens at the current minute in Iceland and follows it until you scrub or start playback. Iceland uses UTC year-round. The forecast spans 48 hours starting at the current UTC hour.
 
-- Iceland opens at a 41° elevation. Drag up to see the auroras in profile or down to look straight down at the island. North stays at the top. With the map focused, the up and down arrow keys adjust the angle.
+- Iceland opens at a 41° elevation. At 1×, drag up to see the auroras in profile or down to look straight down at the island. North stays at the top.
+- When zoomed in, drag with one finger or the mouse to pan in any direction. Slide two fingers up or down together, or hold Shift while dragging, to tilt. You can lift one finger after a pinch and keep panning with the other. With the map focused, the up and down arrow keys tilt the view and Shift with the arrow keys pans it.
 - Tap a location to see its forecast at 2×, or double-tap to move closer. Tapping a bright green curtain selects the place it rises from, even if the light appears over a different part of the island. For an exact ground location, tilt the island all the way overhead. The pin stays at the selected coordinates as you scrub. Its label appears above the pin when the light there is less dense. Tap another location to shift focus. The wheel, a two-finger pinch and the + and − keys adjust magnification from 1× to 4×. Return cycles through ten towns.
 - Tap the underlined place name or coordinates to open the pin in Apple Maps. The link uses the original coordinates even when the label names a nearby town.
 - Tap the sea, the selected pin or the top-right button to restore the opening view. Escape and 0 also reset the angle and zoom.
@@ -15,7 +16,7 @@ The clock opens at the current minute in Iceland and follows it until you scrub 
 
 Silver particles turn emerald and rise in folds as the local viewing estimate increases. Some stay on the ground, tracing the coast and tinting the land below the lights. A scattering of grains over the fjords blends the shore into the sky. The upward glow of the brighter particles shortens as the view approaches overhead.
 
-The sky extends behind mobile browser controls. Nearby particles move more than distant ones as the island tilts and grow faster as you zoom in. Both WebGL 2 and Canvas 2D draw them separately from the glow to keep them sharp. Reduced motion makes tilt and zoom immediate and disables drift, the ripple and animated transitions. The sharing image is also the static fallback.
+The sky extends behind Safari’s translucent controls. As the bars expand and collapse, the visible frame changes height while the canvas keeps the same dimensions. Nearby particles follow more of each pan or tilt than distant ones and grow faster as you zoom in. Both WebGL 2 and Canvas 2D draw them separately from the glow to keep them sharp. Reduced motion makes panning, tilt and zoom immediate and disables drift, the ripple and animated transitions. The sharing image is also the static fallback.
 
 ## What height means
 
@@ -36,7 +37,7 @@ A successful response is cached locally for up to 30 minutes or the next hour bo
 
 ## Verify
 
-Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, vertical tilt, sky and map zoom, label placement, pin alignment and reversible scrubbing at different frame rates.
+Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, vertical tilt, sky and map zoom, panning at every angle, label placement, pin alignment and reversible scrubbing at different frame rates.
 
 Open Graph, X and the CSS fallback share one 1200 × 630 JPEG. To reproduce it, load the bundled forecast with reduced motion, select 28 December 2026 at 20:00 UTC and hide the controls. Use the first twelve characters of the JPEG’s SHA-256 digest in its filename, metadata and CSS reference. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, bulletin, conditions, currentMinute, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, pickLight, sky, update} from './cloud.js';
-import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
+import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, overview, pan, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
@@ -216,6 +216,75 @@ test('pinch and wheel zoom preserve the pointer anchor even between animation fr
       assert.ok(Math.hypot(u-x, v-y) < 1e-8);
       assert.equal(pick(map, frame, x, y, camera), place);
     }
+  }
+});
+
+test('a zoomed drag moves the island and the pin by the finger distance at any pitch', () => {
+  const place = {x: -.11, y: -.08};
+  for (const [clientWidth, clientHeight] of [[390,844], [844,390], [1280,800]]) {
+    const frame = {clientWidth, clientHeight};
+    for (const pitch of [0, .00001, .22, overview.pitch, Math.PI/2]) {
+      const first = tilt(overview, pitch - overview.pitch);
+      assert.equal(pan(frame, first, 120, -40), first);
+      const start = focus(place, 2.5, first);
+      const [x, y] = project(place, frame, start);
+      const end = pan(frame, start, 44, -32);
+      assert.equal(end.zoom, start.zoom);
+      assert.equal(end.pitch, start.pitch);
+      for (const t of [0, .35, 1]) {
+        const camera = interpolate(start, end, t);
+        const [u, v] = project(place, frame, camera);
+        assert.ok(Math.hypot(u - x - 44*t, v - y + 32*t) < 1e-8);
+        assert.equal(pick({points:[place]}, frame, u, v, camera), place);
+      }
+      const back = pan(frame, end, -44, 32);
+      const [u, v] = project(place, frame, back);
+      assert.ok(Math.hypot(u-x, v-y) < 1e-8);
+      assert.deepEqual(zoomAt(frame, end, x, y, 1), first);
+    }
+  }
+});
+
+test('a pinch can travel with its midpoint after a pan, including in profile', () => {
+  const frame = {clientWidth:390, clientHeight:844};
+  const point = {x: -.06, y: -.24};
+  for (const delta of [-1, -.5, 0, 1]) {
+    const start = focus(point, 2, tilt(overview, delta));
+    const camera = pan(frame, start, 21, 26);
+    const [x, y] = project(point, frame, camera);
+    const end = pan(frame, zoomAt(frame, camera, x, y, 3), 31, -17);
+    const [u, v] = project(point, frame, end);
+    assert.ok(Math.hypot(u-x-31, v-y+17) < 1e-8);
+    assert.equal(end.pitch, start.pitch);
+  }
+});
+
+test('a lifted profile stays on screen on rotation and drags from its visible position', () => {
+  const tall = {clientWidth:390, clientHeight:844};
+  const wide = {clientWidth:844, clientHeight:390};
+  const point = {x:0, y:0};
+  const flat = focus(point, maxZoom, tilt(overview, -Math.PI));
+  for (const sign of [-1, 1]) {
+    const moved = pan(tall, flat, 0, sign * 400);
+    const [, y] = project(point, wide, moved);
+    assert.ok(y > 0 && y < wide.clientHeight * .85);
+    const [, back] = project(point, wide, pan(wide, moved, 0, -sign * 9));
+    assert.ok(Math.abs(back - y + sign * 9) < 1e-8);
+  }
+});
+
+test('extreme drags stay near the coast, and reversing direction responds immediately', () => {
+  const frame = {clientWidth:1180, clientHeight:780};
+  const start = focus({x:0, y:0}, maxZoom, tilt(overview, Math.PI));
+  for (const dx of [-1, 1]) {
+    const coast = dx === 1 ? {x:-.34, y:.22} : {x:.36, y:.1};
+    const end = pan(frame, start, dx * 5000, -5000);
+    const [x, y] = project(coast, frame, end);
+    assert.ok(x > 0 && x < frame.clientWidth && y > 0 && y < frame.clientHeight);
+    const stuck = pan(frame, end, dx * 400, -400);
+    assert.deepEqual(project(coast, frame, stuck), [x, y]);
+    const [u, v] = project(coast, frame, pan(frame, stuck, -dx * 11, 7));
+    assert.ok(Math.hypot(u-x+dx*11, v-y-7) < 1e-8);
   }
 });
 
@@ -507,6 +576,24 @@ test('near and far sky particles zoom around the same off-centre touch as Icelan
     assert.ok(Math.abs((zoomed[i+1]-padY-y) - ratio*(start[i+1]-padY-y)) < .001);
   }
   assert.deepEqual(draw(zoomAt(frame, end, x, y, 1)), start);
+});
+
+test('panning carries the sky with the map, with less travel for the distant grains', () => {
+  const frame = {clientWidth:390, clientHeight:844};
+  const grains = [0,1].map(depth => ({x:.5, y:.5, speed:0, power:1, phase:0, radius:1, depth}));
+  const draw = camera => {
+    const out = new Float32Array(12);
+    drift(grains, out, 390, 1068, 1, 0, projection(390,844,camera), 112);
+    return out;
+  };
+  for (const angle of [-1, 0, 1]) {
+    const camera = focus({x:0,y:0}, 2, tilt(overview, angle));
+    const start = draw(camera);
+    const end = draw(pan(frame, camera, 50, -36));
+    const far = end[0]-start[0], near = end[6]-start[6];
+    assert.ok(0 < far && far < near && near < 50);
+    assert.ok(0 < start[1]-end[1] && start[1]-end[1] < start[7]-end[7] && start[7]-end[7] < 36);
+  }
 });
 
 test('tilt moves the sky vertically in depth, independently of zoom and latitude', () => {

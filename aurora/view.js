@@ -4,12 +4,20 @@ import {clamp} from './forecast.js?v=a7fa1c914fba';
 // for the coast, the rising lights, pointer hits and the location marker.
 const overhead = Math.PI / 2;
 const initialSlope = .655;
-export const overview = Object.freeze({zoom: 1, x: 0, y: 0, pitch: Math.asin(initialSlope), skyY: 0});
+const profileSlope = .4;
+const latitudeLimit = .31;
+export const overview = Object.freeze({zoom: 1, x: 0, y: 0, pitch: Math.asin(initialSlope), offsetY: 0, skyY: 0});
 export const maxZoom = 4;
 const initialLift = Math.cos(overview.pitch);
 
 export function tilt(camera, delta) {
-  return {...camera, pitch: clamp(camera.pitch + delta, 0, overhead)};
+  const pitch = clamp(camera.pitch + delta, 0, overhead);
+  // A profile can be lifted in the frame. Ease that extra shift away as
+  // the island opens out and latitude once again spans the screen.
+  const before = profileSlope - Math.sin(camera.pitch);
+  const fade = before > 0 ? clamp((profileSlope - Math.sin(pitch)) / before) : 0;
+  const offsetY = camera.offsetY * fade;
+  return {...camera, pitch, offsetY};
 }
 
 export function dragTilt(camera, frame, fromY, toY) {
@@ -30,11 +38,14 @@ export function projection(width, height, camera = overview) {
   const depth = scale * slope;
   const skyOrigin = height * .49 + base * .028;
   const ox = width * .5, oy = skyOrigin - margin;
+  // Rotating a phone can leave far less room for a lifted profile.
+  const limit = latitudeLimit * Math.max(height, depth);
+  const shift = clamp(depth * y + scale * camera.offsetY, -limit, limit);
   return {
     scale, depth, base, zoom, ox, oy, vertical,
     centerX: x, centerY: y, referenceDepth: scale * initialSlope,
     dx: ox - scale * x,
-    dy: oy - depth * y,
+    dy: oy - shift,
     // Keep the zoom anchor independent of tilt, even over a distant fjord.
     skyOrigin, skyShift: -scale * skyY,
     skyTilt: (overview.pitch - pitch) * Math.min(height, width * 1.45) * .07,
@@ -96,31 +107,61 @@ export function anchor(map, frame, camera, x, y) {
 }
 
 // Limit travel towards the ocean and ease back to the full island at 1×.
+const travel = zoom => Math.min(1, (zoom - 1) * 1.25);
+
 export function focus(point, zoom, camera = overview) {
-  if (zoom <= 1 && camera.pitch === overview.pitch) return overview;
+  if (zoom <= 1) return camera.pitch === overview.pitch ? overview : {...overview, pitch: camera.pitch};
   zoom = clamp(zoom, 1, maxZoom);
-  const range = Math.min(1, (zoom - 1) * 1.25);
-  const y = clamp(point.y, -.31 * range, .31 * range);
+  const range = travel(zoom);
+  const x = clamp(point.x, -.44 * range, .44 * range);
+  // Follow the two sloping stretches of the south coast. The corners of
+  // a rectangular limit would show only ocean at 4× from overhead.
+  const south = Math.min(latitudeLimit * range, .43 - .60*x, .46 + .48*x);
+  const y = clamp(point.y, -latitudeLimit * range, south);
   return {
     zoom, pitch: camera.pitch,
-    x: clamp(point.x, -.44 * range, .44 * range),
-    y, skyY: y * Math.sin(camera.pitch)
+    x, y, offsetY: 0, skyY: y * Math.sin(camera.pitch)
   };
+}
+
+// Pan and zoom share the same centre, measured in projected island widths.
+// Bound the displacement on screen first. At a low angle even a pin close
+// to the northern coast can move freely up and down in the frame.
+function translate(frame, camera, m, zoom, u, v) {
+  const slope = m.depth / m.scale;
+  const span = Math.max(slope, Math.min(profileSlope, frame.clientHeight / (m.base * zoom)));
+  const limit = latitudeLimit * travel(zoom) * span;
+  const start = (m.oy - m.dy) / m.scale;
+  const end = clamp(start + v, -limit, limit);
+  // As the ground flattens, smoothly transfer the vertical movement from
+  // latitude to the entire profile. Never divide by a vanishing depth.
+  const y = slope >= span ? end / slope : camera.y + (end - start) * slope / (span * span);
+  const next = focus({x: camera.x + u, y}, zoom, camera);
+  if (slope < span) next.offsetY = end - next.y * slope;
+  const shift = next.y * slope + next.offsetY - start;
+  next.skyY = clamp(camera.skyY + shift, -.5 * travel(zoom), .5 * travel(zoom));
+  return next;
+}
+
+export function pan(frame, camera, dx, dy) {
+  if (camera.zoom <= 1 || (!dx && !dy)) return camera;
+  const m = projection(frame.clientWidth, frame.clientHeight, camera);
+  return translate(frame, camera, m, camera.zoom, -dx / m.scale, -dy / m.scale);
 }
 
 // The ground beneath a wheel cursor or pinch midpoint stays under it.
 export function zoomAt(frame, camera, x, y, zoom) {
   zoom = clamp(zoom, 1, maxZoom);
+  if (zoom === 1) return focus(camera, 1, camera);
+  if (zoom === camera.zoom) return camera;
   const m = projection(frame.clientWidth, frame.clientHeight, camera);
   const change = 1 - camera.zoom / zoom;
   const u = (x - m.ox) * change / m.scale;
-  // Looking exactly along the surface, screen Y no longer resolves latitude.
-  const v = m.depth ? (y - m.oy) * change / m.depth : 0;
-  const next = focus({x: camera.x + u, y: camera.y + v}, zoom, camera);
-  if (zoom === 1) return next;
+  const v = (y - m.oy) * change / m.scale;
+  const next = translate(frame, camera, m, zoom, u, v);
   // The sky keeps its own vertical anchor. Projecting it through the land
   // again after a tilt would make the first pinch jump.
-  const limit = .5 * Math.min(1, (zoom - 1) * 1.25);
+  const limit = .5 * travel(zoom);
   next.skyY = clamp(camera.skyY + (y - m.skyOrigin) * change / m.scale, -limit, limit);
   return next;
 }
@@ -132,6 +173,7 @@ export function interpolate(a, b, t) {
   return {
     zoom,
     pitch: a.pitch + (b.pitch - a.pitch) * t,
+    offsetY: (from * a.offsetY + to * b.offsetY) / zoom,
     skyY: (from * a.skyY + to * b.skyY) / zoom,
     x: (from * a.x + to * b.x) / zoom,
     y: (from * a.y + to * b.y) / zoom

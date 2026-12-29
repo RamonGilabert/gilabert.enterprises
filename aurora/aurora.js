@@ -1,6 +1,6 @@
 import {field, at, clamp, conditions, currentMinute, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=a7fa1c914fba';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=d3b992046930';
-import {overview, tilt, dragTilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=7f5c7d2eb05f';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=2128a5607747';
+import {overview, tilt, dragTilt, pan, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=81710cf1f102';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -24,6 +24,15 @@ function saved() {
     if (validForecast(data) && data.start <= Date.now() && data.received <= Date.now()) return data;
   } catch { /* Storage is optional. */ }
 }
+
+// Centre the visible frame before waiting for the map or the forecast.
+function centerView() {
+  const page = document.scrollingElement;
+  if (page && Math.abs(page.scrollTop - view.offsetTop) > .5) page.scrollTop = view.offsetTop;
+}
+centerView();
+window.addEventListener('pageshow', centerView);
+document.addEventListener('scrollend', centerView);
 
 const [map, backup] = await Promise.all([
   landscape(), saved() || fetch('./archive.json').then(r => r.json())
@@ -266,25 +275,23 @@ function draw(time) {
   if (playing || !reduced.matches) schedule();
 }
 
-function centerView() {
-  const page = document.scrollingElement;
-  if (page && Math.abs(page.scrollTop - view.offsetTop) > 1) page.scrollTop = view.offsetTop;
-}
 function resize() {
   centerView();
   scene.resize();
   positionPin();
   schedule();
 }
-new ResizeObserver(resize).observe(view);
-window.addEventListener('pageshow', centerView);
-document.addEventListener('scrollend', centerView);
+const viewportObserver = new ResizeObserver(resize);
+viewportObserver.observe(view);
+viewportObserver.observe(canvas);
+window.addEventListener('resize', resize);
+window.visualViewport?.addEventListener('resize', resize);
 document.addEventListener('visibilitychange', () => {
   clearGesture();
   cancelClockTap();
   last = 0;
   syncClock();
-  schedule();
+  if (!document.hidden) resize();
 });
 reduced.addEventListener('change', schedule);
 
@@ -419,9 +426,13 @@ canvas.addEventListener('gesturechange', e => {
 });
 canvas.addEventListener('gestureend', () => { trackpad = null; });
 
-// Lock a drag to the region where it starts. Tilting past the bottom edge
-// must never scrub time. A second finger switches to anchored zoom.
-let gesture, hold;
+// Lock each drag to its starting region. Panning or tilting past the bottom
+// edge must never scrub time.
+let gesture, hold, draggedLink = false;
+// The place name is a link on tap, but should never trap a map drag.
+placeLink.addEventListener('click', e => {
+  if (draggedLink && e.detail) e.preventDefault();
+});
 function atSide(x) {
   const width = view.clientWidth;
   return Math.min(x, width - x) < clamp(width * .055, 32, 76);
@@ -448,31 +459,64 @@ function finger(e) {
 function distance(a, b) {
   return Math.max(12, Math.hypot(a.x - b.x, a.y - b.y));
 }
+function midpoint(a, b) {
+  return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+}
 view.addEventListener('pointerdown', e => {
   const onDate = readout.contains(e.target);
+  const onPlace = placeLink.contains(e.target);
   const second = onDate && e.timeStamp - lastClockTap <= doubleTapDelay;
   cancelClockTap();
-  if (e.button !== 0 || fit.contains(e.target) || placeLink.contains(e.target)) return;
+  if (e.button !== 0 || fit.contains(e.target)) return;
   if (!e.isPrimary) {
     if (!gesture || gesture.kind === 'pinch' || e.pointerType !== 'touch') return;
+    if (gesture.onPlace || onPlace) draggedLink = true;
     const a = gesture.current, b = finger(e);
     clearGesture();
     lastTap = null;
     view.setPointerCapture(b.id);
+    const start = currentView(), center = midpoint(a, b);
     gesture = {
-      kind: 'pinch', a, b, camera, distance: distance(a, b),
-      ...anchor(map, view, camera, (a.x + b.x) / 2, (a.y + b.y) / 2)
+      kind: 'pinch', a, b, startA: a, startB: b, camera: start, center, distance: distance(a, b),
+      origin: anchor(map, view, start, center.x, center.y)
     };
     return;
   }
   clearGesture();
+  draggedLink = false;
   const bottom = controls.contains(e.target);
-  const kind = bottom ? 'time' : atSide(e.clientX) ? 'side' : 'map';
-  gesture = {...finger(e), current: finger(e), kind, onDate, second, moving: false};
-  (onDate ? readout : view).setPointerCapture(e.pointerId);
+  const kind = bottom ? 'time' : !onPlace && atSide(e.clientX) ? 'side' : 'map';
+  gesture = {...finger(e), current: finger(e), kind, onDate, onPlace, second, moving: false};
+  (onDate ? readout : onPlace ? placeLink : view).setPointerCapture(e.pointerId);
   if (kind !== 'map') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
   if (bottom && !onDate) seekPosition(e.clientX, view.clientWidth);
 });
+function pinch(g, ending = false) {
+  const center = midpoint(g.a, g.b);
+  const dx = center.x - g.center.x, dy = center.y - g.center.y;
+  const span = distance(g.a, g.b);
+  // When zoomed, parallel vertical fingers tilt. Lock the choice once so
+  // minor changes in finger separation never turn a tilt into a pinch.
+  if (g.camera.zoom > 1 && !g.mode) {
+    const spread = Math.abs(span - g.distance);
+    if (Math.max(Math.abs(dx), Math.abs(dy), spread) < 6) return;
+    // Browsers report a pair of contacts one at a time. Give the other
+    // finger a sample before deciding, but allow a stationary pinch anchor.
+    if (!ending && !g.waiting && (g.a === g.startA || g.b === g.startB)) {
+      g.waiting = true;
+      return;
+    }
+    const parallel = (g.a.y - g.startA.y) * (g.b.y - g.startB.y) > 0;
+    g.mode = parallel && Math.abs(dy) > 1.4 * Math.max(Math.abs(dx), spread) ? 'tilt' : 'zoom';
+  }
+  if (g.mode === 'tilt') {
+    moveCamera(dragTilt(g.camera, view, g.center.y, center.y), 120);
+    return;
+  }
+  const zoom = g.camera.zoom * span / g.distance;
+  const next = zoomAt(view, g.camera, g.origin.x, g.origin.y, zoom);
+  moveCamera(pan(view, next, dx, dy), 105);
+}
 function follow(e) {
   if (!gesture && e.pointerType === 'mouse' && e.target === canvas) {
     canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' : '';
@@ -482,17 +526,16 @@ function follow(e) {
     if (e.pointerId === g.a.id) g.a = finger(e);
     else if (e.pointerId === g.b.id) g.b = finger(e);
     else return;
-    const zoom = g.camera.zoom * distance(g.a, g.b) / g.distance;
-    moveCamera(zoomAt(view, g.camera, g.x, g.y, zoom), 105);
-    return;
+    return pinch(g);
   }
   if (gesture?.id !== e.pointerId) return;
-  const previous = gesture.current;
+  const previous = gesture.moving ? gesture.current : gesture;
   gesture.current = finger(e);
   const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
   if (!gesture.moving) {
     if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
     gesture.moving = true;
+    if (gesture.onPlace) draggedLink = true;
     if (gesture.kind === 'side' && Math.abs(dx) > Math.abs(dy)) {
       clearTimeout(hold);
       controls.classList.remove('scrubbing');
@@ -501,12 +544,20 @@ function follow(e) {
     if (gesture.kind === 'map') {
       lastTap = null;
       canvas.style.cursor = 'grabbing';
+      const start = currentView();
+      if (start.zoom > 1 && !e.shiftKey) {
+        gesture.kind = 'pan';
+        gesture.camera = start;
+      }
     } else revealScrubber();
   }
   if (gesture.kind === 'side') {
     seekPosition(view.clientHeight - e.clientY, view.clientHeight);
   } else if (gesture.kind === 'time') {
     seekPosition(e.clientX, view.clientWidth);
+  } else if (gesture.kind === 'pan') {
+    gesture.camera = pan(view, gesture.camera, e.clientX - previous.x, e.clientY - previous.y);
+    moveCamera(gesture.camera, 85);
   } else if (previous.y !== e.clientY && (gesture.camera || Math.abs(dy) >= 6)) {
     gesture.camera = dragTilt(gesture.camera || camera, view, previous.y, e.clientY);
     moveCamera(gesture.camera, 140);
@@ -514,7 +565,16 @@ function follow(e) {
 }
 function release(e) {
   if (gesture?.kind === 'pinch') {
-    if (gesture.a.id === e.pointerId || gesture.b.id === e.pointerId) clearGesture();
+    const {a, b} = gesture;
+    if (a.id !== e.pointerId && b.id !== e.pointerId) return;
+    if (e.type === 'pointerup' && gesture.waiting && !gesture.mode) pinch(gesture, true);
+    const other = a.id === e.pointerId ? b : a;
+    clearGesture();
+    // Continue under the remaining fingertip without a jump or a stray tap.
+    const start = currentView();
+    if (e.type === 'pointerup' && start.zoom > 1) {
+      gesture = {...other, current: other, moving: true, camera: start, kind: 'pan'};
+    }
     return;
   }
   if (gesture?.id !== e.pointerId) return;
@@ -522,7 +582,7 @@ function release(e) {
     follow(e);
     if (gesture && !gesture.moving && !gesture.held) {
       if (gesture.onDate) tapClock(e.timeStamp, gesture.second);
-      else if (gesture.kind !== 'time') tap(e.clientX, e.clientY, e.timeStamp);
+      else if (gesture.kind !== 'time' && !gesture.onPlace) tap(e.clientX, e.clientY, e.timeStamp);
     }
   }
   clearGesture();
@@ -552,6 +612,13 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' || e.key === '0') return resetView();
+  if (e.target === canvas && e.shiftKey && currentView().zoom > 1) {
+    const step = {ArrowLeft: [48, 0], ArrowRight: [-48, 0], ArrowUp: [0, 48], ArrowDown: [0, -48]}[e.key];
+    if (step) {
+      e.preventDefault();
+      return moveCamera(pan(view, currentView(), ...step), 105);
+    }
+  }
   if (e.target !== range && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
     const delta = (e.key === 'ArrowUp' ? 1 : -1) * Math.PI / 18;
