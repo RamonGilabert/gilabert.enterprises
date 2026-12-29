@@ -141,13 +141,13 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   --stretch: 1;
   position: absolute;
   inset-inline: 12px;
-  bottom: calc(var(--base) - 20px);
+  /* Let touches on the line win over the lower edge of the clock button. */
+  bottom: calc(var(--base) - 26px);
+  box-sizing: content-box;
+  border-block: 6px solid transparent;
   height: 1px;
-  background: #e1efeb50;
-  pointer-events: none;
-  opacity: 0;
-  filter: blur(3px);
-  transition: opacity .18s, filter .22s;
+  background: #e1efeb50 padding-box;
+  transition: background-color .18s;
 }
 #scrubber::before {
   content: "";
@@ -170,10 +170,7 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   box-shadow: 0 0 7px #cffff7a6;
   transform: translateX(-50%) scaleX(var(--stretch));
 }
-.scrubbing #scrubber {
-  opacity: 1;
-  filter: blur(0);
-}
+.scrubbing #scrubber { background-color: #e1efeb88; }
 @media (max-height: 540px) {
   #controls { --base: 32px; height: 56px; }
 }
@@ -210,6 +207,7 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   line-height: 1.65;
 }
 #label > * { display: block; animation: resolve .48s cubic-bezier(.22,.7,.25,1) both; }
+#label > :empty { min-height: 1lh; }
 #label strong { animation-delay: .15s; }
 #place {
   display: inline-block;

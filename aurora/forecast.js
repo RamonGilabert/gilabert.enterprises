@@ -14,6 +14,12 @@ export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const mix = (a, b, t) => a + (b - a) * t;
 const valid = (v, max) => Number.isFinite(v) && v >= 0 && v <= max;
 
+// An archived forecast may no longer include the current minute. Keep its
+// original dates and use the closest available reading in that case.
+export function currentMinute(start, now = Date.now()) {
+  return clamp(Math.floor((now - start) / 60000), 0, HOURS * 60);
+}
+
 // The rendering and the pin share these boundaries on the viewing estimate.
 export const levels = {low: .04, moderate: .2, high: .4, veryHigh: .65};
 

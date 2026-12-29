@@ -4,14 +4,14 @@ At `/aurora/`, Iceland takes shape from drifting points of light. The particles 
 
 ## Explore
 
-The opening selects the half-hour with the highest mean viewing estimate over land. The forecast spans 48 hours starting at the current UTC hour. The date and time at the bottom use Iceland’s local time, UTC year-round.
+The clock opens at the current minute in Iceland and follows it until you scrub or start playback. Iceland uses UTC year-round. The forecast spans 48 hours starting at the current UTC hour.
 
 - Iceland opens at a 41° elevation. Drag up to see the auroras in profile or down to look straight down at the island. North stays at the top. With the map focused, the up and down arrow keys adjust the angle.
 - Tap a location to see its forecast at 2×, or double-tap to move closer. Tapping a bright green curtain selects the place it rises from, even if the light appears over a different part of the island. For an exact ground location, tilt the island all the way overhead. The pin stays at the selected coordinates as you scrub. Its label appears above the pin when the light there is less dense. Tap another location to shift focus. The wheel, a two-finger pinch and the + and − keys adjust magnification from 1× to 4×. Return cycles through ten towns.
 - Tap the underlined place name or coordinates to open the pin in Apple Maps. The link uses the original coordinates even when the label names a nearby town.
 - Tap the sea, the selected pin or the top-right button to restore the opening view. Escape and 0 also reset the angle and zoom.
-- Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. Holding or dragging reveals a thin line spanning nearly the full width beneath the stationary clock. A ripple follows the gesture across the visible region and fades as the particles settle into the selected forecast.
-- Tap the date or time to play or pause. Double-tap it to pause at the current minute in Iceland. Home does the same with the clock focused. Scrubbing pauses playback. Space also toggles playback. With the time slider focused, use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
+- Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. The thin line and dot stay visible beneath the stationary clock. The line brightens as you drag, and a ripple follows the gesture across the island.
+- Tap the date or time to play or pause. Double-tap it to stop playback and follow the current minute again. Home does the same with the clock focused. Scrubbing pauses playback. Space also toggles playback. With the time slider focused, use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
 
 Silver particles turn emerald and rise in folds as the local viewing estimate increases. Some stay on the ground, tracing the coast and tinting the land below the lights. A scattering of grains over the fjords blends the shore into the sky. The upward glow of the brighter particles shortens as the view approaches overhead.
 
@@ -28,7 +28,7 @@ The pin and the particles sample the same local estimate as the forecast changes
 - The page multiplies activity by the clear fraction of the sky and a darkness factor. The latter rises smoothly from zero at a solar elevation of −3° to one at −12°. Solar position uses the [NOAA approximation](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
 - [Open-Meteo](https://open-meteo.com/) hourly cloud cover is sampled at 77 locations, interpolated in time and across the grid, and redistributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The public API is for [noncommercial use](https://open-meteo.com/en/terms). A single multi-location request counts as 77 locations.
 
-A successful response is cached locally for up to 30 minutes or the next hour boundary. If the required feeds fail, the last saved forecast remains explorable. A first visit can use `archive.json`, a compact snapshot from the same feeds captured on 28 December 2026 at 08:44 UTC. Saved forecasts are marked **Arxiu** and retain their original dates.
+A successful response is cached locally for up to 30 minutes or the next hour boundary. If the required feeds fail, the last saved forecast remains explorable. A first visit can use `archive.json`, a compact snapshot from the same feeds captured on 28 December 2026 at 08:44 UTC. Saved forecasts are marked **Arxiu** and retain their original dates. If the current minute falls outside a saved forecast, the clock shows its closest available minute.
 
 ## Geography
 
@@ -38,6 +38,6 @@ A successful response is cached locally for up to 30 minutes or the next hour bo
 
 Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, vertical tilt, sky and map zoom, label placement, pin alignment and reversible scrubbing at different frame rates.
 
-For the sharing images, load the bundled forecast with reduced motion, hide the controls, and capture the default view at 1200 × 630, 1080 × 1080 and 1200 × 600. Use the first twelve characters of each JPEG’s SHA-256 digest in its filename and metadata. The 1200 × 630 image is also the CSS fallback. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
+Open Graph, X and the CSS fallback share one 1200 × 630 JPEG. To reproduce it, load the bundled forecast with reduced motion, select 28 December 2026 at 20:00 UTC and hide the controls. Use the first twelve characters of the JPEG’s SHA-256 digest in its filename, metadata and CSS reference. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
 
 For resources with a `?v=` suffix, use the first twelve characters of the file’s SHA-256 digest. Update imported files first, followed by `cloud.js`, `aurora.js` and `index.html`, so returning visitors load matching versions.

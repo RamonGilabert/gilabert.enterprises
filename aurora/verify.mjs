@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {at, bulletin, conditions, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
+import {at, bulletin, conditions, currentMinute, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, pickLight, sky, update} from './cloud.js';
 import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
@@ -17,6 +17,20 @@ const skies = Array.from({length: 77}, (_, i) => ({
 const kp = Array.from({length: 24}, (_, i) => ({
   time_tag: new Date(midnight + 3 * i * HOUR).toISOString().slice(0, 19), kp: i % 9
 }));
+
+test('now follows the UTC minute across midnight and stays within an archived forecast', () => {
+  const start = Date.UTC(2026, 11, 31, 23);
+  const nextYear = Date.UTC(2027, 0, 1);
+  assert.equal(currentMinute(start, start - 1), 0);
+  assert.equal(currentMinute(start, start), 0);
+  assert.equal(currentMinute(start, start + 38 * 60000 - 1), 37);
+  assert.equal(currentMinute(start, nextYear - 1), 59);
+  assert.equal(currentMinute(start, nextYear), 60);
+  assert.equal(currentMinute(nextYear, nextYear), 0);
+  const now = archive.start + 27 * HOUR + 125000;
+  assert.equal(field(archive, currentMinute(archive.start, now) / 60).time, now - 5000);
+  assert.equal(currentMinute(archive.start, nextYear), HOURS * 60);
+});
 
 test('UTC hours, three-hour activity blocks and interpolation cross New Year', () => {
   const data = prepare(midnight + 2.75 * HOUR, kp, skies);

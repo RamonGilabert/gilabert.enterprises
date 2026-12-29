@@ -1,6 +1,6 @@
-import {field, at, clamp, conditions, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=3d8939c4799f';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=a061d59a089f';
-import {overview, tilt, dragTilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=80ca1de25688';
+import {field, at, clamp, conditions, currentMinute, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=a7fa1c914fba';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=d3b992046930';
+import {overview, tilt, dragTilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=7f5c7d2eb05f';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -25,17 +25,18 @@ function saved() {
   } catch { /* Storage is optional. */ }
 }
 
-const [map, initial] = await Promise.all([
+const [map, backup] = await Promise.all([
   landscape(), saved() || fetch('./archive.json').then(r => r.json())
 ]);
 const scene = renderer(canvas, map, schedule);
 const areas = map.points.filter((p, i) => i % 200 === 0);
-let data, selected, location, lastCheck = 0, pending, touched = false;
+let data, start, selected, location, lastCheck = 0, pending, touched = false;
+let followingNow = true, clockTimer;
 let frame = 0, last = 0, elapsed = 0, playing = false, minute = 0;
 let opening = reduced.matches ? 1 : 0;
 let visibleGrid, blending = false, sweep;
 let camera = overview, flight;
-let playTimer, lastClockTap = -Infinity, requestedTime, preferAbove = false;
+let playTimer, lastClockTap = -Infinity, preferAbove = false;
 const doubleTapDelay = 310;
 const end = HOURS * 60;
 
@@ -46,36 +47,35 @@ function average(grid) {
 }
 
 function apply(next) {
-  const prior = requestedTime ?? selected?.time;
-  requestedTime = undefined;
   data = next;
-  let best = 0, highest = 0;
-  for (let i = 0; i <= HOURS * 2; i++) {
-    const hour = i / 2;
-    const {values} = field(data, hour);
-    const mean = average(values);
-    if (mean > highest) {
-      highest = mean;
-      best = hour;
-    }
-  }
+  start = data?.start ?? Math.floor(Date.now() / HOUR) * HOUR;
   controls.hidden = false;
-  const offset = (prior - data.start) / HOUR;
-  seek(touched ? (offset >= 0 && offset <= HOURS ? offset * 60 : minute) : best * 60);
+  // A refresh may roll the forecast forward. Keep a manually chosen time
+  // at the same instant whenever it still falls inside the new window.
+  const offset = followingNow ? currentMinute(start) : (selected.time - start) / 60000;
+  seek(offset >= 0 && offset <= end ? offset : minute);
   freshness();
 }
 
 function freshness(offline = false) {
-  const old = offline || !data.received || Date.now() >= data.start + HOUR || Date.now() < data.start;
+  if (!data) {
+    $('#source').textContent = 'Carregant…';
+    $('#source').hidden = false;
+    range.setAttribute('aria-description', 'S’està carregant la previsió.');
+    return;
+  }
+  const old = offline || !data.received || Date.now() >= start + HOUR || Date.now() < start;
+  $('#source').textContent = 'Arxiu';
   $('#source').hidden = !old;
-  range.setAttribute('aria-description', (old ? 'Previsió desada' : 'Previsió') + ' del ' + stamp(data.start) + '.');
+  range.setAttribute('aria-description', (old ? 'Previsió desada' : 'Previsió') + ' del ' + stamp(start) + '.');
 }
 
 async function refresh() {
   if (pending || document.hidden) return;
   const now = Date.now();
-  if (now - lastCheck < 5 * 60000 ||
-      (now - data.received < HOUR / 2 && now - data.start < HOUR)) return;
+  const hour = Math.floor(now / HOUR) * HOUR;
+  if ((lastCheck >= hour && now - lastCheck < 5 * 60000) ||
+      (data?.start === hour && now - data.received < HOUR / 2)) return;
   freshness();
   pending = true;
   lastCheck = now;
@@ -85,13 +85,28 @@ async function refresh() {
     try { localStorage.setItem(cache, JSON.stringify(next)); } catch {}
   } catch {
     // Keep a usable, dated forecast even when a feed cannot be reached.
+    if (!data) apply(backup);
     freshness(true);
   } finally {
     pending = false;
   }
 }
 
+function syncClock() {
+  clearTimeout(clockTimer);
+  if (document.hidden) return;
+  const now = Date.now();
+  const current = currentMinute(start, now);
+  if (followingNow && minute !== current) seek(current);
+  refresh();
+  clockTimer = setTimeout(syncClock, 60000 - now % 60000);
+}
+
 function describeTime() {
+  if (!data) {
+    range.setAttribute('aria-valuetext', stamp(selected.time));
+    return;
+  }
   const local = location
     ? placeLink.textContent + '. Probabilitat ' + conditions(at(selected.values, location.lon, location.lat)).toLowerCase()
     : 'Probabilitat mitjana ' + conditions(average(selected.values)).toLowerCase();
@@ -101,8 +116,8 @@ function describeTime() {
 function seek(value) {
   minute = clamp(value, 0, end);
   range.value = Math.round(minute);
-  selected = field(data, +range.value / 60);
-  blending = true;
+  selected = data ? field(data, +range.value / 60) : {time: start + range.value * 60000};
+  blending = !!data;
   scrubber.style.setProperty('--position', 100 * minute / end + '%');
   const iso = new Date(selected.time).toISOString();
   const date = iso.slice(8, 10) + ' ' + month.format(selected.time).slice(0, 3);
@@ -115,7 +130,7 @@ function seek(value) {
 
 function setPlaying(on) {
   playing = on;
-  if (on) requestedTime = undefined;
+  if (on) followingNow = false;
   probe.setAttribute('aria-live', playing ? 'off' : 'polite');
   readout.setAttribute('aria-pressed', String(on));
   readout.setAttribute('aria-description', (on ? 'Atura' : 'Reprodueix') +
@@ -129,9 +144,9 @@ function cancelClockTap() {
   lastClockTap = -Infinity;
 }
 
-function scrub(value) {
+function scrub(value, follow = false) {
   cancelClockTap();
-  requestedTime = undefined;
+  followingNow = follow;
   touched = true;
   if (playing) setPlaying(false);
   if (value === minute) return;
@@ -143,10 +158,7 @@ function scrub(value) {
 }
 
 function goToNow() {
-  const now = Math.floor(Date.now() / 60000) * 60000;
-  scrub((now - data.start) / 60000);
-  // Keep the intended time if a first live response is still on its way.
-  if (selected.time !== now) requestedTime = now;
+  scrub(currentMinute(start), true);
   refresh();
 }
 
@@ -212,7 +224,7 @@ function animateCamera(time, dt) {
 // frame so a long jump never flashes through the intervening days and nights.
 function blendForecast(dt) {
   const target = selected.values;
-  if (!visibleGrid) visibleGrid = target.slice();
+  if (!visibleGrid) visibleGrid = Array(target.length).fill(0);
   const step = reduced.matches ? 1 : 1 - Math.exp(-14 * dt);
   blending = false;
   for (let i = 0; i < target.length; i++) {
@@ -271,10 +283,8 @@ document.addEventListener('visibilitychange', () => {
   clearGesture();
   cancelClockTap();
   last = 0;
-  if (!document.hidden) {
-    refresh();
-    schedule();
-  }
+  syncClock();
+  schedule();
 });
 reduced.addEventListener('change', schedule);
 
@@ -309,7 +319,7 @@ function selectLocation(point, destination) {
 }
 
 function updateConditions() {
-  if (!location) return;
+  if (!location || !data) return;
   const {lon, lat} = location;
   // While easing between hours, use the same sample as the visible particles.
   const chance = 'Probabilitat ' + conditions(at(visibleGrid ?? selected.values, lon, lat)).toLowerCase();
@@ -562,8 +572,9 @@ document.addEventListener('keydown', e => {
   }
 });
 
-apply(initial);
+// Start the visible clock and scrubber at the current UTC hour even on a
+// cold load. Only use an older archive if the live feeds fail.
+apply(backup.start === Math.floor(Date.now() / HOUR) * HOUR ? backup : undefined);
 canvas.parentElement.removeAttribute('data-poster');
 resize();
-refresh();
-setInterval(refresh, 5 * 60000);
+syncClock();

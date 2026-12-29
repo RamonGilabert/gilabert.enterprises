@@ -1,4 +1,4 @@
-import {clamp} from './forecast.js?v=3d8939c4799f';
+import {clamp} from './forecast.js?v=a7fa1c914fba';
 
 // Coordinates are fractions of Iceland's width. Keep the same ground transform
 // for the coast, the rising lights, pointer hits and the location marker.
