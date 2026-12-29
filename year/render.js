@@ -1,5 +1,6 @@
-import {STRIDE} from './cloud.js';
-import {uniforms} from './view.js';
+import {STRIDE} from './cloud.js?v=982764ad4bd5';
+import {uniforms} from './view.js?v=2767a0e32030';
+import {travelLimit} from './wake.js?v=6e441c010101';
 
 // Figure and background stay in the same buffer, including during touch.
 export const attributes = {home:3, pigment:4, primary:1, portrait:2};
@@ -65,7 +66,7 @@ void main() {
     vec2 uv=.5+.5*(pos*viewport.xy+vec2(0.,viewport.z));
     vec4 wake=texture2D(wakeMap,uv);
     vec2 shift=(wake.rg*255.-128.)/127.;
-    shift=shift*abs(shift)*.36;
+    shift=shift*abs(shift)*${travelLimit};
     float energy=wake.b;
     float turn=(wake.a*255.-128.)/127.;
     // Each grain has a stable affinity to its strand. Neighbours share the
@@ -77,7 +78,10 @@ void main() {
     vec2 grain=fract(vec2(pigment.x*17.73,home.z*47.31))
                +fract(vec2(pigment.y*241.44,pigment.x*62.79))-1.;
     vec2 offset=.12*curl+.14*vec2(f,m)+.275*(strand.yz-.5)+(.008+.14*scatter)*grain;
-    pos+=(.125+.95*lift)*shift + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x));
+    // Curving strokes fan the loosened strands along different arcs.
+    float fan=turn*(strand.z-.5);
+    pos+=(.035+.91*lift)*shift + lift*(energy*offset+.57*turn*vec2(-offset.y,offset.x)
+      +fan*vec2(-shift.y,shift.x));
     value*=1.+energy*(air ? .72 : .09);
   }
   float diameter=size*viewport.w*zoom*max(mod(primary,2.),framing.y);

@@ -1,4 +1,4 @@
-import {smooth} from './cloud.js';
+import {smooth} from './cloud.js?v=982764ad4bd5';
 
 export function framing(width, height, density, visibleWidth=width, visibleHeight=height) {
   const size = Math.min(visibleHeight * .545, visibleWidth * .552);
@@ -10,21 +10,17 @@ export function framing(width, height, density, visibleWidth=width, visibleHeigh
   };
 }
 
-export function pose(yaw = 0, pitch = 0) {
-  return {
-    angle: Math.max(-.38, Math.min(.38, yaw)),
-    tilt: .06 + Math.max(-.06, Math.min(.19, pitch))
-  };
-}
+// A fixed viewpoint preserves depth without rotating the whole field.
+const camera=Object.freeze([1,0,Math.cos(.06),Math.sin(.06)]);
 
 // These are coordinates in the seamless noise tile. Each layer has an
 // independent speed. Wrapping the coordinates keeps long sessions precise.
 export function uniforms(state) {
-  const {angle,tilt,scale,grainScale,detail,elapsed,wake}=state;
+  const {scale,grainScale,detail,elapsed,wake}=state;
   const portrait=smooth((scale[0]/scale[1]-.81)*1.48);
   return {
     flow:[elapsed*2.83%256,elapsed*1.93%256,elapsed*Math.PI%256,elapsed*Math.sqrt(17)%256],
-    camera:[Math.cos(angle),Math.sin(angle),Math.cos(tilt),Math.sin(tilt)],
+    camera,
     viewport:[...scale,state.center,grainScale*Math.sqrt(3/(1+2*detail*detail))],
     framing:[portrait,detail,wake ? 1 : 0,0]
   };

@@ -21,9 +21,10 @@ canvas {
   display: block;
   position: absolute;
   left: calc(-1 * var(--bleed-x));
-  top: calc(-1 * var(--bleed-y));
+  top: 50%;
+  transform: translateY(-50%);
   width: calc(100% + 2 * var(--bleed-x));
-  height: calc(100% + 2 * var(--bleed-y));
+  height: max(calc(100% + 2 * var(--bleed-y)), var(--screen-height, 100%));
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -39,4 +40,27 @@ main:has(canvas:focus-visible)::after {
 }
 @media (pointer: fine) {
   canvas.quiet { cursor: none; }
+}
+
+/* A normal document surface lets iOS Safari draw the actual particles
+   through the glass. The visible window sits in the middle of the canvas. */
+html.safari-tab, .safari-tab body {
+  height: auto;
+  background: transparent;
+  scrollbar-width: none;
+  overflow-anchor: none;
+}
+html.safari-tab { overflow-y: auto; scroll-behavior: auto; }
+html.safari-tab::-webkit-scrollbar { display: none; }
+.safari-tab body { overflow: visible; }
+.safari-tab main {
+  position: relative;
+  inset: auto;
+  height: var(--extent);
+  background: #000;
+  overflow: clip;
+}
+.safari-tab canvas { top: 0; height: 100%; transform: none; }
+.safari-tab main:has(canvas:focus-visible)::after {
+  inset-block: calc(var(--overlap) + 3px);
 }

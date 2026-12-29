@@ -1,8 +1,9 @@
-import {cloud} from './cloud.js';
-import {renderer} from './render.js';
-import {software} from './software.js';
-import {framing, pose} from './view.js';
-import {wake} from './wake.js';
+import {cloud} from './cloud.js?v=982764ad4bd5';
+import {renderer} from './render.js?v=6727f67adae6';
+import {software} from './software.js?v=0088c2744955';
+import {framing} from './view.js?v=2767a0e32030';
+import {screenEdges} from './edges.js?v=6cc9ce8fe5ae';
+import {wake} from './wake.js?v=6e441c010101';
 
 let canvas = document.getElementById('scene');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -27,25 +28,25 @@ if (gl) {
 if (!gl) draw = software(canvas, particles);
 
 const currents=wake(particles);
-const fingers=new Map();
+const fingers=new Set();
+const measureEdges=screenEdges(window,document);
 let elapsed=0, frameId=0, previous=null;
 let playing=!reduced.matches, paused=false, lost=false;
 let view, lastMove=0, lastTouch=-Infinity, slowTime=0, detail=gl?1:0;
-let yaw=0, pitch=0, targetYaw=0, targetPitch=0;
 
 function requestDraw() {
   if(!frameId && !lost && !document.hidden) frameId=requestAnimationFrame(frame);
 }
 
 function resize() {
+  const sceneHeight=measureEdges();
   const w=Math.max(1,canvas.clientWidth), h=Math.max(1,canvas.clientHeight);
   const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt((gl ? 3200000 : 860000)/(w*h)));
   const width=Math.max(1,Math.round(w*ratio)), height=Math.max(1,Math.round(h*ratio));
-  // Size the number to the visible area. Only the particle surface
-  // extends past the screen edges, including around a phone cutout.
+  // Keep the number steady while the backing surface covers the edges.
   const box=canvas.parentElement;
   const next=framing(width,height,particles.density,
-    width*(box?.clientWidth||w)/w,height*(box?.clientHeight||h)/h);
+    width*(box?.clientWidth||w)/w,height*(sceneHeight||box?.clientHeight||h)/h);
   if(view && width===canvas.width && height===canvas.height && view.pixelUnit===next.pixelUnit) return;
   canvas.width=width;
   canvas.height=height;
@@ -70,12 +71,6 @@ function frame(ms) {
   if(lost || document.hidden) return;
   const dt=previous===null || paused ? 0 : Math.min(.09,Math.max(0,(ms-previous)/1000));
   previous=ms;
-  if(!fingers.size) {
-    targetYaw*=Math.exp(-dt*2.7);
-    targetPitch*=Math.exp(-dt*2.7);
-  }
-  yaw+=(targetYaw-yaw)*(1-Math.exp(-dt*12));
-  pitch+=(targetPitch-pitch)*(1-Math.exp(-dt*12));
   if(playing && ms-lastMove>1700 && !fingers.size && !canvas.classList.contains('quiet')) {
     canvas.classList.add('quiet');
   }
@@ -86,7 +81,7 @@ function frame(ms) {
   if(playing) elapsed+=dt;
   const wake=currents.frame(dt);
   const animate=playing || (currents.active && !paused);
-  draw({elapsed,wake,detail:!gl && !animate ? 1 : detail,...view,...pose(yaw,pitch)});
+  draw({elapsed,wake,detail:!gl && !animate ? 1 : detail,...view});
   if(animate) requestDraw();
   else previous=null;
 }
@@ -104,14 +99,9 @@ function showCursor() {
 }
 
 function pull(e,bounds) {
-  const finger=fingers.get(e.pointerId);
-  if(!finger) return;
+  if(!fingers.has(e.pointerId)) return;
   const {x,y}=position(e,bounds);
-  currents.move(e.pointerId,x,y);
-  if(e.isPrimary && playing) {
-    targetYaw=Math.max(-.18,Math.min(.18,finger.yaw-(x-finger.x)*.18));
-    targetPitch=Math.max(-.06,Math.min(.11,finger.pitch-(y-finger.y)*.13));
-  }
+  currents.move(e.pointerId,x,y,e.timeStamp);
 }
 
 canvas.addEventListener('pointerdown',e=>{
@@ -119,8 +109,8 @@ canvas.addEventListener('pointerdown',e=>{
   const {x,y}=position(e,canvas.getBoundingClientRect());
   showCursor();
   paused=false;
-  fingers.set(e.pointerId,{x,y,yaw,pitch});
-  currents.start(e.pointerId,x,y);
+  fingers.add(e.pointerId);
+  currents.start(e.pointerId,x,y,e.timeStamp);
   canvas.setPointerCapture(e.pointerId);
   requestDraw();
 });
@@ -174,7 +164,6 @@ document.addEventListener('keydown', e => {
 reduced.addEventListener('change', e => {
   if (e.matches) {
     elapsed=0;
-    yaw=pitch=targetYaw=targetPitch=0;
     fingers.clear();
     currents.resize(view);
     setPlaying(false);
@@ -182,7 +171,7 @@ reduced.addEventListener('change', e => {
 });
 document.addEventListener('visibilitychange', () => {
   if(document.hidden) {
-    for(const id of fingers.keys()) currents.end(id);
+    for(const id of fingers) currents.end(id);
     fingers.clear();
   }
   previous=null;
