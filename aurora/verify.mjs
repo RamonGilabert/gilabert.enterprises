@@ -76,41 +76,44 @@ test('the 11 by 7 weather grid runs east, then north and clamps at the coast', (
   assert.equal(at(clouds, -19, 65), 38);
 });
 
-test('tilting moves the land vertically while pins and hit testing stay together', () => {
-  const place = {x: -.23, y: .16};
-  const map = {points: [{x: .18, y: -.22}, place]};
+test('the low profile preserves distinct north and south targets across screen sizes', () => {
+  const north = {x: -.23, y: -.22}, south = {x: -.23, y: .16};
+  const map = {points: [north, south]};
   for (const [clientWidth, clientHeight] of [[1280, 800], [390, 844], [844, 378]]) {
-    const canvas = {clientWidth, clientHeight};
-    const [initialX] = project(place, canvas);
-    let lastY = 0;
-    for (const tilt of [-1, -.5, 0, .5, 1]) {
-      const [x, y] = project(place, canvas, tilt);
-      assert.equal(x, initialX);
-      assert.ok(y > lastY && y < clientHeight);
-      assert.equal(pick(map, canvas, x + 2, y - 1, tilt), place);
-      assert.equal(pick(map, canvas, 0, 0, tilt), undefined);
-      lastY = y;
-    }
+    const frame = {clientWidth, clientHeight};
+    const [x, y] = project(north, frame);
+    const [east, bottom] = project(south, frame);
+    const [center] = project({x: 0, y: 0}, frame);
+    assert.equal(x, east);
+    assert.ok(x > 0 && x < center);
+    assert.ok(y > 0 && bottom < clientHeight);
+    assert.ok(bottom - y > 22 && bottom - y < (center - x) / 2);
+    assert.equal(pick(map, frame, x + 2, y - 1), north);
+    assert.equal(pick(map, frame, x - 1, bottom + 2), south);
+    assert.equal(pick(map, frame, 0, 0), undefined);
   }
 });
 
-test('lowering the view exposes more height independently of extra sky pixels', () => {
+test('the ground stays fixed as lights rise vertically, including under mobile browser bars', () => {
   const point = {x: .1, y: .05, lat: 64.7, lon: -18,
     phase: .3, seed: .75, speed: .02, drift: 0, light: 1, radius: 1, wave: 1.3};
-  const map = {points: [point]};
-  const out = new Float32Array(6);
-  update(map, Array(77).fill(.45));
-  let height = 0;
-  for (const tilt of [-1, -.5, 0, .5, 1]) {
-    particles(map, out, 390, 844, 0, 0, {tilt});
-    const ground = out[1];
-    particles(map, out, 390, 844, 0, 1, {tilt});
-    const [x, y] = out;
-    assert.ok(ground - y > height);
-    height = ground - y;
-    particles(map, out, 390, 844, 0, 1, {tilt, padX: 40, padY: 112});
-    assert.ok(Math.abs(out[0] - x - 40) < .001);
-    assert.ok(Math.abs(out[1] - y - 112) < .001);
+  const map = {points: [point, {...point, ground: true}]};
+  const out = new Float32Array(12);
+  const [x, y] = project(point, {clientWidth: 390, clientHeight: 844});
+  for (const [padX, padY] of [[0, 0], [40, 112]]) {
+    for (const t of [0, 7, 25]) {
+      let last = Infinity;
+      for (const chance of [0, .03, .15, .45, .8, 1]) {
+        update(map, Array(77).fill(chance));
+        particles(map, out, 390, 844, t, 1, {padX, padY});
+        assert.ok(Math.abs(out[6] - x - padX) < .001);
+        assert.ok(Math.abs(out[7] - y - padY) < .001);
+        assert.equal(out[0], out[6]);
+        if (!chance) assert.equal(out[1], out[7]);
+        assert.ok(out[1] < last && out[1] > padY);
+        last = out[1];
+      }
+    }
   }
 });
 
@@ -145,23 +148,25 @@ test('a scrub follows the drag, reverses and settles at different refresh rates'
   }
 });
 
-test('the scrub ripple moves the interior, preserves the shore and leaves the forecast unchanged', () => {
+test('the scrub ripple lifts only the lights and leaves the shore and forecast unchanged', () => {
   const p = {x: 0, y: 0, lat: 64.9, lon: -19, phase: .3, seed: .5, speed: .02,
     drift: .007, light: 1, radius: 1, wave: 0};
-  const map = {points: [p, {...p, edge: true}]};
+  const map = {points: [p, {...p, edge: true, ground: true}, {...p, ground: true}]};
   update(map, Array(77).fill(.26));
   const snapshot = structuredClone(map);
   function draw(sweep) {
-    const out = new Float32Array(12);
+    const out = new Float32Array(18);
     particles(map, out, 390, 844, 0, 1, {sweep});
     return out;
   }
   const original = draw();
   for (const vertical of [true, false]) {
     const active = draw({position: .5, flow: 1, vertical});
-    assert.notDeepEqual(active.slice(0, 2), original.slice(0, 2));
+    assert.equal(active[0], original[0]);
+    assert.ok(active[1] < original[1]);
     assert.ok(active[2] > original[2]);
     assert.deepEqual(active.slice(6, 8), original.slice(6, 8));
+    assert.deepEqual(active.slice(12, 14), original.slice(12, 14));
   }
   assert.deepEqual(draw(), original);
   assert.deepEqual(map, snapshot);

@@ -70,10 +70,11 @@ export async function landscape() {
     points.push({
       x, y, lon, lat, chance: 0, lift: 0, glow: 0,
       phase: rand() * 6.28, seed: rand(), speed: .013 + .014 * rand(),
-      drift: (.0015 + rand() ** 3 * .029) * (edge ? .225 : 1),
+      drift: .0015 + rand() ** 3 * .029,
       light: (.13 + .86 * rand() ** 3 + .9 * flare) * (edge ? 1.8 : 1),
       radius: flare > .80 ? 1.08 + flare * 1.44 : 1,
-      edge,
+      // Pin the coast and a scattering of inland lights to the surface.
+      edge, ground: edge || points.length % 6 === 0,
       wave: 30*y + .92*Math.sin(26*x + 11*y) + .42*Math.sin(47*x - 19*y)
     });
   }
@@ -96,23 +97,23 @@ export function update(map, values) {
   map.exposure = 1 / (1 + Math.max(0, total / map.points.length - .15) * .9);
 }
 
-// A single vertical gesture changes the elevation of the view. Keep the
-// east-west axis fixed and share the ground projection with the location pin.
-function projection(width, height, tilt) {
-  const scale = Math.min(width * (width < height ? .93 : .8), height * 1.12);
-  const elevation = Math.asin(.72) - tilt * (tilt < 0 ? .29 : .48);
-  const travel = .25 * height - scale * (tilt < 0 ? .14 : .06);
-  const dy = height * .428 + scale * .066 + tilt * travel;
-  return {scale, dx: width * .5, dy, depth: scale * Math.sin(elevation), lift: scale * Math.cos(elevation)};
+// A fixed low view leaves just enough depth to distinguish north from south.
+// The lights rise vertically above the same ground used for picking and pins.
+function projection(width, height) {
+  const scale = Math.min(width * (width < height ? .93 : .8), height * 1.24);
+  return {
+    scale, dx: width * .5, dy: height * .505 + scale * .074,
+    depth: scale * .25, lift: height * .62 + scale * .58
+  };
 }
 
-export function project(p, frame, tilt = 0) {
-  const {scale, dx, dy, depth} = projection(frame.clientWidth, frame.clientHeight, tilt);
+export function project(p, frame) {
+  const {scale, dx, dy, depth} = projection(frame.clientWidth, frame.clientHeight);
   return [dx + p.x * scale, dy + p.y * depth];
 }
 
-export function pick(map, frame, x, y, tilt = 0) {
-  const m = projection(frame.clientWidth, frame.clientHeight, tilt);
+export function pick(map, frame, x, y) {
+  const m = projection(frame.clientWidth, frame.clientHeight);
   let nearest, distance = 22 * 22;
   for (const p of map.points) {
     const dx = m.dx + p.x * m.scale - x;
@@ -148,14 +149,14 @@ export function advanceSweep(state, target, dt) {
   return {position: state.position + step, flow, vertical: state.vertical};
 }
 
-export function particles(map, output, w, h, t, rise, {tilt = 0, padX = 0, padY = 0, sweep} = {}) {
-  const {scale, dx, dy, depth, lift} = projection(w, h, tilt);
+export function particles(map, output, w, h, t, rise, {padX = 0, padY = 0, sweep} = {}) {
+  const {scale, dx, dy, depth, lift} = projection(w, h);
   const light = clamp(scale / 1120, .14, 2) ** 1.52;
   const energy = sweep ? Math.abs(sweep.flow) : 0;
   const direction = sweep && Math.sign(sweep.flow);
   let i = 0;
   for (const p of map.points) {
-    // A slow curl shared by neighbours and a separate orbit for each point.
+    // Neighbouring lights brighten together, each on its own vertical path.
     const flow = sin(10*p.x - 6*p.y + t*.14);
     const wave = p.wave + 2.4*flow + .75*sin(17*p.x + 9*p.y - t*.23) + t*.15;
     const arc = .5 + .5*sin(wave);
@@ -166,21 +167,15 @@ export function particles(map, output, w, h, t, rise, {tilt = 0, padX = 0, padY 
     const envelope = Math.min(1, life*16, (1-life)*7);
     const f = life * (.46 + .54*life);
     const y = dy + depth * p.y;
-    const drift = p.drift * (.6 + .4*sin(orbit + p.wave));
-    const strength = (p.edge ? .14 : 1) * p.glow * rise;
+    const strength = p.ground ? 0 : p.glow * rise;
     // Compress only very tall plumes as they approach the upper margin.
-    const z = p.lift * rise * (p.edge ? .009 : .85 + .30*ridge);
+    const z = p.ground ? 0 : p.lift * rise * (.85 + .30*ridge + p.drift*sin(orbit));
     const reach = lift * z;
     const ratio = reach / (y - h*.035);
     const height = f * reach / Math.sqrt(Math.sqrt(1 + ratio*ratio*ratio*ratio));
-    const sway = .21 * sin(7*p.x + 6*p.y + t*.14 + f*2.9);
     const cloud = wave - 40*height/scale;
-    const curl = .019 * sin(cloud) + .008*sin(1.8*cloud - 12*p.x + t*.22);
-    // Bound the curl so a higher forecast always moves a particle upward
-    // when comparing two hours at the same instant in the animation.
-    const wind = p.edge ? .016 : .6 + .14*sin(orbit);
-    let px = padX + dx + scale * (p.x + drift * sin(orbit) + wind*.012*flow) + height * sway;
-    let py = padY + y - height + scale * (drift * sin(orbit*1.17 + p.wave) + curl*wind);
+    const px = padX + dx + scale * p.x;
+    let py = padY + y - height;
 
     // Let a curved silver crest roll through the existing folds. The shore
     // stays in place and the transient light never enters the forecast grid.
@@ -193,10 +188,8 @@ export function particles(map, output, w, h, t, rise, {tilt = 0, padX = 0, padY 
       if (u*u < 1) {
         const band = energy * (1-u*u) * (1-u*u);
         const fold = sin(50*d + 1.4 + .67*arc);
-        const push = scale * band * (p.edge ? 0 : .008 + .03*p.seed*p.seed);
-        if (sweep.vertical) py -= direction * push * fold;
-        else px += direction * push * fold;
-        py -= push * (.95 + fold);
+        const push = scale * band * strength * (.012 + .045*p.seed*p.seed);
+        py -= push * (1 + fold);
         const crest = .5 + .5*fold;
         flash = band * (.21 + 2.75*crest*crest*crest) * (.42 + .58*arc);
       }
@@ -274,9 +267,9 @@ export function renderer(canvas, map, redraw) {
     }
   }
 
-  function draw(t, rise, tilt, sweep) {
+  function draw(t, rise, sweep) {
     particles(map, output, viewWidth, viewHeight, t, rise, {
-      tilt, sweep, padX: (w - viewWidth) / 2, padY: (h - viewHeight) / 2
+      sweep, padX: (w - viewWidth) / 2, padY: (h - viewHeight) / 2
     });
     drift(grains, output, w, h, dpr, t);
     paint.draw(output);
