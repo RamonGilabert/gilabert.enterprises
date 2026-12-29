@@ -1,5 +1,5 @@
 import {smooth, sample, STRIDE} from './cloud.js?v=982764ad4bd5';
-import {uniforms} from './view.js?v=2767a0e32030';
+import {uniforms} from './view.js?v=33187d3c6fb1';
 
 export const ATTRS=7;
 const fract=x=>x-Math.floor(x);
@@ -25,6 +25,7 @@ export function simulation(cloud) {
       let x=data[i]+portrait*data[i+8], y=data[i+1]+portrait*data[i+9], z=data[i+2];
       const air=data[i+7]>1.5;
       if(air) { x/=scaleX; y/=scaleY; }
+      const fringe=smooth((abs(y)*framing[3]-.81)*2.8);
       const size=data[i+3];
       const loose=data[i+6];
       const reach=smooth((x*x+y*y-.42)*.88);
@@ -76,7 +77,8 @@ export function simulation(cloud) {
       }
       x*=scaleX;y=y*scaleY+center;
       if(abs(x)>1.05||abs(y)>1.05||value<.002)continue;
-      const diameter=size*sizeFactor*zoom*max(data[i+7]%2,detail);
+      const diameter=size*sizeFactor*zoom*max(data[i+7]%2,detail)*(1+.55*fringe);
+      value*=1+.34*fringe;
       const power=value*min(1,diameter*diameter/3.24);
       const hue=max(-1,min(1,tone));
       output[out++]=x;output[out++]=y;

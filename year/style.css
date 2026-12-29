@@ -1,35 +1,54 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-:root {
-  background: #000;
-  color-scheme: dark;
-  --bleed-x: max(2px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
-  --bleed-y: max(2px, env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
-}
-@supports (height: 100lvh) {
-  :root { --bleed-y: max(2px, 100lvh - 100dvh, env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px)); }
-}
+:root { background: #000; color-scheme: dark; }
 html, body {
   margin: 0;
   width: 100%;
   height: 100%;
-  overflow: hidden;
   overscroll-behavior: none;
 }
-main { position: fixed; inset: 0; height: 100dvh; }
-/* Expand outward under cutouts and the home indicator on both axes. */
+html { overflow: hidden; }
+main {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  overflow-x: clip;
+  --bleed-x: max(2px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --bleed-y: max(2px, env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+}
 canvas {
   display: block;
   position: absolute;
-  left: calc(-1 * var(--bleed-x));
-  top: 50%;
-  transform: translateY(-50%);
+  left: calc(0px - var(--bleed-x));
+  top: calc(0px - var(--bleed-y));
   width: calc(100% + 2 * var(--bleed-x));
-  height: max(calc(100% + 2 * var(--bleed-y)), var(--screen-height, 100%));
+  height: calc(100% + 2 * var(--bleed-y));
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   touch-action: none;
   outline: none;
+}
+/* As in Islandia and Aurora, the window looks onto the middle of a
+   taller page. The live canvas paints both margins of that page. */
+@media (pointer: coarse), (any-pointer: coarse), (max-width: 500px) {
+  @supports (height: 100dvh) {
+    html {
+      --sky-margin: max(112px, env(safe-area-inset-top, 0px),
+        100lvh - 100svh + env(safe-area-inset-bottom, 0px));
+      /* Keep the same drawing buffer while the toolbars expand or retract. */
+      --margin: calc(var(--sky-margin) + (100lvh - 100dvh) / 2);
+      overflow-y: auto;
+      scroll-snap-type: y mandatory;
+      scrollbar-width: none;
+    }
+    html::-webkit-scrollbar { display: none; }
+    body { height: auto; padding-block: var(--margin); overflow: visible; }
+    main {
+      --bleed-y: var(--margin);
+      scroll-snap-align: start;
+    }
+  }
 }
 main:has(canvas:focus-visible)::after {
   content: "";
@@ -40,27 +59,4 @@ main:has(canvas:focus-visible)::after {
 }
 @media (pointer: fine) {
   canvas.quiet { cursor: none; }
-}
-
-/* A normal document surface lets iOS Safari draw the actual particles
-   through the glass. The visible window sits in the middle of the canvas. */
-html.safari-tab, .safari-tab body {
-  height: auto;
-  background: transparent;
-  scrollbar-width: none;
-  overflow-anchor: none;
-}
-html.safari-tab { overflow-y: auto; scroll-behavior: auto; }
-html.safari-tab::-webkit-scrollbar { display: none; }
-.safari-tab body { overflow: visible; }
-.safari-tab main {
-  position: relative;
-  inset: auto;
-  height: var(--extent);
-  background: #000;
-  overflow: clip;
-}
-.safari-tab canvas { top: 0; height: 100%; transform: none; }
-.safari-tab main:has(canvas:focus-visible)::after {
-  inset-block: calc(var(--overlap) + 3px);
 }

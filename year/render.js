@@ -1,5 +1,5 @@
 import {STRIDE} from './cloud.js?v=982764ad4bd5';
-import {uniforms} from './view.js?v=2767a0e32030';
+import {uniforms} from './view.js?v=33187d3c6fb1';
 import {travelLimit} from './wake.js?v=6e441c010101';
 
 // Figure and background stay in the same buffer, including during touch.
@@ -32,6 +32,9 @@ void main() {
   bool air=primary>1.5;
   p.xy=air ? p.xy/viewport.xy : p.xy+portrait*framing.x;
   float size=pigment.x, value=pigment.y, tone=pigment.z, loose=pigment.w;
+  // Give the outer dust a slightly wider footprint so its currents
+  // are still visible through the browser's blur.
+  float fringe=ease((abs(p.y)*framing.w-.81)*2.8);
 
   // Curl of a moving scalar field. Nearby grains turn together, with
   // enough give along the edges for wisps to peel away from the core.
@@ -84,7 +87,8 @@ void main() {
       +fan*vec2(-shift.y,shift.x));
     value*=1.+energy*(air ? .72 : .09);
   }
-  float diameter=size*viewport.w*zoom*max(mod(primary,2.),framing.y);
+  float diameter=size*viewport.w*zoom*max(mod(primary,2.),framing.y)*(1.+.55*fringe);
+  value*=1.+.34*fringe;
   float power=max(0.,value)*min(1.,diameter*diameter/3.24);
   float hue=clamp(tone,-1.,1.);
   light=power*(vec3(.969,.947,.999)+vec3(.225,-.106,-.134)*hue);

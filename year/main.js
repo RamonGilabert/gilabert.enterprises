@@ -1,11 +1,13 @@
 import {cloud} from './cloud.js?v=982764ad4bd5';
-import {renderer} from './render.js?v=6727f67adae6';
-import {software} from './software.js?v=0088c2744955';
-import {framing} from './view.js?v=2767a0e32030';
-import {screenEdges} from './edges.js?v=6cc9ce8fe5ae';
+import {renderer} from './render.js?v=ce62076bed8a';
+import {software} from './software.js?v=f13b1129d328';
+import {framing} from './view.js?v=33187d3c6fb1';
+import {screenEdges} from './edges.js?v=83e58f4dbc9a';
 import {wake} from './wake.js?v=6e441c010101';
 
 let canvas = document.getElementById('scene');
+const box=canvas.parentElement;
+const centerFrame=screenEdges(window,document,box);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const compact = Math.min(innerWidth, innerHeight) < 680;
 const glOptions = {antialias:false, alpha:false, depth:false, stencil:false};
@@ -29,7 +31,6 @@ if (!gl) draw = software(canvas, particles);
 
 const currents=wake(particles);
 const fingers=new Set();
-const measureEdges=screenEdges(window,document);
 let elapsed=0, frameId=0, previous=null;
 let playing=!reduced.matches, paused=false, lost=false;
 let view, lastMove=0, lastTouch=-Infinity, slowTime=0, detail=gl?1:0;
@@ -39,18 +40,17 @@ function requestDraw() {
 }
 
 function resize() {
-  const sceneHeight=measureEdges();
+  centerFrame();
   const w=Math.max(1,canvas.clientWidth), h=Math.max(1,canvas.clientHeight);
   const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt((gl ? 3200000 : 860000)/(w*h)));
   const width=Math.max(1,Math.round(w*ratio)), height=Math.max(1,Math.round(h*ratio));
-  // Keep the number steady while the backing surface covers the edges.
-  const box=canvas.parentElement;
-  const next=framing(width,height,particles.density,
-    width*(box?.clientWidth||w)/w,height*(sceneHeight||box?.clientHeight||h)/h);
-  if(view && width===canvas.width && height===canvas.height && view.pixelUnit===next.pixelUnit) return;
+  // The margin changes with the toolbar, but the canvas stays the same
+  // size. Keep the camera and any drag in progress in that coordinate space.
+  if(view && width===canvas.width && height===canvas.height) return;
   canvas.width=width;
   canvas.height=height;
-  view=next;
+  view=framing(width,height,particles.density,
+    width*(box.clientWidth||w)/w,height*(box.clientHeight||h)/h);
   fingers.clear();
   currents.resize(view);
   requestDraw();
@@ -173,12 +173,17 @@ document.addEventListener('visibilitychange', () => {
   if(document.hidden) {
     for(const id of fingers) currents.end(id);
     fingers.clear();
-  }
+  } else resize();
   previous=null;
   requestDraw();
 });
 window.addEventListener('resize',resize);
 window.visualViewport?.addEventListener('resize',resize);
+if(window.ResizeObserver) {
+  const observer=new window.ResizeObserver(resize);
+  observer.observe(box);
+  observer.observe(canvas);
+}
 canvas.addEventListener('webglcontextlost', e=>{e.preventDefault();lost=true});
 canvas.addEventListener('webglcontextrestored',()=>{
   draw=renderer(gl,particles);
