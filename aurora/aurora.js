@@ -1,14 +1,20 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js';
-import {landscape, renderer, update, pick, project} from './cloud.js?v=546b3bedc99a';
+import {landscape, renderer, update, pick, project, advanceSweep} from './cloud.js?v=8af72b30ccaa';
 
 const $ = selector => document.querySelector(selector);
-const canvas = $('#island'), range = $('input'), pause = $('#pause'), info = $('#info');
-const dialog = $('dialog'), probe = $('#probe');
+const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
+const dialog = $('dialog'), probe = $('#probe'), label = $('#label'), readout = $('#readout');
+const scrubber = $('#scrubber');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const day = new Intl.DateTimeFormat('ca', {day:'numeric', month:'short', timeZone:'UTC'});
 const clock = time => new Date(time).toISOString().slice(11, 16);
 const stamp = time => day.format(time) + ' ' + new Date(time).getUTCFullYear() + ', ' + clock(time) + ' UTC';
 const cache = 'aurora.forecast.1';
+
+// Some WebKit ports substitute a proportional face for unavailable system fonts.
+const measure = document.createElement('canvas').getContext('2d');
+measure.font = '1em ' + getComputedStyle(view).fontFamily;
+if (measure.measureText('i').width !== measure.measureText('M').width) view.style.fontFamily = 'monospace';
 
 function saved() {
   try {
@@ -25,6 +31,8 @@ const areas = map.points.filter((p, i) => i % 200 === 0);
 let data, selected, location, lastCheck = 0, pending, touched = false;
 let frame = 0, last = 0, elapsed = 0, playing = false, minute = 0;
 let opening = reduced.matches ? 1 : 0;
+let tilt = 0, targetTilt = 0;
+let visibleGrid, blending = false, sweep;
 const end = HOURS * 60;
 
 function average(grid) {
@@ -46,7 +54,7 @@ function apply(next) {
       best = hour;
     }
   }
-  $('#controls').hidden = false;
+  controls.hidden = false;
   const offset = (prior - data.start) / HOUR;
   seek(touched ? (offset >= 0 && offset <= HOURS ? offset * 60 : minute) : best * 60);
   freshness();
@@ -93,29 +101,36 @@ function seek(value) {
   minute = clamp(value, 0, end);
   range.value = Math.round(minute);
   selected = field(data, +range.value / 60);
-  update(map, selected.values);
-  $('#date').textContent = day.format(selected.time);
+  blending = true;
+  scrubber.style.setProperty('--position', 100 * minute / end + '%');
+  const date = day.format(selected.time);
+  if ($('#date').textContent !== date) $('#date').textContent = date;
   $('time').dateTime = new Date(selected.time).toISOString();
   $('time').textContent = clock(selected.time);
   range.setAttribute('aria-valuetext', stamp(selected.time) + '. Probabilitat mitjana ' +
     conditions(average(selected.values)).toLowerCase());
-  showLocation();
+  updateConditions();
   schedule();
 }
 
 function setPlaying(on) {
   playing = on;
   probe.setAttribute('aria-live', playing ? 'off' : 'polite');
-  info.hidden = playing;
-  pause.hidden = !playing;
+  readout.classList.toggle('playing', playing);
+  readout.setAttribute('aria-description', on ? 'Atura la previsió' : 'Dades i reproducció');
+  readout.setAttribute('aria-haspopup', on ? 'false' : 'dialog');
   if (on && minute >= end) seek(0);
   schedule();
 }
 
 function scrub(value) {
   touched = true;
-  opening = 1;
   if (playing) setPlaying(false);
+  if (value === minute) return;
+  const vertical = gesture?.kind === 'side';
+  if (!reduced.matches && sweep?.vertical !== vertical) {
+    sweep = {position: minute / end, flow: 0, vertical};
+  }
   seek(value);
 }
 
@@ -132,10 +147,32 @@ $('#play').addEventListener('click', () => {
   touched = true;
   setPlaying(true);
 });
-pause.addEventListener('click', () => setPlaying(false));
+readout.addEventListener('click', e => {
+  if (e.detail && ignoreClick) return;
+  if (playing) setPlaying(false);
+  else dialog.showModal();
+});
 
 function schedule() {
   if (!frame && !document.hidden && !dialog.open) frame = requestAnimationFrame(draw);
+}
+
+// Show the chosen minute immediately. Ease the local weather values once per
+// frame so a long jump never flashes through the intervening days and nights.
+function blendForecast(dt) {
+  const target = selected.values;
+  if (!visibleGrid) visibleGrid = target.slice();
+  const step = reduced.matches ? 1 : 1 - Math.exp(-18 * dt);
+  blending = false;
+  for (let i = 0; i < target.length; i++) {
+    const delta = target[i] - visibleGrid[i];
+    if (step === 1 || Math.abs(delta) < .00004) visibleGrid[i] = target[i];
+    else {
+      visibleGrid[i] += delta * step;
+      blending = true;
+    }
+  }
+  update(map, visibleGrid);
 }
 
 function draw(time) {
@@ -151,19 +188,39 @@ function draw(time) {
     if (minute >= end) setPlaying(false);
   }
   if (!reduced.matches) elapsed += dt;
-  opening = reduced.matches ? 1 : Math.min(1, opening + dt / 1.8);
-  scene.draw(elapsed, opening * opening * (3 - 2 * opening));
+  if (blending) blendForecast(dt);
+  if (sweep) {
+    sweep = reduced.matches || playing ? undefined : advanceSweep(sweep, minute / end, dt);
+    const tail = sweep ? clamp(100 * (sweep.position - minute / end), -15, 15) : 0;
+    scrubber.style.setProperty('--tail', tail + '%');
+    scrubber.style.setProperty('--stretch', 1 + .55 * Math.abs(sweep?.flow || 0));
+  }
+  if (targetTilt !== tilt) {
+    const delta = targetTilt - tilt;
+    tilt = reduced.matches || Math.abs(delta) < .0005 ? targetTilt : tilt + delta * (1 - Math.exp(-27 * dt));
+    positionPin();
+  }
+  opening = reduced.matches ? 1 : Math.min(1, opening + dt / (touched ? .32 : 1.8));
+  scene.draw(elapsed, opening * opening * (3 - 2 * opening), tilt, sweep);
   frame = 0;
   if (playing || !reduced.matches) schedule();
 }
 
+function centerView() {
+  const page = document.scrollingElement;
+  if (page && Math.abs(page.scrollTop - view.offsetTop) > 1) page.scrollTop = view.offsetTop;
+}
 function resize() {
+  centerView();
   scene.resize();
-  showLocation();
+  positionPin();
   schedule();
 }
-window.addEventListener('resize', resize);
+new ResizeObserver(resize).observe(view);
+window.addEventListener('pageshow', centerView);
+document.addEventListener('scrollend', centerView);
 document.addEventListener('visibilitychange', () => {
+  clearGesture();
   last = 0;
   if (!document.hidden) {
     refresh();
@@ -171,7 +228,6 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 reduced.addEventListener('change', schedule);
-info.addEventListener('click', () => dialog.showModal());
 dialog.addEventListener('close', schedule);
 dialog.addEventListener('click', e => {
   if (e.target !== dialog) return;
@@ -189,81 +245,119 @@ const towns = [
 ];
 let town = 0;
 
-function showLocation() {
-  if (!location) {
-    probe.hidden = true;
-    return;
-  }
+function selectLocation(point) {
+  location = point;
+  probe.hidden = !location;
+  if (!location) return;
   const {lon, lat} = location;
-  const [x, y] = project(location, canvas);
-  if (x < 0 || x > canvas.clientWidth || y < 0 || y > canvas.clientHeight - 60) {
-    probe.hidden = true;
-    return;
-  }
   const city = towns.find(([, north, east]) => Math.hypot(north - lat, (east - lon) * .42) < .15);
   $('#label strong').textContent = city ? city[0] : lat.toFixed(2) + '° N  ' + (-lon).toFixed(2) + '° O';
-  $('#label span').textContent = 'Probabilitat ' + conditions(at(selected.values, lon, lat)).toLowerCase();
-  $('#label small').textContent = Math.round(at(selected.clouds, lon, lat)) + '% de núvols  ·  Kp ' +
-    selected.k.toFixed(1).replace('.', ',');
-  probe.hidden = false;
-  probe.style.left = x + 'px';
-  probe.style.top = y + 'px';
-  const portrait = canvas.clientHeight > 1.55 * canvas.clientWidth;
-  probe.classList.toggle('below', y < 140 || (portrait && y > canvas.clientHeight * .45 && y < canvas.clientHeight - 290));
-  probe.style.setProperty('--stem', portrait ? '72px' : '38px');
-  const half = $('#label').offsetWidth / 2 + 10;
-  $('#label').style.left = 3 + clamp(x, half, canvas.clientWidth - half) - x + 'px';
+  updateConditions();
+  positionPin();
+  // Replay the reveal only on a new pin, never when the forecast changes.
+  for (const animation of probe.getAnimations({subtree: true})) animation.currentTime = 0;
 }
 
-// The bottom uses a native range input. Vertical edge drags work on
-// either side, leaving taps for location selection and the camera fixed.
-let gesture;
+function updateConditions() {
+  if (!location) return;
+  const {lon, lat} = location;
+  const chance = 'Probabilitat ' + conditions(at(selected.values, lon, lat)).toLowerCase();
+  const sky = Math.round(at(selected.clouds, lon, lat)) + '% de núvols  ·  Kp ' +
+    selected.k.toFixed(1).replace('.', ',');
+  if ($('#label span').textContent !== chance) $('#label span').textContent = chance;
+  if ($('#label small').textContent !== sky) $('#label small').textContent = sky;
+}
+
+function positionPin() {
+  if (!location) return;
+  const [x, y] = project(location, view, tilt);
+  const half = label.offsetWidth / 2 + 10;
+  const below = controls.offsetTop - y - label.offsetHeight - 22;
+  const above = below < 24;
+  const room = above ? y - label.offsetHeight - 22 : below;
+  const south = project({x: 0, y: .34}, view, tilt)[1];
+  const stem = above ? 48 : Math.max(56, south - y + 10);
+  probe.style.left = x + 'px';
+  probe.style.top = y + 'px';
+  probe.classList.toggle('above', above);
+  probe.style.setProperty('--stem', Math.max(8, Math.min(room, stem)) + 'px');
+  label.style.left = 2.5 + clamp(x, half, view.clientWidth - half) - x + 'px';
+}
+
+// Lock each gesture to its starting region. A drag on the island changes
+// elevation only, even when it finishes over the time control.
+let gesture, hold, ignoreClick = false;
 function atSide(x) {
-  const width = canvas.clientWidth;
+  const width = view.clientWidth;
   return Math.min(x, width - x) < clamp(width * .055, 32, 76);
 }
 function clearGesture() {
+  clearTimeout(hold);
   gesture = null;
-  $('#controls').classList.remove('scrubbing');
+  controls.classList.remove('scrubbing');
+  canvas.style.cursor = '';
 }
-canvas.addEventListener('pointerdown', e => {
+function revealScrubber() {
+  ignoreClick = true;
+  controls.classList.add('scrubbing');
+}
+function seekPosition(position, length) {
+  scrub(Math.round(end * clamp((position - 12) / Math.max(1, length - 24))));
+}
+view.addEventListener('pointerdown', e => {
+  if (dialog.open || e.button !== 0) return;
   clearGesture();
-  if (e.button !== 0 || !e.isPrimary) return;
-  gesture = {id: e.pointerId, x: e.x, y: e.y, edge: atSide(e.x), moving: false};
-  canvas.setPointerCapture(e.pointerId);
+  if (!e.isPrimary) return;
+  ignoreClick = false;
+  const bottom = controls.contains(e.target);
+  const kind = bottom ? 'time' : atSide(e.clientX) ? 'side' : 'tilt';
+  gesture = {id: e.pointerId, x: e.clientX, y: e.clientY, kind, moving: false};
+  const onDate = readout.contains(e.target);
+  (onDate ? readout : view).setPointerCapture(e.pointerId);
+  if (kind !== 'tilt') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
+  if (bottom && !onDate) seekPosition(e.clientX, view.clientWidth);
 });
 function follow(e) {
-  if (!gesture && e.pointerType === 'mouse') canvas.style.cursor = atSide(e.x) ? 'ns-resize' : '';
+  if (!gesture && e.pointerType === 'mouse' && e.target === canvas) {
+    canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' : 'grab';
+  }
   if (gesture?.id !== e.pointerId) return;
+  const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
   if (!gesture.moving) {
-    const dx = Math.abs(e.x - gesture.x), dy = Math.abs(e.y - gesture.y);
-    if (Math.max(dx, dy) < 6) return;
-    if (!gesture.edge || dx > dy) {
-      gesture = null;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+    if (gesture.kind !== 'time' && Math.abs(dx) > Math.abs(dy)) {
+      clearGesture();
       return;
     }
     gesture.moving = true;
-    $('#controls').classList.add('scrubbing');
+    if (gesture.kind === 'tilt') canvas.style.cursor = 'grabbing';
+    else revealScrubber();
   }
-  const position = clamp((e.y - 12) / Math.max(1, canvas.clientHeight - 24));
-  const value = Math.round(end * (1 - position));
-  if (playing || value !== minute) scrub(value);
+  if (gesture.kind === 'tilt') {
+    targetTilt = clamp(targetTilt + dy / Math.min(260, view.clientHeight * .32), -1, 1);
+    gesture.y = e.clientY;
+    schedule();
+  } else if (gesture.kind === 'side') {
+    seekPosition(view.clientHeight - e.clientY, view.clientHeight);
+  } else {
+    seekPosition(e.clientX, view.clientWidth);
+  }
 }
-canvas.addEventListener('pointermove', follow);
 function release(e) {
   if (gesture?.id !== e.pointerId) return;
   if (e.type === 'pointerup') {
     follow(e);
-    if (gesture && !gesture.moving) {
-      location = pick(map, canvas, e.offsetX, e.offsetY);
-      showLocation();
+    if (gesture && !gesture.moving && gesture.kind !== 'time' && !ignoreClick) {
+      selectLocation(pick(map, view, e.clientX, e.clientY, tilt));
     }
   }
   clearGesture();
 }
-canvas.addEventListener('pointerup', release);
-canvas.addEventListener('pointercancel', release);
-canvas.addEventListener('lostpointercapture', release);
+view.addEventListener('pointermove', follow);
+view.addEventListener('pointerup', release);
+view.addEventListener('pointercancel', release);
+view.addEventListener('lostpointercapture', release);
+window.addEventListener('blur', clearGesture);
 
 document.addEventListener('keydown', e => {
   if (dialog.open || e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('button, a')) return;
@@ -276,15 +370,19 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') {
-    location = null;
-    showLocation();
+    selectLocation(null);
     return;
   }
-  if (e.key === 'Enter' && e.target === canvas) {
+  if (e.target !== canvas) return;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home') {
+    e.preventDefault();
+    targetTilt = e.key === 'Home' ? 0 : clamp(targetTilt + (e.key === 'ArrowUp' ? -.15 : .15), -1, 1);
+    schedule();
+  }
+  if (e.key === 'Enter') {
     e.preventDefault();
     const [,lat,lon] = towns[town++ % towns.length];
-    location = {lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68};
-    showLocation();
+    selectLocation({lat, lon, x: (lon + 19) * Math.cos(lat * Math.PI / 180) / 4.68, y: (64.94 - lat) / 4.68});
   }
 });
 

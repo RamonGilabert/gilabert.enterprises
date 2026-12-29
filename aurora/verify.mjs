@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, field, HOUR, HOURS, prepare, validForecast} from './forecast.js';
-import {drift, particles, pick, project, sky, update} from './cloud.js';
+import {advanceSweep, drift, particles, pick, project, sky, update} from './cloud.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
 const midnight = Date.UTC(2026, 11, 31);
@@ -36,15 +36,95 @@ test('the 11 by 7 weather grid runs east, then north and clamps at the coast', (
   assert.equal(at(clouds, -19, 65), 38);
 });
 
-test('a pin stays on the same sample in the fixed view across screen sizes', () => {
+test('tilting moves the land vertically while pins and hit testing stay together', () => {
   const place = {x: -.23, y: .16};
   const map = {points: [{x: .18, y: -.22}, place]};
   for (const [clientWidth, clientHeight] of [[1280, 800], [390, 844], [844, 378]]) {
     const canvas = {clientWidth, clientHeight};
-    const [x, y] = project(place, canvas);
-    assert.equal(pick(map, canvas, x + 2, y - 1), place);
-    assert.equal(pick(map, canvas, 0, 0), undefined);
+    const [initialX] = project(place, canvas);
+    let lastY = 0;
+    for (const tilt of [-1, -.5, 0, .5, 1]) {
+      const [x, y] = project(place, canvas, tilt);
+      assert.equal(x, initialX);
+      assert.ok(y > lastY && y < clientHeight);
+      assert.equal(pick(map, canvas, x + 2, y - 1, tilt), place);
+      assert.equal(pick(map, canvas, 0, 0, tilt), undefined);
+      lastY = y;
+    }
   }
+});
+
+test('lowering the view exposes more height independently of extra sky pixels', () => {
+  const point = {x: .1, y: .05, lat: 64.7, lon: -18,
+    phase: .3, seed: .75, speed: .02, drift: 0, light: 1, radius: 1, wave: 1.3};
+  const map = {points: [point]};
+  const out = new Float32Array(6);
+  update(map, Array(77).fill(.45));
+  let height = 0;
+  for (const tilt of [-1, -.5, 0, .5, 1]) {
+    particles(map, out, 390, 844, 0, 0, {tilt});
+    const ground = out[1];
+    particles(map, out, 390, 844, 0, 1, {tilt});
+    const [x, y] = out;
+    assert.ok(ground - y > height);
+    height = ground - y;
+    particles(map, out, 390, 844, 0, 1, {tilt, padX: 40, padY: 112});
+    assert.ok(Math.abs(out[0] - x - 40) < .001);
+    assert.ok(Math.abs(out[1] - y - 112) < .001);
+  }
+});
+
+test('the interpolated lift tracks the original curve through darkness and peak activity', () => {
+  const point = {lat: 64.6, lon: -18};
+  const map = {points: [point]};
+  let lift = -1;
+  for (let n = 0; n <= 8192; n++) {
+    const chance = (n / 8192) ** 2;
+    update(map, Array(77).fill(chance));
+    assert.ok(point.lift > lift);
+    assert.ok(Math.abs(point.lift - chance ** .68) < .000003);
+    lift = point.lift;
+  }
+});
+
+test('a scrub follows the drag, reverses and settles at different refresh rates', () => {
+  for (const fps of [15, 30, 60, 120]) {
+    let sweep = {position: 0, flow: 0, vertical: true};
+    for (let i = 0; i < fps / 5; i++) {
+      const next = advanceSweep(sweep, 1, 1 / fps);
+      assert.ok(next.position > sweep.position && next.position <= 1);
+      assert.ok(next.flow > 0 && next.flow <= 1);
+      assert.equal(next.vertical, true);
+      sweep = next;
+    }
+    assert.ok(Math.abs(sweep.position - .6) < .001);
+    for (let i = 0; i < fps / 5; i++) sweep = advanceSweep(sweep, 0, 1 / fps);
+    assert.ok(sweep.flow < 0 && sweep.position >= 0 && sweep.position < .1);
+    for (let i = 0; i < fps && sweep; i++) sweep = advanceSweep(sweep, 0, 1 / fps);
+    assert.equal(sweep, undefined);
+  }
+});
+
+test('the scrub ripple moves the interior, preserves the shore and leaves the forecast unchanged', () => {
+  const p = {x: 0, y: 0, lat: 64.9, lon: -19, phase: .3, seed: .5, speed: .02,
+    drift: .007, light: 1, radius: 1, wave: 0};
+  const map = {points: [p, {...p, edge: true}]};
+  update(map, Array(77).fill(.26));
+  const snapshot = structuredClone(map);
+  function draw(sweep) {
+    const out = new Float32Array(12);
+    particles(map, out, 390, 844, 0, 1, {sweep});
+    return out;
+  }
+  const original = draw();
+  for (const vertical of [true, false]) {
+    const active = draw({position: .5, flow: 1, vertical});
+    assert.notDeepEqual(active.slice(0, 2), original.slice(0, 2));
+    assert.ok(active[2] > original[2]);
+    assert.deepEqual(active.slice(6, 8), original.slice(6, 8));
+  }
+  assert.deepEqual(draw(), original);
+  assert.deepEqual(map, snapshot);
 });
 
 test('particles drift without moving their anchors and rise with the forecast', () => {
