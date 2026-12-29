@@ -4,10 +4,10 @@ export function afterglow(w, h) {
   const width = Math.ceil(w / 3), height = Math.ceil(h / 5);
   const energy = new Float32Array(width * height);
   const pixels = new Uint8ClampedArray(width * height * 4);
-  const decay = Math.exp(-1 / (height * .055));
   const sx = width / w, sy = height / h;
   for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-  function draw(points) {
+  function draw(points, vertical = 1) {
+    const decay = vertical ? Math.exp(-1 / (height * .055 * vertical)) : 0;
     energy.fill(0);
     for (let i = 0; i < points.length; i += 6) {
       const green = points[i+3] - .8*points[i+2] - .5*points[i+4];
@@ -135,7 +135,7 @@ export function hardware(gl) {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('Framebuffer');
   }
-  function draw(points) {
+  function draw(points, vertical) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
@@ -147,7 +147,7 @@ export function hardware(gl) {
     gl.disable(gl.BLEND);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rays.width, rays.height, gl.RGBA, gl.UNSIGNED_BYTE, rays.draw(points));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rays.width, rays.height, gl.RGBA, gl.UNSIGNED_BYTE, rays.draw(points, vertical));
     gl.activeTexture(gl.TEXTURE0);
     gl.useProgram(glow);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -188,7 +188,7 @@ export function software(canvas) {
     pixels[i+2] += k*b;
   }
 
-  function draw(points) {
+  function draw(points, vertical) {
     rgba.fill(black);
     for (let i = 0; i < points.length; i += 6) {
       const x = points[i], y = points[i+1], r = points[i+2], g = points[i+3], b = points[i+4], radius = points[i+5];
@@ -221,7 +221,7 @@ export function software(canvas) {
     ctx.globalAlpha = .66;
     ctx.drawImage(halo, 0, 0, w, h);
     ctx.globalAlpha = 1;
-    rays.draw(points);
+    rays.draw(points, vertical);
     shafts.putImageData(image, 0, 0);
     ctx.drawImage(veil, 0, 0, w, h);
     ctx.globalCompositeOperation = 'source-over';

@@ -1,6 +1,6 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=d46672df822f';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=cc58ec3b51c1';
-import {overview, focus, anchor, zoomAt, interpolate, project, pick} from './view.js?v=045ae74c7b15';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=502a3c90c42a';
+import {overview, orbit, focus, anchor, zoomAt, interpolate, project, pick} from './view.js?v=632869d6a2cd';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -8,6 +8,7 @@ const probe = $('#probe'), label = $('#label'), readout = $('#readout');
 const scrubber = $('#scrubber'), fit = $('#fit');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const day = new Intl.DateTimeFormat('ca', {day:'2-digit', month:'short', timeZone:'UTC'});
+const month = new Intl.DateTimeFormat('ca', {month:'long', timeZone:'UTC'});
 const clock = time => new Date(time).toISOString().slice(11, 16);
 const stamp = time => day.format(time) + ' ' + new Date(time).getUTCFullYear() + ', ' + clock(time) + ' UTC';
 const cache = 'aurora.forecast.1';
@@ -101,10 +102,11 @@ function seek(value) {
   selected = field(data, +range.value / 60);
   blending = true;
   scrubber.style.setProperty('--position', 100 * minute / end + '%');
-  const date = day.format(selected.time);
+  const iso = new Date(selected.time).toISOString();
+  const date = iso.slice(8, 10) + ' ' + month.format(selected.time).slice(0, 3);
   if ($('#date').textContent !== date) $('#date').textContent = date;
-  $('time').dateTime = new Date(selected.time).toISOString();
-  $('time').textContent = clock(selected.time);
+  $('time').dateTime = iso;
+  $('time').textContent = iso.slice(11, 16);
   range.setAttribute('aria-valuetext', stamp(selected.time) + '. Probabilitat mitjana ' +
     conditions(average(selected.values)).toLowerCase());
   updateConditions();
@@ -150,7 +152,7 @@ function schedule() {
 }
 
 function moveCamera(to, duration = 680) {
-  fit.hidden = to === overview;
+  fit.hidden = to.zoom === 1 && Math.abs(to.pitch-overview.pitch) < .001 && Math.abs(to.yaw) < .001;
   if (reduced.matches || !duration) {
     flight = null;
     camera = to;
@@ -205,8 +207,8 @@ function draw(time) {
   if (blending) blendForecast(dt);
   if (sweep) {
     sweep = reduced.matches || playing ? undefined : advanceSweep(sweep, minute / end, dt);
-    const tail = sweep ? clamp(100 * (sweep.position - minute / end), -15, 15) : 0;
-    scrubber.style.setProperty('--tail', tail + '%');
+    const drift = sweep ? sweep.position - minute / end : 0;
+    scrubber.style.setProperty('--drift', 100 * drift + '%');
     scrubber.style.setProperty('--stretch', 1 + .55 * Math.abs(sweep?.flow || 0));
   }
   opening = reduced.matches ? 1 : Math.min(1, opening + dt / (touched ? .32 : 1.8));
@@ -299,7 +301,7 @@ fit.addEventListener('click', resetView);
 
 function visit(place, zoom = Math.max(2, camera.zoom)) {
   selectLocation(place);
-  moveCamera(focus(place, zoom));
+  moveCamera(focus(place, zoom, camera));
 }
 
 function tap(x, y, time) {
@@ -349,8 +351,8 @@ canvas.addEventListener('gesturechange', e => {
 });
 canvas.addEventListener('gestureend', () => { trackpad = null; });
 
-// Only gestures starting at an edge can scrub. A single drag across the
-// country leaves the view alone. A second finger starts an anchored zoom.
+// Lock a drag to the region where it starts. Orbiting past the bottom edge
+// must never scrub time. A second finger switches to anchored zoom.
 let gesture, hold, ignoreClick = false;
 function atSide(x) {
   const width = view.clientWidth;
@@ -404,8 +406,7 @@ view.addEventListener('pointerdown', e => {
 });
 function follow(e) {
   if (!gesture && e.pointerType === 'mouse' && e.target === canvas) {
-    canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' :
-      pick(map, view, e.clientX, e.clientY, camera) ? 'zoom-in' : camera.zoom > 1 ? 'zoom-out' : '';
+    canvas.style.cursor = atSide(e.clientX) ? 'ns-resize' : '';
   }
   if (gesture?.kind === 'pinch') {
     const g = gesture;
@@ -417,6 +418,7 @@ function follow(e) {
     return;
   }
   if (gesture?.id !== e.pointerId) return;
+  const previous = gesture.current;
   gesture.current = finger(e);
   const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
   if (!gesture.moving) {
@@ -424,14 +426,22 @@ function follow(e) {
     gesture.moving = true;
     if (gesture.kind === 'side' && Math.abs(dx) > Math.abs(dy)) {
       clearTimeout(hold);
+      controls.classList.remove('scrubbing');
       gesture.kind = 'map';
     }
-    if (gesture.kind !== 'map') revealScrubber();
+    if (gesture.kind === 'map') {
+      lastTap = null;
+      canvas.style.cursor = 'grabbing';
+    } else revealScrubber();
   }
   if (gesture.kind === 'side') {
     seekPosition(view.clientHeight - e.clientY, view.clientHeight);
   } else if (gesture.kind === 'time') {
     seekPosition(e.clientX, view.clientWidth);
+  } else {
+    const turn = (e.clientX-previous.x) * Math.PI / Math.min(.86*view.clientWidth, view.clientHeight);
+    const tilt = (previous.y-e.clientY) * Math.PI / Math.min(1.34*view.clientWidth, 1.12*view.clientHeight, 960);
+    moveCamera(orbit(camera, turn, tilt), 0);
   }
 }
 function release(e) {
@@ -465,10 +475,18 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' || e.key === '0') return resetView();
+  if (e.target !== range && e.key.startsWith('Arrow')) {
+    e.preventDefault();
+    const turn = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    const tilt = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0;
+    moveCamera(orbit(flight?.to || camera, turn * Math.PI / 12, tilt * Math.PI / 18), 165);
+    return;
+  }
   if (['+', '=', '-'].includes(e.key)) {
     e.preventDefault();
-    const zoom = (flight?.to || camera).zoom * (e.key === '-' ? 1/1.35 : 1.35);
-    moveCamera(focus(location || camera, zoom), 190);
+    const start = flight?.to || camera;
+    const zoom = start.zoom * (e.key === '-' ? 1/1.35 : 1.35);
+    moveCamera(focus(location || start, zoom, start), 190);
     return;
   }
   if (e.key === 'Enter' && e.target === canvas) {

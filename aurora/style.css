@@ -4,7 +4,7 @@
   color: #e1efeb;
   font: 12px/1.5 "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   text-transform: uppercase;
-  text-shadow: 0 0 5px #dbfff86b, 0 0 14px #dbfff938;
+  text-shadow: 0 1px 2px #030506, 0 0 2px #030506, 0 0 5px #dbfff86b, 0 0 14px #dbfff938;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
 }
@@ -57,7 +57,7 @@ canvas {
   }
 }
 :focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
-#island { outline-offset: -3px; }
+#island { cursor: grab; outline-offset: -3px; }
 button, strong, small { font: inherit; }
 [hidden] { display: none; }
 #fit {
@@ -105,7 +105,7 @@ input {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: .75em;
+  gap: .8ch;
   width: max-content;
   height: 44px;
   padding: 0;
@@ -118,23 +118,12 @@ input {
   cursor: pointer;
 }
 #readout > * { animation: resolve .54s .12s backwards; }
-#fit:not([hidden]) ~ #controls #readout::before {
-  content: "";
-  position: absolute;
-  inset: -36px -70px;
-  z-index: -1;
-  pointer-events: none;
-  background: radial-gradient(ellipse, #030506f5 20%, #030506b5 39%, transparent 70%);
-}
-/* Reserve space for the longest date. Neither playback nor the archive
-   indicator should shift the clock when a gesture starts. */
-#date { width: 11ch; text-align: left; }
 #readout time { animation-delay: .18s; }
 #readout span:last-child { animation-delay: .24s; }
 #readout[aria-pressed="true"]::after {
   content: "";
   position: absolute;
-  left: calc(100% + .75em);
+  left: calc(100% + 1ch);
   width: 2px;
   height: 9px;
   border-inline: 2px solid currentColor;
@@ -142,19 +131,17 @@ input {
 #source { position: absolute; bottom: calc(50% + .85em); left: 50%; transform: translateX(-50%); }
 input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset: 3px; }
 #scrubber {
-  --tail: 0%;
+  --tail: clamp(-34px, var(--drift, 0%), 34px);
   --stretch: 1;
   position: absolute;
-  left: 50%;
+  inset-inline: 12px;
   bottom: calc(var(--base) - 20px);
-  width: min(144px, 50vw);
   height: 1px;
   background: #e1efeb50;
   pointer-events: none;
   opacity: 0;
-  transform: translateX(-50%) scaleX(.85);
   filter: blur(3px);
-  transition: opacity .18s, filter .22s, transform .28s cubic-bezier(.2,.8,.2,1);
+  transition: opacity .18s, filter .22s;
 }
 #scrubber::before {
   content: "";
@@ -178,8 +165,6 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   transform: translateX(-50%) scaleX(var(--stretch));
 }
 .scrubbing #scrubber {
-  transform: translateX(-50%);
-  transition-timing-function: ease, ease, cubic-bezier(.17,.8,.26,1.26);
   opacity: 1;
   filter: blur(0);
 }
@@ -217,14 +202,6 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   max-width: 92vw;
   text-align: center;
   line-height: 1.65;
-}
-#label::before {
-  content: "";
-  position: absolute;
-  inset: -27px -50px;
-  background: radial-gradient(ellipse, #030506f5 20%, #030506cc 45%, transparent 73%);
-  z-index: -1;
-  animation: resolve .4s .12s both;
 }
 #label > * { display: block; animation: resolve .48s cubic-bezier(.22,.7,.25,1) both; }
 #label strong { animation-delay: .15s; }
