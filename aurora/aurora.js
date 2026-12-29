@@ -1,6 +1,6 @@
 import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=d46672df822f';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=502a3c90c42a';
-import {overview, orbit, focus, anchor, zoomAt, interpolate, project, pick} from './view.js?v=632869d6a2cd';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=fcb2df3cd43f';
+import {overview, tilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove} from './view.js?v=93918c883aa3';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -35,6 +35,8 @@ let frame = 0, last = 0, elapsed = 0, playing = false, minute = 0;
 let opening = reduced.matches ? 1 : 0;
 let visibleGrid, blending = false, sweep;
 let camera = overview, flight;
+let playTimer, lastClockTap = -Infinity, requestedTime, preferAbove = false;
+const doubleTapDelay = 310;
 const end = HOURS * 60;
 
 function average(grid) {
@@ -44,7 +46,8 @@ function average(grid) {
 }
 
 function apply(next) {
-  const prior = selected?.time;
+  const prior = requestedTime ?? selected?.time;
+  requestedTime = undefined;
   data = next;
   let best = 0, highest = 0;
   for (let i = 0; i <= HOURS * 2; i++) {
@@ -115,14 +118,23 @@ function seek(value) {
 
 function setPlaying(on) {
   playing = on;
+  if (on) requestedTime = undefined;
   probe.setAttribute('aria-live', playing ? 'off' : 'polite');
   readout.setAttribute('aria-pressed', String(on));
-  readout.setAttribute('aria-description', on ? 'Atura la previsió' : 'Reprodueix la previsió');
+  readout.setAttribute('aria-description', (on ? 'Atura' : 'Reprodueix') +
+    ' la previsió. Fes dos tocs o prem Inici per tornar a l’hora actual.');
   if (on && minute >= end) seek(0);
   schedule();
 }
 
+function cancelClockTap() {
+  clearTimeout(playTimer);
+  lastClockTap = -Infinity;
+}
+
 function scrub(value) {
+  cancelClockTap();
+  requestedTime = undefined;
   touched = true;
   if (playing) setPlaying(false);
   if (value === minute) return;
@@ -133,6 +145,14 @@ function scrub(value) {
   seek(value);
 }
 
+function goToNow() {
+  const now = Math.floor(Date.now() / 60000) * 60000;
+  scrub((now - data.start) / 60000);
+  // Keep the intended time if a first live response is still on its way.
+  if (selected.time !== now) requestedTime = now;
+  refresh();
+}
+
 range.addEventListener('input', () => scrub(+range.value));
 range.addEventListener('keydown', e => {
   const steps = {ArrowLeft:-15, ArrowDown:-15, ArrowRight:15, ArrowUp:15, PageDown:-60, PageUp:60};
@@ -141,8 +161,20 @@ range.addEventListener('keydown', e => {
     scrub(minute + steps[e.key]);
   }
 });
+function tapClock(time, second) {
+  if (second) return goToNow();
+  touched = true;
+  lastClockTap = time;
+  // Avoid a brief burst of playback between the two taps.
+  if (playing) setPlaying(false);
+  else playTimer = setTimeout(() => setPlaying(true), doubleTapDelay);
+}
+
+// Pointer taps are handled on release. Keep native button activation for
+// keyboards and assistive technology, which do not send pointer events.
 readout.addEventListener('click', e => {
-  if (e.detail && ignoreClick) return;
+  if (e.detail) return;
+  cancelClockTap();
   touched = true;
   setPlaying(!playing);
 });
@@ -152,7 +184,7 @@ function schedule() {
 }
 
 function moveCamera(to, duration = 680) {
-  fit.hidden = to.zoom === 1 && Math.abs(to.pitch-overview.pitch) < .001 && Math.abs(to.yaw) < .001;
+  fit.hidden = to.zoom === 1 && Math.abs(to.pitch-overview.pitch) < .001;
   if (reduced.matches || !duration) {
     flight = null;
     camera = to;
@@ -163,13 +195,19 @@ function moveCamera(to, duration = 680) {
   schedule();
 }
 
-function animateCamera(time) {
+function animateCamera(time, dt) {
   const {from, to, start, duration} = flight;
   const t = reduced.matches ? 1 : clamp((time - start) / duration);
-  // Ease a deliberate location change, but let wheel input respond immediately.
-  const progress = duration < 300 ? 1 - (1-t)**3 : 1 - (1-t)**4 * (1+4*t);
-  camera = t < 1 ? interpolate(from, to, progress) : to;
-  if (t === 1) flight = null;
+  if (t === 1) {
+    camera = to;
+    flight = null;
+  } else if (duration < 300) {
+    // Follow the latest finger or wheel position without restarting an
+    // animation on every event. Both the island and the sky use this pose.
+    camera = interpolate(camera, to, 1 - Math.exp(-6000 * dt / duration));
+  } else {
+    camera = interpolate(from, to, t*t*(3 - 2*t));
+  }
   positionPin();
 }
 
@@ -178,7 +216,7 @@ function animateCamera(time) {
 function blendForecast(dt) {
   const target = selected.values;
   if (!visibleGrid) visibleGrid = target.slice();
-  const step = reduced.matches ? 1 : 1 - Math.exp(-18 * dt);
+  const step = reduced.matches ? 1 : 1 - Math.exp(-14 * dt);
   blending = false;
   for (let i = 0; i < target.length; i++) {
     const delta = target[i] - visibleGrid[i];
@@ -212,7 +250,7 @@ function draw(time) {
     scrubber.style.setProperty('--stretch', 1 + .55 * Math.abs(sweep?.flow || 0));
   }
   opening = reduced.matches ? 1 : Math.min(1, opening + dt / (touched ? .32 : 1.8));
-  if (flight) animateCamera(time);
+  if (flight) animateCamera(time, dt);
   scene.draw(elapsed, opening * opening * (3 - 2 * opening), sweep, camera);
   frame = 0;
   if (playing || !reduced.matches) schedule();
@@ -233,6 +271,7 @@ window.addEventListener('pageshow', centerView);
 document.addEventListener('scrollend', centerView);
 document.addEventListener('visibilitychange', () => {
   clearGesture();
+  cancelClockTap();
   last = 0;
   if (!document.hidden) {
     refresh();
@@ -251,7 +290,7 @@ const towns = [
 ];
 let town = 0;
 
-function selectLocation(point) {
+function selectLocation(point, destination) {
   location = point;
   probe.hidden = !location;
   if (!location) return;
@@ -259,6 +298,8 @@ function selectLocation(point) {
   const city = towns.find(([, north, east]) => Math.hypot(north - lat, (east - lon) * .42) < .15);
   $('#label strong').textContent = city ? city[0] : lat.toFixed(2) + '° N  ' + (-lon).toFixed(2) + '° O';
   updateConditions();
+  // Decide once at the destination, so changing weather never flips the text.
+  preferAbove = clearerAbove(map, location, view, destination, label.offsetWidth, label.offsetHeight);
   positionPin();
   // Replay the reveal only on a new pin, never when the forecast changes.
   for (const animation of probe.getAnimations({subtree: true})) animation.currentTime = 0;
@@ -281,13 +322,13 @@ function positionPin() {
   if (probe.hidden) return;
   const half = label.offsetWidth / 2 + 10;
   const below = controls.offsetTop - y - label.offsetHeight - 22;
-  const above = below < 24;
-  const room = above ? y - label.offsetHeight - 22 : below;
-  const stem = above ? 48 : 64;
+  const upper = y - label.offsetHeight - 22;
+  const above = upper > 24 && (below < 24 || preferAbove && upper >= 48);
+  const room = above ? upper : below;
   probe.style.left = x + 'px';
   probe.style.top = y + 'px';
   probe.classList.toggle('above', above);
-  probe.style.setProperty('--stem', Math.max(8, Math.min(room, stem)) + 'px');
+  probe.style.setProperty('--stem', Math.max(8, Math.min(room, 64)) + 'px');
   label.style.left = 2.5 + clamp(x, half, view.clientWidth - half) - x + 'px';
 }
 
@@ -297,11 +338,16 @@ function resetView() {
   selectLocation(null);
   moveCamera(overview);
 }
-fit.addEventListener('click', resetView);
+// A fast swipe can suppress the follow-up click on mobile browsers.
+fit.addEventListener('pointerup', e => {
+  if (e.pointerType === 'touch' && e.isPrimary && fit.contains(document.elementFromPoint(e.clientX, e.clientY))) resetView();
+});
+fit.addEventListener('click', () => { if (!fit.hidden) resetView(); });
 
 function visit(place, zoom = Math.max(2, camera.zoom)) {
-  selectLocation(place);
-  moveCamera(focus(place, zoom, camera));
+  const destination = focus(place, zoom, camera);
+  selectLocation(place, destination);
+  moveCamera(destination);
 }
 
 function tap(x, y, time) {
@@ -321,9 +367,15 @@ function tap(x, y, time) {
   visit(place);
 }
 
+// Accumulate short input steps, but interrupt a longer trip at the point
+// actually on screen instead of jumping to its destination.
+function currentView() {
+  return flight?.duration < 300 ? flight.to : camera;
+}
+
 function magnify(x, y, factor) {
   lastTap = null;
-  const start = flight?.to || camera;
+  const start = currentView();
   const origin = anchor(map, view, start, x, y);
   moveCamera(zoomAt(view, start, origin.x, origin.y, start.zoom * factor), 190);
 }
@@ -347,13 +399,13 @@ canvas.addEventListener('gesturechange', e => {
   e.preventDefault();
   if (!trackpad || gesture) return;
   const {camera: start, x, y} = trackpad;
-  moveCamera(zoomAt(view, start, x, y, start.zoom * e.scale), 0);
+  moveCamera(zoomAt(view, start, x, y, start.zoom * e.scale), 105);
 });
 canvas.addEventListener('gestureend', () => { trackpad = null; });
 
-// Lock a drag to the region where it starts. Orbiting past the bottom edge
+// Lock a drag to the region where it starts. Tilting past the bottom edge
 // must never scrub time. A second finger switches to anchored zoom.
-let gesture, hold, ignoreClick = false;
+let gesture, hold;
 function atSide(x) {
   const width = view.clientWidth;
   return Math.min(x, width - x) < clamp(width * .055, 32, 76);
@@ -365,8 +417,9 @@ function clearGesture() {
   canvas.style.cursor = '';
 }
 function revealScrubber() {
+  cancelClockTap();
   if (playing) setPlaying(false);
-  ignoreClick = true;
+  gesture.held = true;
   controls.classList.add('scrubbing');
 }
 function seekPosition(position, length) {
@@ -380,12 +433,14 @@ function distance(a, b) {
   return Math.max(12, Math.hypot(a.x - b.x, a.y - b.y));
 }
 view.addEventListener('pointerdown', e => {
+  const onDate = readout.contains(e.target);
+  const second = onDate && e.timeStamp - lastClockTap <= doubleTapDelay;
+  cancelClockTap();
   if (e.button !== 0 || fit.contains(e.target)) return;
   if (!e.isPrimary) {
     if (!gesture || gesture.kind === 'pinch' || e.pointerType !== 'touch') return;
     const a = gesture.current, b = finger(e);
     clearGesture();
-    ignoreClick = true;
     lastTap = null;
     view.setPointerCapture(b.id);
     gesture = {
@@ -395,11 +450,9 @@ view.addEventListener('pointerdown', e => {
     return;
   }
   clearGesture();
-  ignoreClick = false;
   const bottom = controls.contains(e.target);
   const kind = bottom ? 'time' : atSide(e.clientX) ? 'side' : 'map';
-  gesture = {...finger(e), current: finger(e), kind, moving: false};
-  const onDate = readout.contains(e.target);
+  gesture = {...finger(e), current: finger(e), kind, onDate, second, moving: false};
   (onDate ? readout : view).setPointerCapture(e.pointerId);
   if (kind !== 'map') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
   if (bottom && !onDate) seekPosition(e.clientX, view.clientWidth);
@@ -414,7 +467,7 @@ function follow(e) {
     else if (e.pointerId === g.b.id) g.b = finger(e);
     else return;
     const zoom = g.camera.zoom * distance(g.a, g.b) / g.distance;
-    moveCamera(zoomAt(view, g.camera, g.x, g.y, zoom), 0);
+    moveCamera(zoomAt(view, g.camera, g.x, g.y, zoom), 105);
     return;
   }
   if (gesture?.id !== e.pointerId) return;
@@ -438,10 +491,10 @@ function follow(e) {
     seekPosition(view.clientHeight - e.clientY, view.clientHeight);
   } else if (gesture.kind === 'time') {
     seekPosition(e.clientX, view.clientWidth);
-  } else {
-    const turn = (e.clientX-previous.x) * Math.PI / Math.min(.86*view.clientWidth, view.clientHeight);
-    const tilt = (previous.y-e.clientY) * Math.PI / Math.min(1.34*view.clientWidth, 1.12*view.clientHeight, 960);
-    moveCamera(orbit(camera, turn, tilt), 0);
+  } else if (previous.y !== e.clientY && (gesture.camera || Math.abs(dy) >= 6)) {
+    const delta = (previous.y-e.clientY) * Math.PI / Math.min(1.34*view.clientWidth, 1.12*view.clientHeight, 960);
+    gesture.camera = tilt(gesture.camera || camera, delta);
+    moveCamera(gesture.camera, 140);
   }
 }
 function release(e) {
@@ -452,8 +505,9 @@ function release(e) {
   if (gesture?.id !== e.pointerId) return;
   if (e.type === 'pointerup') {
     follow(e);
-    if (gesture && !gesture.moving && gesture.kind !== 'time' && !ignoreClick) {
-      tap(e.clientX, e.clientY, e.timeStamp);
+    if (gesture && !gesture.moving && !gesture.held) {
+      if (gesture.onDate) tapClock(e.timeStamp, gesture.second);
+      else if (gesture.kind !== 'time') tap(e.clientX, e.clientY, e.timeStamp);
     }
   }
   clearGesture();
@@ -462,10 +516,18 @@ view.addEventListener('pointermove', follow);
 view.addEventListener('pointerup', release);
 view.addEventListener('pointercancel', release);
 view.addEventListener('lostpointercapture', release);
-window.addEventListener('blur', clearGesture);
+window.addEventListener('blur', () => {
+  clearGesture();
+  cancelClockTap();
+});
 
 document.addEventListener('keydown', e => {
   if (e.altKey || e.ctrlKey || e.metaKey) return;
+  cancelClockTap();
+  if (e.target === readout && e.key === 'Home') {
+    e.preventDefault();
+    return goToNow();
+  }
   if (e.code === 'Space' && e.target !== readout && e.target !== fit) {
     e.preventDefault();
     if (!e.repeat) {
@@ -475,18 +537,17 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' || e.key === '0') return resetView();
-  if (e.target !== range && e.key.startsWith('Arrow')) {
+  if (e.target !== range && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     e.preventDefault();
-    const turn = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    const tilt = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0;
-    moveCamera(orbit(flight?.to || camera, turn * Math.PI / 12, tilt * Math.PI / 18), 165);
+    const delta = (e.key === 'ArrowUp' ? 1 : -1) * Math.PI / 18;
+    moveCamera(tilt(currentView(), delta), 165);
     return;
   }
   if (['+', '=', '-'].includes(e.key)) {
     e.preventDefault();
-    const start = flight?.to || camera;
-    const zoom = start.zoom * (e.key === '-' ? 1/1.35 : 1.35);
-    moveCamera(focus(location || start, zoom, start), 190);
+    const start = currentView();
+    const [x, y] = project(location || start, view, start);
+    magnify(x, y, e.key === '-' ? 1/1.35 : 1.35);
     return;
   }
   if (e.key === 'Enter' && e.target === canvas) {

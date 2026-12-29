@@ -18,14 +18,14 @@
   <meta property="og:title" content="AURORA">
   <meta property="og:description" content="Explora 48 hores de previsió d’aurores boreals a Islàndia.">
   <meta property="og:url" content="https://gilabert.enterprises/aurora/">
-  <meta property="og:image" content="https://gilabert.enterprises/aurora/og-aurora-77041347f426.jpg">
-  <meta property="og:image:secure_url" content="https://gilabert.enterprises/aurora/og-aurora-77041347f426.jpg">
+  <meta property="og:image" content="https://gilabert.enterprises/aurora/og-aurora-407859bf88e7.jpg">
+  <meta property="og:image:secure_url" content="https://gilabert.enterprises/aurora/og-aurora-407859bf88e7.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Cortines de llum verda s’alcen sobre la costa argentada d’Islàndia.">
-  <meta property="og:image" content="https://gilabert.enterprises/aurora/og-aurora-square-aa8e8da2914a.jpg">
-  <meta property="og:image:secure_url" content="https://gilabert.enterprises/aurora/og-aurora-square-aa8e8da2914a.jpg">
+  <meta property="og:image" content="https://gilabert.enterprises/aurora/og-aurora-square-44d972b2b45e.jpg">
+  <meta property="og:image:secure_url" content="https://gilabert.enterprises/aurora/og-aurora-square-44d972b2b45e.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1080">
   <meta property="og:image:height" content="1080">
@@ -34,8 +34,8 @@
   <meta name="twitter:title" content="AURORA">
   <meta name="twitter:description" content="Explora 48 hores de previsió d’aurores boreals a Islàndia.">
   <meta name="twitter:image:alt" content="Cortines de llum verda s’alcen sobre la costa argentada d’Islàndia.">
-  <meta name="twitter:image" content="https://gilabert.enterprises/aurora/x-aurora-0341c29e5085.jpg">
-  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=4e322b1a1612">
+  <meta name="twitter:image" content="https://gilabert.enterprises/aurora/x-aurora-bb4a3ee172ce.jpg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=8d6701a25731">
   <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="./favicon.ico?v=bed63bf1ceeb">
   <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png?v=27100d93e55c">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png?v=f1f90315f8fd">
@@ -53,12 +53,12 @@
     }
   </script>
   <link rel="preload" href="./iceland.png?v=481cb03c02eb" as="image">
-  <link rel="stylesheet" href="./style.css?v=00e894a1ec00">
-  <script type="module" src="./aurora.js?v=f6d7d3344b6c"></script>
+  <link rel="stylesheet" href="./style.css?v=98cb6571b74f">
+  <script type="module" src="./aurora.js?v=be21ddec54ff"></script>
 </head>
 <body>
   <main data-poster>
-    <canvas id="island" tabindex="0" aria-label="Islàndia. Els punts verds s’alcen on és més probable veure aurores. Arrossega o fes servir les fletxes per girar i inclinar l’illa. Toca un lloc o prem Retorn per veure’n la previsió. Fes servir més i menys per canviar el zoom i Esc per tornar a la vista inicial."></canvas>
+    <canvas id="island" tabindex="0" aria-label="Islàndia. Els punts verds s’alcen on és més probable veure aurores. Arrossega en vertical o fes servir les fletxes amunt i avall per inclinar l’illa. Toca un lloc o prem Retorn per veure’n la previsió. Fes servir més i menys per canviar el zoom i Esc per tornar a la vista inicial."></canvas>
     <button id="fit" hidden aria-label="Torna a la vista inicial d’Islàndia">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M2 7h5V2m6 0v5h5m0 6h-5v5m-6 0v-5H2M2 2l5 5m6 0 5-5m0 16-5-5m-6 0-5 5"/>
@@ -69,7 +69,7 @@
     </div>
     <section hidden id="controls" aria-label="Previsió de les pròximes 48 hores">
       <input type="range" min="0" max="2880" step="1" value="0" aria-label="Hora de la previsió a Islàndia">
-      <button id="readout" aria-pressed="false" aria-description="Reprodueix la previsió">
+      <button id="readout" aria-pressed="false" aria-keyshortcuts="Home" aria-description="Reprodueix la previsió. Fes dos tocs o prem Inici per tornar a l’hora actual.">
         <span id="source" hidden>Arxiu</span><span id="date"></span><time></time><span>UTC</span>
       </button>
       <div id="scrubber" aria-hidden="true"></div>

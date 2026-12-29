@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, bulletin, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, sky, update} from './cloud.js';
-import {anchor, focus, interpolate, maxZoom, orbit, overview, pick, project, projection, zoomAt} from './view.js';
+import {anchor, clearerAbove, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
@@ -110,30 +110,43 @@ test('tilt reaches a true side profile and a true overhead view without moving t
   const frame = {clientWidth: 390, clientHeight: 844};
   const center = {x: 0, y: 0}, east = {x: .2, y: 0}, south = {x: 0, y: .2};
   const [x, y] = project(center, frame);
-  const flat = orbit(overview, 0, -Math.PI), top = orbit(overview, 0, Math.PI);
+  const flat = tilt(overview, -Math.PI), top = tilt(overview, Math.PI);
   assert.equal(flat.pitch, 0);
   assert.equal(top.pitch, Math.PI / 2);
   assert.deepEqual(project(south, frame, flat), [x, y]);
   assert.deepEqual(project(east, frame, flat), project(east, frame));
   assert.equal(projection(390, 844, top).vertical, 0);
   assert.ok(Math.abs((project(south, frame, top)[1]-y) - (project(east, frame, top)[0]-x)) < 1e-8);
-  const turned = orbit(top, Math.PI / 2, 0);
-  assert.deepEqual(project(east, frame, turned), project(south, frame, top));
-  const before = orbit(top, Math.PI - .04, 0);
-  const after = orbit(before, .08, 0);
-  assert.ok(Math.abs(interpolate(before, after, .5).yaw - Math.PI) < 1e-8);
-  for (const camera of [flat, top, turned, before, after]) {
-    assert.deepEqual(project(center, frame, camera), [x, y]);
+  for (const camera of [flat, top, interpolate(flat, top, .5)]) {
+    assert.deepEqual(project(center, frame, camera), [x,y]);
   }
 });
 
-test('picking and zooming follow the rotated coast at all elevations', () => {
+test('tilt keeps every longitude fixed, even with an off-centre zoom', () => {
+  for (const [clientWidth, clientHeight] of [[390,844], [844,390], [1280,800]]) {
+    const frame = {clientWidth, clientHeight};
+    for (const start of [overview, focus({x: -.2, y: .1}, 3)]) {
+      for (const point of [{x: .18, y: -.22}, {x: -.24, y: .15}]) {
+        const [x] = project(point, frame, start);
+        for (let n = 0; n <= 24; n++) {
+          const camera = tilt(start, Math.PI*n/48 - start.pitch);
+          assert.equal(project(point, frame, camera)[0], x);
+        }
+      }
+    }
+    const top = tilt(overview, Math.PI);
+    assert.ok(project({x: 0, y: -.347}, frame, top)[1] > 0);
+    assert.ok(project({x: 0, y: .352}, frame, top)[1] < clientHeight*.87);
+  }
+});
+
+test('picking and zooming follow the coast at all elevations', () => {
   const place = {x: .18, y: -.11};
   const map = {points: [place, {x: -.23, y: .2}]};
   for (const [clientWidth, clientHeight] of [[390,844], [844,390], [1280,800]]) {
     const frame = {clientWidth, clientHeight};
-    for (const tilt of [-1, -.65, .25, 1]) {
-      const start = orbit(overview, 1.14, tilt);
+    for (const delta of [-1, -.65, .25, 1]) {
+      const start = tilt(overview, delta);
       const [x, y] = project(place, frame, start);
       const {x: u, y: v} = anchor(map, frame, start, x, y);
       const end = zoomAt(frame, start, u, v, 3);
@@ -145,7 +158,6 @@ test('picking and zooming follow the rotated coast at all elevations', () => {
       const reset = zoomAt(frame, end, x, y, 1);
       assert.deepEqual(project(place, frame, reset), [x, y]);
       assert.equal(reset.pitch, start.pitch);
-      assert.equal(reset.yaw, start.yaw);
     }
   }
 });
@@ -219,16 +231,25 @@ test('green light scatters upward, stays in its own column and clears on a time 
   assert.equal(at(10, 28), 0);
 });
 
-test('a rotating aurora stays above its pin and collapses onto it from overhead', () => {
+test('only the island pass contributes a glow, leaving sky points sharp', () => {
+  const glow = afterglow(60, 200);
+  const source = [10.5, 152.5, 15, 350, 115, 2];
+  const sky = [40.5, 152.5, 15, 350, 115, 2];
+  const land = glow.draw(source).slice();
+  assert.deepEqual(glow.draw([...source, ...sky], 1, source.length), land);
+  assert.notDeepEqual(glow.draw([...source, ...sky]), land);
+});
+
+test('a tilting aurora stays above its pin and collapses onto it from overhead', () => {
   const p = {x: .17, y: -.04, lat: 65.1, lon: -17, phase: .3, seed: .86,
     speed: .02, drift: 0, light: 1, radius: 1, wave: 0};
   const map = {points: [p, {...p, ground: true}]};
   update(map, Array(77).fill(.95));
   const frame = {clientWidth: 1200, clientHeight: 630};
   const out = new Float32Array(12);
-  for (const turn of [-1.4, 0, .8, Math.PI]) {
-    for (const tilt of [-1, -.6, 0, .4, 1]) {
-      const camera = orbit(overview, turn, tilt);
+  for (const zoom of [1, 1.5, 2, 4]) {
+    for (const delta of [-1, -.6, 0, .4, 1]) {
+      const camera = tilt(focus(p, zoom), delta);
       const transform = projection(1200, 630, camera);
       const used = particles(map, out, 1200, 630, 0, 1, {transform});
       assert.equal(used, 12);
@@ -239,6 +260,22 @@ test('a rotating aurora stays above its pin and collapses onto it from overhead'
       else assert.ok(out[1] > 0 && out[1] < out[7]);
     }
   }
+});
+
+test('the probability label favours open space and avoids bright columns above a pin', () => {
+  const frame = {clientWidth: 390, clientHeight: 844};
+  const place = {x: -.12, y: -.1};
+  const camera = focus(place, 2);
+  const lower = {x: -.12, y: .13, ground: true, light: 1, glow: 0};
+  const upper = {...lower, y: -.33};
+  const plume = {...lower, y: -.10, ground: false, lift: .3, seed: .5, glow: .8};
+  const above = (...points) => clearerAbove({points}, place, frame, camera, 174, 60);
+  assert.equal(above(), false);
+  const cluster = Array(30).fill(lower);
+  assert.equal(above(...cluster), true);
+  assert.equal(above(...cluster, ...Array(30).fill(upper)), false);
+  assert.equal(above(...cluster, ...Array(30).fill(plume)), false);
+  assert.equal(above(...cluster, ...Array(30).fill({...upper, x: .23})), true);
 });
 
 test('the ground stays fixed as lights rise vertically, including under mobile browser bars', () => {
@@ -371,7 +408,7 @@ test('the background moves independently and fills both sides at different sizes
 
 test('near and far sky particles zoom around the same off-centre touch as Iceland', () => {
   const frame = {clientWidth: 390, clientHeight: 844};
-  const camera = orbit(overview, -.7, .4);
+  const camera = tilt(overview, .4);
   const [x, y] = project({x: -.14, y: .08}, frame, camera);
   const grains = [0, 1].map(depth => ({x: .55, y: .5, speed: 0, depth, power: .3, phase: 0, radius: 2}));
   const padY = 112;
@@ -384,7 +421,8 @@ test('near and far sky particles zoom around the same off-centre touch as Icelan
   const end = zoomAt(frame, camera, x, y, 3);
   const zoomed = draw(end);
   const distance = (out, i) => Math.hypot(out[i]-x, out[i+1]-padY-y);
-  assert.equal(distance(start, 0), distance(start, 6));
+  assert.equal(start[0], start[6]);
+  assert.ok(start[7] < start[1]);
   assert.ok(distance(zoomed, 0) > distance(start, 0));
   assert.ok(distance(zoomed, 6) > distance(zoomed, 0));
   assert.ok(zoomed[11] > zoomed[5] && zoomed[5] > start[5]);
@@ -393,6 +431,43 @@ test('near and far sky particles zoom around the same off-centre touch as Icelan
     assert.ok(Math.abs((zoomed[i+1]-padY-y) - ratio*(start[i+1]-padY-y)) < .001);
   }
   assert.deepEqual(draw(zoomAt(frame, end, x, y, 1)), start);
+});
+
+test('tilt moves the sky vertically in depth, independently of zoom and latitude', () => {
+  const grains = [0, 1].map(depth => ({x: .5, y: .5, power: .2, phase: 0, speed: 0, radius: 2, depth}));
+  const frame = {clientWidth: 1280, clientHeight: 800};
+  const draw = camera => {
+    const out = new Float32Array(12);
+    drift(grains, out, 1280, 800, 1, 0, projection(1280, 800, camera));
+    return out;
+  };
+  for (const start of [overview, focus({x: .07, y: .12}, 2), focus({x: -.05, y: -.07}, 3)]) {
+    const first = draw(start), flat = draw(tilt(start, -1));
+    const top = tilt(start, 1), last = draw(top);
+    for (const i of [0, 6]) {
+      assert.equal(last[i], first[i]);
+      assert.equal(flat[i], first[i]);
+      assert.ok(last[i+1] < first[i+1] && first[i+1] < flat[i+1]);
+    }
+    assert.ok(first[7] - last[7] > first[1] - last[1]);
+    assert.ok(first[7] - last[7] < 120);
+    assert.deepEqual(draw(zoomAt(frame, top, 300, 240, top.zoom)), last);
+    assert.deepEqual(draw(tilt(top, start.pitch - top.pitch)), first);
+  }
+});
+
+test('a nearby particle keeps its path when the sky wraps in a low view', () => {
+  const grain = {x: .5, y: .9, speed: .01, depth: 1, power: .3, phase: 0, radius: .72};
+  const transform = projection(1280, 800, tilt(overview, -1));
+  const draw = time => {
+    const out = new Float32Array(6);
+    drift([grain], out, 1280, 800, 1, time, transform);
+    return out;
+  };
+  const a = draw(9.999), b = draw(10.001);
+  assert.ok(a[1] > 0 && b[1] > 0);
+  assert.ok(Math.hypot(a[0]-b[0], a[1]-b[1]) < .1);
+  assert.ok(Math.abs(a[3]-b[3]) < .1);
 });
 
 test('darkness, Kp and hourly cloud cover affect viewing conditions', () => {

@@ -6,13 +6,15 @@ At `/aurora/`, Iceland takes shape from drifting points of light. The particles 
 
 The opening selects the half-hour with the highest mean viewing estimate over land. The forecast spans 48 hours starting at the current UTC hour. The date and time at the bottom use Iceland’s local time, UTC year-round.
 
-- Iceland opens at a 41° elevation. Drag down to see the auroras in profile, up to look straight down at the island, and sideways to rotate it. With the map focused, the arrow keys do the same.
-- Tap a location to focus on its forecast at 2×, or double-tap to move closer. Tap another location to shift focus. The wheel, a two-finger pinch and the + and − keys adjust magnification from 1× to 4× while keeping the viewing angle. Return cycles through ten towns.
+- Iceland opens at a 41° elevation. Drag down to see the auroras in profile or up to look straight down at the island. North stays at the top. With the map focused, the up and down arrow keys adjust the angle.
+- Tap a location to see its forecast at 2×, or double-tap to move closer. The label appears above the pin when the light there is less dense. It stays in place as you scrub. Tap another location to shift focus. The wheel, a two-finger pinch and the + and − keys adjust magnification from 1× to 4×. Return cycles through ten towns.
 - Tap the sea, the selected pin or the top-right button to restore the opening view. Escape and 0 also reset the angle and zoom.
 - Drag across the bottom edge to scrub, or drag vertically along either side. Right and up move forward in time. Holding or dragging reveals a thin line spanning nearly the full width beneath the stationary clock. A ripple follows the gesture across the visible region and fades as the particles settle into the selected forecast.
-- Tap the date or time to play or pause the forecast. Scrubbing pauses playback. Space also toggles playback. Tab to the time slider and use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
+- Tap the date or time to play or pause. Double-tap it to pause at the current minute in Iceland. Home does the same with the clock focused. Scrubbing pauses playback. Space also toggles playback. With the time slider focused, use the arrows for 15-minute steps, Page Up and Page Down for hours, or Home and End for the limits.
 
-Silver particles turn emerald and rise in folds as the local viewing estimate increases. Some particles stay on the ground, tracing the coast and tinting the land below the lights. The upward glow of the brighter particles shortens as the view approaches overhead. A field of faint particles extends behind mobile browser controls and drifts independently of the selected time. When you zoom in, nearby particles grow and spread out faster than distant ones. Reduced motion makes zoom immediate and disables drift, the ripple and the animated transitions. The WebGL 2 renderer and Canvas 2D fallback share the same points and glow. The sharing image is also the static fallback.
+Silver particles turn emerald and rise in folds as the local viewing estimate increases. Some stay on the ground, tracing the coast and tinting the land below the lights. A scattering of grains over the fjords blends the shore into the sky. The upward glow of the brighter particles shortens as the view approaches overhead.
+
+The sky extends behind mobile browser controls. Nearby particles move more than distant ones as the island tilts and grow faster as you zoom in. Both WebGL 2 and Canvas 2D draw them separately from the glow to keep them sharp. Reduced motion makes tilt and zoom immediate and disables drift, the ripple and animated transitions. The sharing image is also the static fallback.
 
 ## What height means
 
@@ -31,7 +33,7 @@ A successful response is cached locally for up to 30 minutes or the next hour bo
 
 ## Verify
 
-Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, rotation, tilt limits, sky and map zoom, pin alignment and reversible scrubbing at different frame rates.
+Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, light and colour transitions, vertical tilt, sky and map zoom, label placement, pin alignment and reversible scrubbing at different frame rates.
 
 For the sharing images, load the bundled forecast with reduced motion, hide the controls, and capture the default view at 1200 × 630, 1080 × 1080 and 1200 × 600. Use the first twelve characters of each JPEG’s SHA-256 digest in its filename and metadata. The 1200 × 630 image is also the CSS fallback. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
 

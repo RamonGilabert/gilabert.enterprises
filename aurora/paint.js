@@ -6,10 +6,10 @@ export function afterglow(w, h) {
   const pixels = new Uint8ClampedArray(width * height * 4);
   const sx = width / w, sy = height / h;
   for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-  function draw(points, vertical = 1) {
+  function draw(points, vertical = 1, end = points.length) {
     const decay = vertical ? Math.exp(-1 / (height * .055 * vertical)) : 0;
     energy.fill(0);
-    for (let i = 0; i < points.length; i += 6) {
+    for (let i = 0; i < end; i += 6) {
       const green = points[i+3] - .8*points[i+2] - .5*points[i+4];
       if (green <= 0) continue;
       const x = points[i] * sx - .5, y = points[i+1] * sy - .5;
@@ -52,18 +52,20 @@ export function hardware(gl) {
     return result;
   }
 
-  // One point per drifting particle. Bright, nearby flecks have a wider
-  // soft kernel. Both renderers use the same projected coordinates and light.
+  // Only the island and its lights go through the glow pass. Draw the sky
+  // directly to the screen with a one-pixel antialiased edge.
   const dots = program(`
     layout(location=0) in vec2 position;
     layout(location=1) in vec3 emission;
     layout(location=2) in float radius;
     uniform vec2 size;
+    uniform bool crisp;
     out vec2 center;
     out vec3 light;
     out float r;
     void main() {
       center = position + .5;
+      if (crisp) center.y = size.y - center.y;
       light = emission / 255.;
       r = radius;
       gl_Position = vec4(center / size * 2. - 1., 0., 1.);
@@ -72,9 +74,14 @@ export function hardware(gl) {
     in vec2 center;
     in vec3 light;
     in float r;
+    uniform bool crisp;
     out vec4 color;
     void main() {
       vec2 d = gl_FragCoord.xy - center;
+      if (crisp) {
+        color = vec4(light * clamp(r - length(d), 0., 1.), 1.);
+        return;
+      }
       vec2 w = max(vec2(0.), 1. - abs(d));
       float a = max(0., 1. - dot(d, d) / (r*r));
       color = vec4(light * (r == 1. ? w.x * w.y : a * a), 1.);
@@ -102,6 +109,7 @@ export function hardware(gl) {
   const veil = gl.createTexture();
   let rays;
   const size = gl.getUniformLocation(dots, 'size');
+  const crisp = gl.getUniformLocation(dots, 'crisp');
   const buffer = gl.createBuffer();
   const framebuffer = gl.createFramebuffer();
   gl.disable(gl.DITHER);
@@ -135,22 +143,29 @@ export function hardware(gl) {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error('Framebuffer');
   }
-  function draw(points, vertical) {
+  function draw(points, vertical, skyStart = points.length) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.useProgram(dots);
+    gl.uniform1i(crisp, 0);
     gl.bufferData(gl.ARRAY_BUFFER, points, gl.STREAM_DRAW);
-    gl.drawArrays(gl.POINTS, 0, points.length / 6);
+    gl.drawArrays(gl.POINTS, 0, skyStart / 6);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.disable(gl.BLEND);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rays.width, rays.height, gl.RGBA, gl.UNSIGNED_BYTE, rays.draw(points, vertical));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rays.width, rays.height, gl.RGBA, gl.UNSIGNED_BYTE, rays.draw(points, vertical, skyStart));
     gl.activeTexture(gl.TEXTURE0);
     gl.useProgram(glow);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.BLEND);
+    gl.useProgram(dots);
+    gl.uniform1i(crisp, 1);
+    gl.drawArrays(gl.POINTS, skyStart / 6, (points.length - skyStart) / 6);
+    gl.disable(gl.BLEND);
   }
   return {resize, draw};
 }
@@ -188,12 +203,11 @@ export function software(canvas) {
     pixels[i+2] += k*b;
   }
 
-  function draw(points, vertical) {
-    rgba.fill(black);
-    for (let i = 0; i < points.length; i += 6) {
+  function dots(points, start, end, crisp) {
+    for (let i = start; i < end; i += 6) {
       const x = points[i], y = points[i+1], r = points[i+2], g = points[i+3], b = points[i+4], radius = points[i+5];
       if (x < radius || y < radius || x >= w-radius || y >= h-radius) continue;
-      if (radius === 1) {
+      if (!crisp && radius === 1) {
         const u = x | 0, v = y | 0;
         const tx = x-u, ty = y-v;
         const j = (v*w + u) * 4;
@@ -204,15 +218,25 @@ export function software(canvas) {
       } else {
         for (let v = Math.ceil(y-radius); v < y+radius; v++) {
           for (let u = Math.ceil(x-radius); u < x+radius; u++) {
-            const weight = 1 - ((x-u)**2 + (y-v)**2) / (radius*radius);
-            if (weight > 0) add((v*w + u)*4, weight*weight, r, g, b);
+            const d2 = (x-u)**2 + (y-v)**2;
+            if (d2 >= radius*radius) continue;
+            const weight = crisp ? Math.min(1, radius - Math.sqrt(d2)) : (1 - d2 / (radius*radius))**2;
+            add((v*w + u)*4, weight, r, g, b);
           }
         }
       }
     }
+  }
+
+  function draw(points, vertical, skyStart = points.length) {
+    rgba.fill(black);
+    dots(points, 0, skyStart, false);
     ctx.putImageData(frame, 0, 0);
     haze.imageSmoothingQuality = 'medium';
     haze.drawImage(canvas, 0, 0, fog.width, fog.height);
+    // Sample the glow before adding the pinpoints to the same image.
+    dots(points, skyStart, points.length, true);
+    ctx.putImageData(frame, 0, 0);
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = .72;
     ctx.drawImage(fog, 0, 0, w, h);
@@ -221,7 +245,7 @@ export function software(canvas) {
     ctx.globalAlpha = .66;
     ctx.drawImage(halo, 0, 0, w, h);
     ctx.globalAlpha = 1;
-    rays.draw(points, vertical);
+    rays.draw(points, vertical, skyStart);
     shafts.putImageData(image, 0, 0);
     ctx.drawImage(veil, 0, 0, w, h);
     ctx.globalCompositeOperation = 'source-over';

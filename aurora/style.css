@@ -25,7 +25,7 @@ main {
   -webkit-touch-callout: none;
 }
 main[data-poster] {
-  background: #030506 url("./og-aurora-77041347f426.jpg") center / contain no-repeat;
+  background: #030506 url("./og-aurora-407859bf88e7.jpg") center / contain no-repeat;
 }
 main[data-poster] canvas { visibility: hidden; }
 canvas {
@@ -60,6 +60,12 @@ canvas {
 #island { cursor: grab; outline-offset: -3px; }
 button, strong, small { font: inherit; }
 [hidden] { display: none; }
+#probe[hidden], #fit[hidden] {
+  opacity: 0;
+  filter: blur(4px);
+  pointer-events: none;
+  transition: opacity .16s, filter .16s, display .16s allow-discrete;
+}
 #fit {
   position: absolute;
   top: 16px;
@@ -207,8 +213,15 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
 #label strong { animation-delay: .15s; }
 #label span { animation-delay: .21s; }
 #label small { animation-delay: .27s; }
-#probe.above::before { top: auto; bottom: 7px; transform-origin: bottom; }
+#probe.above::before {
+  top: auto;
+  bottom: 7px;
+  transform-origin: bottom;
+  background: linear-gradient(to top, #f3fffeec, #e1efeb66);
+}
 #probe.above #label { top: auto; bottom: calc(14px + var(--stem)); }
+#probe.above #label strong { animation-delay: .27s; }
+#probe.above #label small { animation-delay: .15s; }
 @keyframes trace {
   from { opacity: 0; transform: scaleY(0); filter: blur(2px); }
   to { opacity: 1; transform: scaleY(1); filter: blur(0); }
