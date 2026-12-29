@@ -40,18 +40,59 @@ function sample(values, x, y, width, height) {
     mix(values[k + width], values[k + width + 1], x - ix), y - iy);
 }
 
+const kpTime = row => Date.parse(row.time_tag.endsWith('Z') ? row.time_tag : row.time_tag + 'Z');
+const block = time => Math.floor(time / (3 * HOUR)) * 3 * HOUR;
+
+// The JSON feed can skip a day at the midnight handover. NOAA also publishes
+// a dated three-day table. Check every column and interval before using it.
+export function bulletin(text) {
+  const issued = text.match(/^:Issued:\s+(\d{4})\s+(\w{3})\s+(\d{1,2})\b/m);
+  const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  if (!issued || !months.includes(issued[2])) return [];
+  const start = Date.UTC(+issued[1], months.indexOf(issued[2]), +issued[3]);
+  const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const first = lines.findIndex(line => line.startsWith('00-03UT'));
+  const header = lines[first - 1]?.split(/\s+/);
+  if (header?.length !== 6) return [];
+  const rows = [];
+  for (let day = 0; day < 3; day++) {
+    const date = new Date(start + day * 24 * HOUR);
+    if (header[2*day] !== months[date.getUTCMonth()] || +header[2*day+1] !== date.getUTCDate()) return [];
+    for (let i = 0; i < 8; i++) {
+      const cells = lines[first+i]?.replace(/\s*\(G[1-5]\)/g, '').split(/\s+/);
+      const hour = String(i * 3).padStart(2, '0');
+      const end = String((i + 1) * 3 % 24).padStart(2, '0');
+      if (cells?.length !== 4 || cells[0] !== hour + '-' + end + 'UT') return [];
+      const kp = Number(cells[day+1]);
+      if (!valid(kp, 9)) return [];
+      rows.push({time_tag: new Date(+date + i * 3 * HOUR).toISOString(), kp});
+    }
+  }
+  return rows;
+}
+
+async function activity(now) {
+  const json = await request(swpc + 'products/noaa-planetary-k-index-forecast.json', 10000).catch(() => []);
+  const rows = Array.isArray(json) ? json.filter(r => typeof r?.time_tag === 'string' && valid(r.kp, 9)) : [];
+  const times = new Set(rows.map(kpTime));
+  for (let t = block(now); t <= now + HOURS * HOUR; t += 3 * HOUR) {
+    if (times.has(t)) continue;
+    const text = await request(swpc + 'text/3-day-forecast.txt', 5000, 'text');
+    // Keep the primary reading wherever both products cover the same time.
+    return [...bulletin(text), ...rows];
+  }
+  return rows;
+}
+
 export function prepare(now, geomagnetic, skies, oval) {
   const start = Math.floor(now / HOUR) * HOUR;
-  const kp = new Map(geomagnetic.map(row => {
-    const tag = row.time_tag;
-    return [Date.parse(tag.endsWith('Z') ? tag : tag + 'Z'), row.kp];
-  }));
+  const kp = new Map(geomagnetic.map(row => [kpTime(row), row.kp]));
   const offset = skies[0].hourly.time.indexOf(start / 1000);
   if (offset < 0 || skies.length !== count) throw Error('Missing cloud grid');
   const hours = [];
   for (let h = 0; h <= HOURS; h++) {
     const time = start + h * HOUR;
-    const k = kp.get(Math.floor(time / (3 * HOUR)) * 3 * HOUR);
+    const k = kp.get(block(time));
     const clouds = skies.map(({hourly}) => {
       if (hourly.time[offset + h] === time / 1000) return hourly.cloud_cover[offset + h];
     });
@@ -72,13 +113,13 @@ export function validForecast(data) {
       data.oval.grid.length === count && data.oval.grid.every(v => valid(v, 100))));
 }
 
-async function request(url, timeout) {
+async function request(url, timeout, format = 'json') {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, {signal: controller.signal, credentials: 'omit'});
     if (!response.ok) throw Error(response.statusText);
-    return await response.json();
+    return await response[format]();
   } finally {
     clearTimeout(id);
   }
@@ -86,7 +127,7 @@ async function request(url, timeout) {
 
 export async function forecast(now) {
   const [kp, clouds, oval] = await Promise.all([
-    request(swpc + 'products/noaa-planetary-k-index-forecast.json', 10000),
+    activity(now),
     request(weather, 10000),
     request(swpc + 'json/ovation_aurora_latest.json', 5000).catch(() => null)
   ]);

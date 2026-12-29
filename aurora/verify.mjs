@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {at, field, HOUR, HOURS, prepare, validForecast} from './forecast.js';
+import {at, bulletin, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, pick, project, sky, update} from './cloud.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
@@ -25,6 +25,46 @@ test('UTC hours, three-hour activity blocks and interpolation cross New Year', (
   assert.equal(field(data, 1).k, 1);
   assert.equal(field(data, HOURS).time, Date.UTC(2027, 0, 2, 2));
   assert.equal(field(data, 48.01).time, field(data, 48).time);
+});
+
+const table = `:Issued: 2026 Dec 31 1230 UTC
+NOAA Kp index breakdown Dec 31-Jan 02 2027
+
+            Dec 31    Jan 01     Jan 02
+00-03UT       1.33      5.00 (G1)  3.67
+03-06UT       1.67      4.00       2.67
+06-09UT       1.67      1.33       2.33
+09-12UT       1.33      1.33       2.33
+12-15UT       0.67      1.67       2.33
+15-18UT       0.67      1.67       2.33
+18-21UT       1.67      1.67       2.00
+21-00UT       1.67      1.33       2.00`;
+
+test('the NOAA bulletin fills missing blocks only, including across New Year', async t => {
+  const rows = bulletin(table);
+  assert.equal(rows.length, 24);
+  assert.deepEqual(rows[8], {time_tag: '2027-01-01T00:00:00.000Z', kp: 5});
+  for (const bad of ['Jan 01', '03-06UT', '1.33']) assert.deepEqual(bulletin(table.replace(bad, 'x')), []);
+  let main = kp;
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('open-meteo.com')) return Response.json(skies);
+    if (url.includes('index-forecast.json')) return Response.json(main);
+    if (url.endsWith('3-day-forecast.txt')) {
+      requests++;
+      return new Response(table);
+    }
+    return Response.json({});
+  });
+  const full = await forecast(midnight);
+  assert.equal(requests, 0);
+  main = kp.slice(8);
+  const merged = await forecast(midnight);
+  assert.equal(requests, 1);
+  assert.equal(merged.hours[0].k, 1.33);
+  assert.equal(merged.hours[23].k, 1.67);
+  assert.deepEqual(merged.hours.slice(24), full.hours.slice(24));
+  assert.ok(validForecast(merged));
 });
 
 test('the 11 by 7 weather grid runs east, then north and clamps at the coast', () => {

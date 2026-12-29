@@ -1,5 +1,5 @@
 import {hardware, software} from './paint.js?v=9caceaa405fc';
-import {at, clamp} from './forecast.js';
+import {at, clamp} from './forecast.js?v=d46672df822f';
 
 function randomStream(seed) {
   return () => {
