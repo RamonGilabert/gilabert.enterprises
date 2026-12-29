@@ -32,6 +32,6 @@ A successful response is cached locally for up to 30 minutes or the next hour bo
 
 Run `node aurora/verify.mjs` from the repository root with Node 22.7 or later. These offline checks cover UTC boundaries, incomplete feeds, OVATION expiry, geographic interpolation, daylight, cloud cover, vertical motion, fixed pin alignment and reversible scrubbing at different frame rates.
 
-For the 1200 × 630 sharing image, load the bundled forecast with reduced motion, hide the controls, and capture the default view. Use the first twelve characters of the JPEG’s SHA-256 digest in its filename, metadata and CSS. The touch icon uses the same scene at 180 × 180.
+For the sharing images, load the bundled forecast with reduced motion, hide the controls, and capture the default view at 1200 × 630, 1080 × 1080 and 1200 × 600. Use the first twelve characters of each JPEG’s SHA-256 digest in its filename and metadata. The 1200 × 630 image is also the CSS fallback. The touch icon uses the same scene at 180 × 180. Render the SVG favicon at 16, 32 and 48 pixels for the ICO and use the two smaller sizes for standalone PNGs.
 
 For resources with a `?v=` suffix, use the first twelve characters of the file’s SHA-256 digest. Update imported files first, followed by `cloud.js`, `aurora.js` and `index.html`, so returning visitors load matching versions.
