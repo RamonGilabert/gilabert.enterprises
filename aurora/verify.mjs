@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {at, bulletin, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
-import {advanceSweep, drift, particles, sky, update} from './cloud.js';
+import {at, bulletin, conditions, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
+import {advanceSweep, drift, particles, pickLight, sky, update} from './cloud.js';
 import {anchor, clearerAbove, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
 
@@ -301,17 +301,56 @@ test('the ground stays fixed as lights rise vertically, including under mobile b
   }
 });
 
-test('the interpolated lift tracks the original curve through darkness and peak activity', () => {
+test('weak forecasts stay low and pale, then brighten continuously into the high range', () => {
   const point = {lat: 64.6, lon: -18};
   const map = {points: [point]};
-  let lift = -1;
+  assert.deepEqual([0, .0399, .04, .1999, .2, .3999, .4, .6499, .65, 1].map(conditions),
+    ['Molt baixa', 'Molt baixa', 'Baixa', 'Baixa', 'Moderada', 'Moderada', 'Alta', 'Alta', 'Molt alta', 'Molt alta']);
+  let lift = -1, glow = -1;
   for (let n = 0; n <= 8192; n++) {
-    const chance = (n / 8192) ** 2;
+    const chance = n / 8192;
     update(map, Array(77).fill(chance));
-    assert.ok(point.lift > lift);
-    assert.ok(Math.abs(point.lift - chance ** .68) < .000003);
+    assert.equal(point.chance, chance);
+    assert.ok(point.lift > lift && point.glow > glow);
+    if (n) assert.ok(point.lift - lift < .001 && point.glow - glow < .001);
+    if (chance < .2) assert.ok(point.lift < .1 && point.glow < .05);
+    if (chance >= .4) assert.ok(point.lift > .5 && point.glow > .6);
     lift = point.lift;
+    glow = point.glow;
   }
+  assert.equal(lift, 1);
+  assert.equal(glow, 1);
+});
+
+test('a tap through a bright curtain selects its actual source instead of the cloudy ground behind it', () => {
+  const front = {x: 0, y: .2, lat: 64, lon: -19, phase: 0, seed: .5,
+    speed: .02, drift: 0, light: 1, radius: 1, wave: 0};
+  const back = {...front, ground: true, lat: 66, y: -.23};
+  const map = {points: [front, back]};
+  const values = Array.from({length: 77}, (_, i) => i < 33 ? .65 : .01);
+  const frame = {clientWidth: 1280, clientHeight: 800};
+  const out = new Float32Array(12), sources = [];
+  const {dy, depth} = projection(1280, 800);
+  update(map, values);
+  particles(map, out, 1280, 800, 0, 1, {sources});
+  const x = out[0], y = out[1];
+  back.y = (y - dy) / depth;
+  particles(map, out, 1280, 800, 0, 1, {sources});
+  assert.equal(pick(map, frame, x, y), back);
+  assert.equal(conditions(back.chance), 'Molt baixa');
+  assert.equal(pickLight(sources, out, x + 2, y - 1, 8), front);
+  assert.equal(conditions(front.chance), 'Molt alta');
+  assert.equal(pickLight(sources, out, x + 10, y, 8), undefined);
+
+  // Scrub back to cloud cover. Neither silver dots nor the previous frame
+  // should keep pointing to the vanished light.
+  update(map, Array(77).fill(.12));
+  particles(map, out, 1280, 800, 0, 1, {sources, sweep: {position: .5, flow: 1}});
+  assert.equal(pickLight(sources, out, x, y, 8), undefined);
+  assert.equal(pickLight(sources, out, out[0], out[1], 8), undefined);
+  assert.equal(pick(map, frame, x, y), back);
+  particles(map, out, 1280, 800, 0, 1, {sources, camera: focus({x:.4, y:0}, 4)});
+  assert.equal(sources.length, 0);
 });
 
 test('a scrub follows the drag, reverses and settles at different refresh rates', () => {

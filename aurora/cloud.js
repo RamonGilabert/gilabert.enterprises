@@ -1,6 +1,6 @@
 import {hardware, software} from './paint.js?v=dfa7a564e725';
-import {at, clamp} from './forecast.js?v=d46672df822f';
-import {projection} from './view.js?v=93918c883aa3';
+import {at, clamp, levels} from './forecast.js?v=3d8939c4799f';
+import {projection} from './view.js?v=08add25db6f9';
 
 function randomStream(seed) {
   return () => {
@@ -101,18 +101,17 @@ export async function landscape() {
   return {points, mist};
 }
 
-// Tabulate chance^.68 against its square root, which also drives the glow.
-// The denser samples near zero keep dim regions smooth while scrubbing.
-const heights = Float32Array.from({length: 4097}, (_, i) => (i / 4096) ** 1.36);
 export function update(map, values) {
   let total = 0;
   for (const p of map.points) {
-    p.chance = at(values, p.lon, p.lat);
-    p.glow = Math.sqrt(p.chance);
-    const u = p.glow * 4096;
-    const i = Math.min(4095, Math.floor(u));
-    p.lift = heights[i] + (u - i) * (heights[i+1] - heights[i]);
-    total += p.chance;
+    const chance = p.chance = at(values, p.lon, p.lat);
+    // Keep weak forecasts close to silver. Let the full green curtain form
+    // gradually across the same moderate range used by the pin.
+    const t = clamp((chance - levels.moderate) / (levels.high - levels.moderate));
+    const faint = chance * chance;
+    p.glow = faint + t*t*(3 - 2*t) * (Math.sqrt(chance) - faint);
+    p.lift = .35 * chance + .65 * p.glow;
+    total += chance;
   }
   map.exposure = 1 / (1 + Math.max(0, total / map.points.length - .15) * .9);
 }
@@ -141,7 +140,7 @@ export function advanceSweep(state, target, dt) {
 }
 
 export function particles(map, output, w, h, t, rise, options = {}) {
-  const {padX = 0, padY = 0, transform = projection(w, h, options.camera), sweep} = options;
+  const {padX = 0, padY = 0, transform = projection(w, h, options.camera), sweep, sources} = options;
   const {scale, dx, dy, depth, lift, base, zoom, oy, vertical, centerX, centerY, referenceDepth} = transform;
   // More lights share one pixel as the coast becomes a thin line.
   const groundExposure = Math.min(1, .035 + .965*depth/referenceDepth);
@@ -215,18 +214,22 @@ export function particles(map, output, w, h, t, rise, options = {}) {
       const veil = .5 + .5*sin(22*layer + fold + 1.66 + .22*flow);
       const thread = veil*veil*veil*veil;
       const band = thread*thread*thread;
-      emission = k * strength * map.exposure * (.80 + 2.6*thread + 18*band*band);
+      emission = k * strength * map.exposure * (.80 + 2.6*thread + 18*band*band*clamp(1.8*strength));
     }
     // Let silver develop into emerald through the lift, cooling at the tips.
     const tip = clamp((life-.67)*3);
     const wash = p.edge ? .3*glow : glow;
+    if (sources) sources[i / 6] = p;
     output[i++] = px;
     output[i++] = py;
-    output[i++] = haze*(139-120*wash) + emission*(195 - tint*(174 - 39*tip)) + k*flash*113;
-    output[i++] = haze*(163+230*wash) + emission*350 + k*flash*271;
-    output[i++] = haze*(172+18*wash) + emission*(249 - tint*(78 - 47*tip)) + k*flash*191;
+    output[i++] = haze*(139-120*wash) + emission*(195 - tint*(174 - 39*tip)) + k*flash*(188 - 75*tint);
+    output[i++] = haze*(163+230*wash) + emission*350 + k*flash*(216 + 55*tint);
+    output[i++] = haze*(172+18*wash) + emission*(249 - tint*(78 - 47*tip)) + k*flash*(226 - 35*tint);
     output[i++] = grain ? 1 : p.radius * size;
   }
+  // Only visible land particles have a geographic source. Stop before the
+  // coastal mist and the sky, even if the previous frame showed more land.
+  if (sources) sources.length = i / 6;
   // These grains move with the fjords, but float a little with the sky.
   // Keep them diffuse and outside the set used for forecast sampling.
   for (const p of map.mist || []) {
@@ -247,9 +250,33 @@ export function particles(map, output, w, h, t, rise, options = {}) {
   return i;
 }
 
+// Pick the light in the last drawn frame, including its animation and tilt.
+// Farther grains must be brighter to win. A silver coast or empty sky never
+// redirects a tap to an unrelated location.
+export function pickLight(sources, output, x, y, radius) {
+  let source, best = 0;
+  for (let j = 0; j < sources.length; j++) {
+    const i = j * 6;
+    const dx = output[i] - x, dy = output[i+1] - y;
+    const d2 = dx*dx + dy*dy;
+    if (d2 >= radius*radius) continue;
+    const p = sources[j];
+    if (p.ground || p.chance < levels.moderate) continue;
+    const green = output[i+3] - Math.max(output[i+2], output[i+4]);
+    if (green < 12) continue;
+    const score = (1 - d2 / (radius*radius)) * green / (green + 60);
+    if (score > best) {
+      best = score;
+      source = p;
+    }
+  }
+  return source;
+}
+
 export function renderer(canvas, map, redraw) {
   let layer = document.createElement('canvas');
   let paint, w, h, viewWidth, viewHeight, dpr, grains, output;
+  const sources = [];
   function fallback() {
     if (layer === canvas) return;
     layer.remove();
@@ -292,6 +319,7 @@ export function renderer(canvas, map, redraw) {
     viewHeight = canvas.parentElement.clientHeight * h / height;
     // Reassigning an unchanged drawing buffer can clear WebKit's GL surface.
     if (output && layer.width === w && layer.height === h) return;
+    sources.length = 0;
     layer.width = w;
     layer.height = h;
     grains = sky(width, height);
@@ -307,11 +335,15 @@ export function renderer(canvas, map, redraw) {
     const padX = (w - viewWidth) / 2, padY = (h - viewHeight) / 2;
     const transform = projection(viewWidth, viewHeight, camera);
     const length = particles(map, output, viewWidth, viewHeight, t, rise, {
-      transform, sweep, padX, padY
+      transform, sweep, padX, padY, sources
     });
     const visible = output.subarray(0, length + 6*grains.length);
     drift(grains, visible, w, h, dpr, t, transform, padY);
     paint.draw(visible, transform.vertical, length);
   }
-  return {draw, resize};
+  function lightAt(x, y) {
+    const sx = viewWidth / canvas.parentElement.clientWidth, sy = viewHeight / canvas.parentElement.clientHeight;
+    return pickLight(sources, output, x*sx + (w-viewWidth)/2, y*sy + (h-viewHeight)/2, 8*sx);
+  }
+  return {draw, resize, lightAt};
 }

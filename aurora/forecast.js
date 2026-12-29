@@ -14,6 +14,17 @@ export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const mix = (a, b, t) => a + (b - a) * t;
 const valid = (v, max) => Number.isFinite(v) && v >= 0 && v <= max;
 
+// The rendering and the pin share these boundaries on the viewing estimate.
+export const levels = {low: .04, moderate: .2, high: .4, veryHigh: .65};
+
+export function conditions(value) {
+  if (value < levels.low) return 'Molt baixa';
+  if (value < levels.moderate) return 'Baixa';
+  if (value < levels.high) return 'Moderada';
+  if (value < levels.veryHigh) return 'Alta';
+  return 'Molt alta';
+}
+
 // Reduce the global 1° OVATION grid to Iceland. This is a single short-range
 // prediction, so never extrapolate it over the whole two-day forecast.
 function localOval(feed, now) {

@@ -25,7 +25,7 @@ main {
   -webkit-touch-callout: none;
 }
 main[data-poster] {
-  background: #030506 url("./og-aurora-407859bf88e7.jpg") center / contain no-repeat;
+  background: #030506 url("./og-aurora-b4683db06662.jpg") center / contain no-repeat;
 }
 main[data-poster] canvas { visibility: hidden; }
 canvas {

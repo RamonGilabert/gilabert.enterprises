@@ -1,6 +1,6 @@
-import {field, at, clamp, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=d46672df822f';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=fcb2df3cd43f';
-import {overview, tilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove} from './view.js?v=93918c883aa3';
+import {field, at, clamp, conditions, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=3d8939c4799f';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=a53b94de927c';
+import {overview, tilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove} from './view.js?v=08add25db6f9';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -91,12 +91,11 @@ async function refresh() {
   }
 }
 
-function conditions(value) {
-  if (value < .04) return 'Molt baixa';
-  if (value < .2) return 'Baixa';
-  if (value < .4) return 'Moderada';
-  if (value < .65) return 'Alta';
-  return 'Molt alta';
+function describeTime() {
+  const local = location
+    ? $('#label strong').textContent + '. Probabilitat ' + conditions(at(selected.values, location.lon, location.lat)).toLowerCase()
+    : 'Probabilitat mitjana ' + conditions(average(selected.values)).toLowerCase();
+  range.setAttribute('aria-valuetext', stamp(selected.time) + '. ' + local);
 }
 
 function seek(value) {
@@ -110,9 +109,7 @@ function seek(value) {
   if ($('#date').textContent !== date) $('#date').textContent = date;
   $('time').dateTime = iso;
   $('time').textContent = iso.slice(11, 16);
-  range.setAttribute('aria-valuetext', stamp(selected.time) + '. Probabilitat mitjana ' +
-    conditions(average(selected.values)).toLowerCase());
-  updateConditions();
+  describeTime();
   schedule();
 }
 
@@ -227,6 +224,7 @@ function blendForecast(dt) {
     }
   }
   update(map, visibleGrid);
+  updateConditions();
 }
 
 function draw(time) {
@@ -293,10 +291,11 @@ let town = 0;
 function selectLocation(point, destination) {
   location = point;
   probe.hidden = !location;
-  if (!location) return;
+  if (!location) return describeTime();
   const {lon, lat} = location;
   const city = towns.find(([, north, east]) => Math.hypot(north - lat, (east - lon) * .42) < .15);
   $('#label strong').textContent = city ? city[0] : lat.toFixed(2) + '° N  ' + (-lon).toFixed(2) + '° O';
+  describeTime();
   updateConditions();
   // Decide once at the destination, so changing weather never flips the text.
   preferAbove = clearerAbove(map, location, view, destination, label.offsetWidth, label.offsetHeight);
@@ -308,7 +307,8 @@ function selectLocation(point, destination) {
 function updateConditions() {
   if (!location) return;
   const {lon, lat} = location;
-  const chance = 'Probabilitat ' + conditions(at(selected.values, lon, lat)).toLowerCase();
+  // While easing between hours, use the same sample as the visible particles.
+  const chance = 'Probabilitat ' + conditions(at(visibleGrid ?? selected.values, lon, lat)).toLowerCase();
   const sky = Math.round(at(selected.clouds, lon, lat)) + '% de núvols  ·  Kp ' +
     selected.k.toFixed(1).replace('.', ',');
   if ($('#label span').textContent !== chance) $('#label span').textContent = chance;
@@ -357,12 +357,14 @@ function tap(x, y, time) {
     lastTap = null;
     return;
   }
-  const place = pick(map, view, x, y, camera);
-  if (!place) return resetView();
   if (location) {
     const [px, py] = project(location, view, camera);
     if (Math.hypot(px - x, py - y) < 16) return resetView();
   }
+  // From overhead the surface already identifies the exact location.
+  const light = camera.pitch < Math.PI / 2 && scene.lightAt(x, y);
+  const place = light || pick(map, view, x, y, camera);
+  if (!place) return resetView();
   lastTap = {place, time, x, y};
   visit(place);
 }
