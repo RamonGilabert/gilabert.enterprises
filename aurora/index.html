@@ -53,19 +53,19 @@
     }
   </script>
   <link rel="preload" href="./iceland.png?v=481cb03c02eb" as="image">
-  <link rel="stylesheet" href="./style.css?v=442e980cfcf1">
-  <script type="module" src="./aurora.js?v=58a674abd6fd"></script>
+  <link rel="stylesheet" href="./style.css?v=5d98ca824dae">
+  <script type="module" src="./aurora.js?v=f097d4287799"></script>
 </head>
 <body>
   <main data-poster>
-    <canvas id="island" tabindex="0" aria-label="Islàndia. Els punts verds s’alcen on és més probable veure aurores. Arrossega en vertical o fes servir les fletxes amunt i avall per inclinar l’illa. Toca un lloc per veure’n la previsió o toca una aurora per seleccionar el punt d’on s’alça. Prem Retorn per recórrer les poblacions. Fes servir més i menys per canviar el zoom i Esc per tornar a la vista inicial."></canvas>
+    <canvas id="island" tabindex="0" aria-label="Islàndia. Els punts verds s’alcen on és més probable veure aurores. Arrossega cap amunt per veure l’illa de perfil o cap avall per veure-la des de dalt. També pots inclinar-la amb les fletxes amunt i avall. Toca un lloc o una aurora per veure’n la previsió. Toca el nom o les coordenades per obrir el punt a Apple Maps. Prem Retorn per recórrer les poblacions. Fes servir més i menys per canviar el zoom i Esc per tornar a la vista inicial."></canvas>
     <button id="fit" hidden aria-label="Torna a la vista inicial d’Islàndia">
       <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M2 7h5V2m6 0v5h5m0 6h-5v5m-6 0v-5H2M2 2l5 5m6 0 5-5m0 16-5-5m-6 0-5 5"/>
       </svg>
     </button>
     <div id="probe" role="status" hidden>
-      <div id="label"><strong></strong><span></span><small aria-description="Nuvolositat d’Open-Meteo i índex Kp de la NOAA"></small></div>
+      <div id="label"><strong><a id="place" target="_blank" rel="noopener noreferrer" draggable="false" title="Obre a Apple Maps"></a></strong><span></span><small aria-description="Nuvolositat d’Open-Meteo i índex Kp de la NOAA"></small></div>
     </div>
     <section hidden id="controls" aria-label="Previsió de les pròximes 48 hores">
       <input type="range" min="0" max="2880" step="1" value="0" aria-label="Hora de la previsió a Islàndia">

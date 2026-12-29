@@ -1,10 +1,10 @@
 import {field, at, clamp, conditions, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=3d8939c4799f';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=a53b94de927c';
-import {overview, tilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove} from './view.js?v=08add25db6f9';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=a061d59a089f';
+import {overview, tilt, dragTilt, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=80ca1de25688';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
-const probe = $('#probe'), label = $('#label'), readout = $('#readout');
+const probe = $('#probe'), label = $('#label'), placeLink = $('#place'), readout = $('#readout');
 const scrubber = $('#scrubber'), fit = $('#fit');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const day = new Intl.DateTimeFormat('ca', {day:'2-digit', month:'short', timeZone:'UTC'});
@@ -93,7 +93,7 @@ async function refresh() {
 
 function describeTime() {
   const local = location
-    ? $('#label strong').textContent + '. Probabilitat ' + conditions(at(selected.values, location.lon, location.lat)).toLowerCase()
+    ? placeLink.textContent + '. Probabilitat ' + conditions(at(selected.values, location.lon, location.lat)).toLowerCase()
     : 'Probabilitat mitjana ' + conditions(average(selected.values)).toLowerCase();
   range.setAttribute('aria-valuetext', stamp(selected.time) + '. ' + local);
 }
@@ -291,10 +291,14 @@ let town = 0;
 function selectLocation(point, destination) {
   location = point;
   probe.hidden = !location;
-  if (!location) return describeTime();
+  if (!location) {
+    placeLink.removeAttribute('href');
+    return describeTime();
+  }
   const {lon, lat} = location;
   const city = towns.find(([, north, east]) => Math.hypot(north - lat, (east - lon) * .42) < .15);
-  $('#label strong').textContent = city ? city[0] : lat.toFixed(2) + '° N  ' + (-lon).toFixed(2) + '° O';
+  placeLink.textContent = city ? city[0] : lat.toFixed(2) + '° N  ' + (-lon).toFixed(2) + '° O';
+  placeLink.href = appleMapsURL(location, placeLink.textContent);
   describeTime();
   updateConditions();
   // Decide once at the destination, so changing weather never flips the text.
@@ -438,7 +442,7 @@ view.addEventListener('pointerdown', e => {
   const onDate = readout.contains(e.target);
   const second = onDate && e.timeStamp - lastClockTap <= doubleTapDelay;
   cancelClockTap();
-  if (e.button !== 0 || fit.contains(e.target)) return;
+  if (e.button !== 0 || fit.contains(e.target) || placeLink.contains(e.target)) return;
   if (!e.isPrimary) {
     if (!gesture || gesture.kind === 'pinch' || e.pointerType !== 'touch') return;
     const a = gesture.current, b = finger(e);
@@ -494,8 +498,7 @@ function follow(e) {
   } else if (gesture.kind === 'time') {
     seekPosition(e.clientX, view.clientWidth);
   } else if (previous.y !== e.clientY && (gesture.camera || Math.abs(dy) >= 6)) {
-    const delta = (previous.y-e.clientY) * Math.PI / Math.min(1.34*view.clientWidth, 1.12*view.clientHeight, 960);
-    gesture.camera = tilt(gesture.camera || camera, delta);
+    gesture.camera = dragTilt(gesture.camera || camera, view, previous.y, e.clientY);
     moveCamera(gesture.camera, 140);
   }
 }

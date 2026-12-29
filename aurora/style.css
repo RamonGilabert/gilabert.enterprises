@@ -211,6 +211,19 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
 }
 #label > * { display: block; animation: resolve .48s cubic-bezier(.22,.7,.25,1) both; }
 #label strong { animation-delay: .15s; }
+#place {
+  display: inline-block;
+  position: relative;
+  min-width: 44px;
+  color: inherit;
+  text-decoration: underline 1px #e1efeb70;
+  text-underline-offset: .22em;
+  touch-action: manipulation;
+}
+#probe:not([hidden]) #place[href] { pointer-events: auto; }
+#place:hover, #place:focus-visible, #place:active { text-decoration-color: currentColor; }
+/* Enlarge the touch target without shifting the forecast lines or the pin. */
+#place::before { content: ""; position: absolute; inset: -19px -12px -6px; }
 #label span { animation-delay: .21s; }
 #label small { animation-delay: .27s; }
 #probe.above::before {

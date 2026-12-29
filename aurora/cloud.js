@@ -1,6 +1,6 @@
 import {hardware, software} from './paint.js?v=dfa7a564e725';
 import {at, clamp, levels} from './forecast.js?v=3d8939c4799f';
-import {projection} from './view.js?v=08add25db6f9';
+import {projection} from './view.js?v=80ca1de25688';
 
 function randomStream(seed) {
   return () => {

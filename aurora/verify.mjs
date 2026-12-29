@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, bulletin, conditions, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, pickLight, sky, update} from './cloud.js';
-import {anchor, clearerAbove, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
+import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, overview, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
@@ -78,6 +78,16 @@ test('the 11 by 7 weather grid runs east, then north and clamps at the coast', (
   assert.equal(at(clouds, -19, 65), 38);
 });
 
+test('Apple Maps receives the selected coordinates even under a rounded label or nearby town name', () => {
+  const point = {lat: 64.14871973, lon: -21.93813487};
+  for (const name of ['Reykjavík', '64.15° N  21.94° O']) {
+    const url = new URL(appleMapsURL(point, name));
+    assert.equal(url.origin + url.pathname, 'https://maps.apple.com/place');
+    assert.equal(url.searchParams.get('coordinate'), '64.14871973,-21.93813487');
+    assert.equal(url.searchParams.get('name'), name);
+  }
+});
+
 test('the oblique view keeps the coastline readable and pin targets aligned at every scale', () => {
   const north = {x: -.23, y: -.22}, south = {x: -.23, y: .16};
   const map = {points: [north, south]};
@@ -103,6 +113,19 @@ test('the oblique view keeps the coastline readable and pin targets aligned at e
         assert.equal(pick(map, frame, u, v, camera), point);
       }
     }
+  }
+});
+
+test('dragging up reveals the profile, dragging down reveals the overhead view', () => {
+  for (const [clientWidth, clientHeight] of [[390,844], [844,390], [1280,800]]) {
+    const frame = {clientWidth, clientHeight};
+    const start = focus({x: -.08, y: .14}, 2);
+    const up = dragTilt(start, frame, 100, 70);
+    const down = dragTilt(start, frame, 100, 130);
+    assert.ok(up.pitch < start.pitch && down.pitch > start.pitch);
+    assert.deepEqual(dragTilt(start, frame, clientHeight, 0), tilt(start, -Math.PI));
+    assert.deepEqual(dragTilt(start, frame, 0, clientHeight), tilt(start, Math.PI));
+    assert.deepEqual(dragTilt(start, frame, 100, 100), start);
   }
 });
 

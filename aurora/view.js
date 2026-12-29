@@ -12,6 +12,11 @@ export function tilt(camera, delta) {
   return {...camera, pitch: clamp(camera.pitch + delta, 0, overhead)};
 }
 
+export function dragTilt(camera, frame, fromY, toY) {
+  const travel = Math.min(1.34 * frame.clientWidth, 1.12 * frame.clientHeight, 960);
+  return tilt(camera, (toY - fromY) * Math.PI / travel);
+}
+
 export function projection(width, height, camera = overview) {
   const {zoom, x, y, pitch, skyY} = camera;
   const slope = Math.sin(pitch);
@@ -40,6 +45,11 @@ export function projection(width, height, camera = overview) {
 export function project(p, frame, camera) {
   const m = projection(frame.clientWidth, frame.clientHeight, camera);
   return [m.dx + p.x * m.scale, m.dy + p.y * m.depth];
+}
+
+// A nearby town can name the pin, but the destination is the selected point.
+export function appleMapsURL({lat, lon}, name) {
+  return 'https://maps.apple.com/place?coordinate=' + lat + ',' + lon + '&name=' + encodeURIComponent(name);
 }
 
 export function pick(map, frame, x, y, camera, radius = 22) {
