@@ -254,10 +254,10 @@ function draw(id,x,y,u,flip=false,alpha=1,extra=0,layer=ctx){
 }
 // Offsets and radii are relative to the object's projected width.
 const shadeLayers={
- tree: [[.152,.073,.36,.128,.20],[.02,.014,.211,.088,.47],[.004,.01,.112,.045,.82]],
- house:[[.15,.072,.64,.31,.38],[.016,.011,.537,.265,.62]],
+ tree: [[.142,.076,.36,.138,.18],[.014,.014,.20,.094,.39],[.004,.007,.115,.051,.72]],
+ house:[[.183,.091,.69,.327,.40],[.016,.012,.575,.285,.58]],
  rock: [[.092,.048,.50,.23,.29],[.018,.011,.423,.168,.51]],
- wall: [[.142,.068,.692,.246,.39],[.008,.018,.630,.171,.57]],
+ wall: [[.146,.078,.792,.265,.39],[.008,.018,.715,.196,.53]],
  grass:[[.056,.022,.48,.204,.15]],
  pond: [[.024,.012,.5,.223,.12]]
 };
@@ -810,7 +810,7 @@ class Contacts {
      rgba[p+3]=Math.round(255*ramp(coverage*5));
     }else{
      const rise=(foot-j)*a.w*size/(n*.8660254);
-     const offset=tree?.016:pool?.055:house?.035:wall?.028:.022;
+     const offset=tree ? .020 : pool ? .044 : house ? .020 : wall ? .014 : .017;
      const altitude=rise+offset+.072*step;
      rgba[p]=Math.round(255*Math.max(.01,Math.min(1,altitude/.51)));
      rgba[p+1]=0;
@@ -832,6 +832,7 @@ class Contacts {
  }
 }
 const contacts=new Contacts();
+const shadeMat=sheet(1,1),occlusion=shadeMat.getContext("2d");
 
 // Paths and contact shadows stay on the ground. The foreground follows
 // the air simulation and the original back-to-front drawing order.
@@ -851,7 +852,16 @@ function paint(){
  if(focus && choice!=='erase') state[hover]=plotCell(cells[hover]);
  const layered=!!breeze.renderer.gl;
  root.classList.toggle("layered",layered);
- if(layered)contacts.clear();
+ if(layered){
+  contacts.clear();
+  // Shadows belong to each receiving blade. Do not cut out the shadow
+  // at the sprite silhouette, which leaves a light rim at the ground.
+  const sc=Math.min(1,1440/Math.max(width,height));
+  const w=Math.ceil(width*sc),h=Math.ceil(height*sc);
+  if(shadeMat.width!==w||shadeMat.height!==h){shadeMat.width=w;shadeMat.height=h;}
+  occlusion.setTransform(w/width,0,0,h/height,0,0);
+  occlusion.clearRect(0,0,width,height);
+ }
  const patches=[],alive=new Set();
  let pools=0;
  actors=[];flowing=false;
@@ -895,9 +905,15 @@ function paint(){
    if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,tiles[seed%(n*n)]),sign);
   }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
   if(id==="pond"||id==="tree"||item.verge)flowing=true;
-  if(id&&id!=='grass')shadow(id,x,y,size,sign<0);
+  if(id&&id!=='grass')shadow(id,x,y,size,sign<0,layered?occlusion:base);
  }
- breeze.view({width,height,dpr,px,py,u,patches,village:layered?map:null,contacts:layered?contacts.canvas:null});
+ if(layered){
+  base.save();
+  base.globalCompositeOperation='source-atop';
+  base.drawImage(shadeMat,0,0,width,height);
+  base.restore();
+ }
+ breeze.view({width,height,dpr,px,py,u,patches,shade:shadeMat,village:layered?map:null,contacts:layered?contacts.canvas:null});
 }
 function renderVillage(wind,t,edit){
  if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/34:1/64)))return;

@@ -365,6 +365,7 @@ const turfCommon=`#version 300 es
 precision highp float;
 precision highp int;
 uniform highp sampler2D surface;
+uniform highp sampler2D shade;
 uniform highp sampler2D air;
 uniform vec4 camera;     // projection of origin and screen span, in world units
 uniform vec4 terrain;
@@ -391,7 +392,7 @@ void main(){
   s=sampleGround(xz+vec2(0.,1.732*s.x));
   float light=clamp(s.b+.12*texture(air,st).x,0.,1.);
   vec3 moss=mix(vec3(.135,.184,.05),vec3(.568,.615,.178),light);
-  color=vec4(moss,1.);
+  color=vec4(moss*(1.-.77*texture(shade,st).a),1.);
 }`;
 
 // Each ribbon has a fixed root and arc length. The tip bends much farther
@@ -431,7 +432,8 @@ void main(){
   vec3 cover=textureLod(contacts,clamp(floorUV,0.,1.),0.).rgb;
   float wear=cover.g;
   float fringe=smoothstep(.01,.94,wear);
-  s.g*=1.-fringe;
+  float under=textureLod(shade,floorUV,0.).a;
+  s.g*=(1.-fringe)*(1.+.32*under*abc.z);
   s.r*=1.-smoothstep(0.,.62,wear);
   s.b-=.07*fringe;
   float side=float(gl_VertexID%2)*2.-1.;
@@ -499,6 +501,8 @@ void main(){
     vec3 grain=mix(vec3(.546,.427,.168),vec3(1.,.930,.653),.18+.65*sun+r*.20);
     color=mix(color+vec3(.17,.12,.03),grain,smoothstep(.41,.79,t));
   }
+  float castShade=mix(under,textureLod(shade,pos,0.).a,t*.5);
+  color*=1.-vec3(.78,.732,.66)*castShade*(1.-.19*t);
 #endif
 }`;
 // Each surface is tested against the individual ribbons already drawn
@@ -576,7 +580,7 @@ class PastureGL {
       gl.linkProgram(p);
       if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
       gl.useProgram(p);
-      for(const [i,name] of ['surface','air','canopy','contacts','village'].entries()){
+      for(const [i,name] of ['surface','air','canopy','contacts','village','shade'].entries()){
         const loc=gl.getUniformLocation(p,name);
         if(loc!==null)gl.uniform1i(loc,i);
       }
@@ -607,7 +611,7 @@ class PastureGL {
   prepareVillage(view,changed){
     const gl=this.gl;
     if(!this.mapTextures){
-      this.mapTextures=[3,4].map(i=>{
+      this.mapTextures=[3,4,5].map(i=>{
         const t=gl.createTexture();
         gl.activeTexture(gl.TEXTURE0+i);
         gl.bindTexture(gl.TEXTURE_2D,t);
@@ -617,6 +621,10 @@ class PastureGL {
         gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
         return t;
       });
+      if(!view.shade){
+        gl.activeTexture(gl.TEXTURE0+5);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+      }
       if(!view.contacts){
         gl.activeTexture(gl.TEXTURE0+3);
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,0,0,255]));
@@ -627,6 +635,10 @@ class PastureGL {
     if(view!==this.coverage){
       gl.activeTexture(gl.TEXTURE0+3);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.contacts);
+      if(view.shade){
+        gl.activeTexture(gl.TEXTURE0+5);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.shade);
+      }
     }
     if(view!==this.coverage||changed){
       gl.activeTexture(gl.TEXTURE0+4);
