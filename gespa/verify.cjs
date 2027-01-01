@@ -11,7 +11,7 @@ const scripts = [...read('index.html').matchAll(/<script defer src="\.\/([^"]+)"
   .map(name => new vm.Script(read(name), {filename:name}));
 
 // One simulated page per call, clock and persistence shared as in the browser.
-function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
+function openPage({ store = new Map(), reduced = true, blocked = false } = {}) {
   let now = 1000, id = 0, view;
   const raf = new Map(), timers = new Map(), animations = [];
   class Target {
@@ -92,6 +92,48 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
     get profile(){const f=view.field; return [f.seed,Math.min(f.fillFrom, f.points.length),+this.height.toFixed(3)];},
   };
 }
+
+// Start drawing tests on the same blank canvas reached by clearing a meadow.
+function launch(options) {
+  const page = openPage(options);
+  page.key('4');
+  return page;
+}
+
+test('opens the first live meadow with an empty draft and no automatic save', () => {
+  const page = openPage({reduced:false});
+  checkLandscape(page);
+  assert.equal(page.view.field.seed,435);
+  assert.equal(page.pending,1);
+  assert.equal(page.store.size,0);
+  const first = page.profile;
+  page.tap(2);
+  assert.equal(page.view.field.seed,436);
+  page.key('ArrowLeft');
+  assert.deepEqual(page.profile,first);
+  page.key('ArrowLeft');
+  assert.equal(page.count,0);
+  assert(!page.landscape);
+  page.key('2');
+  assert.deepEqual(page.profile,first);
+  page.tap(4);
+  assert.equal(page.count,0);
+  assert.equal(page.store.size,0);
+});
+
+test('opening and editing the meadow leaves existing creations alone', () => {
+  const key = 'gespa.v1.creacions';
+  const album = JSON.stringify([{seed:87,strokes:[[[0,40,1]]]}]);
+  const page = openPage({store:new Map([[key,album]])});
+  checkLandscape(page);
+  assert.equal(page.view.field.seed,435);
+  assert.equal(page.pending,0);
+  page.tap();
+  page.key('4');
+  page.key('2');
+  assert.equal(page.view.field.seed,87);
+  assert.equal(page.store.get(key),album);
+});
 
 function checkBackground(page,sky) {
   assert.equal(page.view.sky,Number(sky));

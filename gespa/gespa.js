@@ -108,7 +108,8 @@
     if (active !== -1) sketches.splice(active, 1);
     if (draft.strokes.length && !saved.some(s => same(s, draft))) sketches.unshift(draft);
   }
-  let draft = empty(), current = draft, saved = readSaved(), beforeClear;
+  // Open on the rolling meadow. Keep an empty draft ready for drawing.
+  let draft = empty(), current = presets[0], saved = readSaved(), beforeClear;
   let field, wind, renderer, gl, width, height, scale, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry, brushDepth;
