@@ -244,23 +244,23 @@ function variation(id,{i,j}){
   if(id==='tree')return .72+.53*z;
   return 1;
 }
-function draw(id,x,y,u,flip=false,alpha=1,extra=0){
+function draw(id,x,y,u,flip=false,alpha=1,extra=0,layer=ctx){
 
  const a=art[id],w=a.w*u+extra,h=w*a.ratio;
- ctx.save(); ctx.globalAlpha=alpha; ctx.translate(x,y); if(flip)ctx.scale(-1,1);
- ctx.drawImage(a.image,-a.x*w,-a.a*h,w,h);
- ctx.restore();
+ layer.save(); layer.globalAlpha=alpha; layer.translate(x,y); if(flip)layer.scale(-1,1);
+ layer.drawImage(a.image,-a.x*w,-a.a*h,w,h);
+ layer.restore();
 }
 // Offsets and radii are relative to the object's projected width.
 const shadeLayers={
- tree: [[.24,.115,.57,.265,.29],[.018,.012,.287,.126,.56]],
+ tree: [[.152,.073,.36,.128,.20],[.02,.014,.211,.088,.47],[.004,.01,.112,.045,.82]],
  house:[[.15,.072,.64,.31,.38],[.016,.011,.537,.265,.62]],
  rock: [[.092,.048,.50,.23,.29],[.018,.011,.423,.168,.51]],
  wall: [[.142,.068,.692,.246,.39],[.008,.018,.630,.171,.57]],
  grass:[[.056,.022,.48,.204,.15]],
  pond: [[.024,.012,.5,.223,.12]]
 };
-function shadow(id,x,y,u,flip){
+function shadow(id,x,y,u,flip,ctx=base){
  const w=art[id].w*u;
  for(const [ox,oy,rx,ry,alpha] of shadeLayers[id]||[]){
   ctx.save();
@@ -274,52 +274,519 @@ function shadow(id,x,y,u,flip){
   ctx.fillStyle=g;ctx.fillRect(-1,-1,2,2);ctx.restore();
  }
 }
+// The branch joints and water use the same spatial wind field as the grass.
+// Screen space x is horizontal, z points toward the viewer.
+function windAt(air,x,y){
+ const u=Math.max(0,Math.min(air.cols-1.0001,x/air.dx-.5));
+ const v=Math.max(0,Math.min(air.rows-1.0001,y/air.dy-.5));
+ const i=2*((v|0)*air.cols+(u|0)),j=i+2*air.cols,dx=u%1,dy=v%1,a=air.data;
+ const axis=(p,q)=>(a[p]+dx*(a[p+2]-a[p]))*(1-dy)+(a[q]+dx*(a[q+2]-a[q]))*dy;
+ return [axis(i,j),axis(i+1,j+1)];
+}
+function sheet(w,h){
+ const c=document.createElement('canvas');
+ c.width=Math.ceil(w);c.height=Math.ceil(h);
+ return c;
+}
+function ramp(v){v=Math.min(1,Math.max(0,v));return v*v*(3-2*v);}
+function randomStream(seed){
+ let n=(seed+911)>>>0;
+ return ()=>((n=Math.imul(n,1664525)+1013904223>>>0) / 4294967296);
+}
+// 3D boughs. Rest positions are measured on the oak in units of crown
+// width and given depths to match the 30 degree orthographic camera.
+// Each group is supported by the indicated fork. The airy fringe of
+// each cluster is its own leaf texture, so the gaps open in a breeze.
+const boughs=[
+ [.228,.474, .07, [
+  [.111,.48, .042,.139,.091],[.217,.445,.024,.113,.07]]],
+ [.429,.348,-.08, [
+  [.479,.501,-.13,.191,.119],[.648,.462,-.138,.181,.093],
+  [.786,.413,-.124,.163,.11],[.883,.25,-.133,.129,.131]]],
+ [.378,.329,-.068,[
+  [.653,.166,-.09,.189,.097],[.72,.109,-.04,.105,.066],
+  [.504,.106,-.06,.205,.133],[.362,.126,-.08,.161,.118]]],
+ [.228,.398,.026,[
+  [.086,.364,.02,.136,.089],[.168,.286,.018,.146,.108],
+  [.243,.216,-.01,.146,.108]]],
+ [.355,.325,.014,[
+  [.303,.283,.068,.142,.082],[.39,.182,.056,.133,.093],
+  [.477,.111,.021,.139,.093],[.519,.218,.051,.148,.109]]],
+ [.545,.43,.11,[
+  [.723,.327,.1,.176,.083],[.897,.416,.08,.126,.099],
+  [.812,.391,.133,.149,.085],[.582,.321,.17,.178,.103]]]
+];
+// Integrate damped angular motion analytically. Each axis can rebound
+// after the load lifts. Heavy wood takes longer to turn than twigs.
+class Joint {
+ constructor(f,d){this.f=f;this.d=d;this.x=this.z=this.vx=this.vz=0;}
+ step(x,z,dt){
+  if(dt>.35){this.x=x;this.z=z;this.vx=this.vz=0;return;}
+  if(dt<=0)return;
+  const f=this.f,d=this.d,decay=Math.exp(-d*dt);
+  const a=Math.cos(f*dt)*decay,b=Math.sin(f*dt)*decay/f;
+  const u=this.x-x,v=this.z-z;
+  this.x=x+(a+d*b)*u+b*this.vx;this.z=z+(a+d*b)*v+b*this.vz;
+  this.vx=(a-d*b)*this.vx-b*(f*f+d*d)*u;
+  this.vz=(a-d*b)*this.vz-b*(f*f+d*d)*v;
+ }
+}
+// Rotate a segment about an axis perpendicular to the wind. Segment
+// lengths are preserved. Return projected displacements at the tip.
+function flex(dx,dy,dz,x,z){
+ const r=Math.hypot(x,z);
+ if(r<1e-6)return [0,0];
+ const nx=x/r,nz=z/r,h=(.5*dz-dy)/.8660254;
+ const along=nx*dx+nz*dz,s=Math.sin(r),c=Math.cos(r)-1;
+ const t=along*c+h*s,up=h*c-along*s;
+ return [nx*t,.5*nz*t-.8660254*up];
+}
+class Oak {
+ constructor(image){
+  this.trees=new Map();
+  this.clusters=[];
+  const n=image.naturalWidth,h=image.naturalHeight;
+  const bark=this.bark=sheet(n,h),k=bark.getContext('2d');
+  k.drawImage(image,0,0);
+  // Restrict the foot to the bark. Its roots disappear into the actual
+  // lawn, which also grows in front of it, at the same world position.
+  const tex=k.getImageData(0,0,n,h),p=tex.data;
+  for(let y=Math.floor(.704*n);y<h;y++){
+   const v=y/n,t=ramp((v-.73)/.12),r=.038+.044*t*t;
+   const center=.265+.028*t;
+   for(let x=Math.floor(.126*n);x<Math.ceil(.506*n);x++){
+    const d=Math.abs((x+.5)/n-center);
+    p[(y*n+x)*4+3]*=ramp((r+.018-d)/.023)*ramp((.857-v-.072*d)/.031);
+   }
+  }
+  k.putImageData(tex,0,0);
+  this.shadow=this.shadeMap();
+  this.base=sheet(n,h-Math.floor(n*.63));
+  const foot=this.base.getContext('2d');
+  foot.drawImage(bark,0,-Math.floor(n*.63));
+  foot.globalCompositeOperation='destination-in';
+  let g=foot.createLinearGradient(0,0,0,.045*n);
+  g.addColorStop(0,'#0000');g.addColorStop(1,'black');
+  foot.fillStyle=g;foot.fillRect(0,0,n,h);
+  k.globalCompositeOperation='destination-in';
+  g=k.createLinearGradient(0,n*.685,0,n*.73);
+  g.addColorStop(0,'black');g.addColorStop(1,'#0000');
+  k.fillStyle=g;k.fillRect(0,0,n,h);
+  k.globalCompositeOperation='destination-out';
+  // Build the cluster atlas once. Overlap the inner twig ends so that
+  // the silhouettes stay full even as neighbouring boughs separate.
+  const rng=randomStream(90);
+  for(const [ax,ay,az,sprays] of boughs){
+   const group=[];
+   for(const [x,y,z,r,s] of sprays){
+    const leaf=sheet(2*r*n,2*s*n),c=leaf.getContext('2d');
+    c.drawImage(image,(r-x)*n,(s-y)*n);
+    c.globalCompositeOperation='destination-in';
+    c.scale(r*n,s*n);
+    const fade=c.createRadialGradient(1,1,.52,1,1,1);
+    fade.addColorStop(0,'black');fade.addColorStop(.35,'#000e');fade.addColorStop(1,'#0000');
+    c.fillStyle=fade;c.fillRect(0,0,2,2);
+    k.save();k.translate(x*n,y*n);k.scale(r*n,s*n);
+    const inner=k.createRadialGradient(0,0,.24,0,0,.685);
+    inner.addColorStop(0,'black');inner.addColorStop(1,'#0000');
+    k.fillStyle=inner;k.fillRect(-1,-1,2,2);k.restore();
+    group.push({x,y,z,r,s,leaf,phase:rng()*Math.PI*2,soft:.072+rng()*.044});
+   }
+   this.clusters.push({ax,ay,az,group});
+  }
+  this.aspect=h/n;
+ }
+ shadeMap(){
+  const s=sheet(225,125),c=s.getContext('2d'),rng=randomStream(76);
+  // Project overlapping leaf masses toward the ground along the same
+  // sun vector used by the grass pass. Smaller gaps let flecks through.
+  for(const [,,,list] of boughs)for(const [x,y,z,r,b] of list){
+   const height=(.838-y+.5*z)/.866;
+   for(let i=0;i<14;i++){
+    const px=x-.293+.76*height+(rng()-.5)*r*1.26;
+    const py=z*.5+.31*height+(rng()-.5)*b*1.14;
+    const w=96*r*(.5+rng()*.61);
+    c.save();c.translate(34+px*128,25+py*128);c.scale(w,w*.56);
+    const g=c.createRadialGradient(0,0,0,0,0,1.6);
+    g.addColorStop(0,'rgba(26,32,13,.33)');g.addColorStop(.56,'rgba(24,30,12,.135)');g.addColorStop(1,'rgba(30,38,12,0)');
+    c.fillStyle=g;c.fillRect(-1.6,-1.6,3.2,3.2);c.restore();
+   }
+  }
+  return s;
+ }
+ update(seed,x,y,w,sign,air,time){
+  let o=this.trees.get(seed);
+  if(!o||o.sign!==sign||time<o.time){
+
+   o={sign,trunk:new Joint(6.85,5.1),joints:boughs.map((_,i)=>new Joint(9+i*.91,6+.5*i)),time:time-1};
+   this.trees.set(seed,o);
+  }
+  const dt=time-o.time;
+  if(dt<=0)return o;
+  o.time=time;
+  let mx=0,mz=0;
+  for(let i=0;i<this.clusters.length;i++){
+   const {group}=this.clusters[i],joint=o.joints[i];
+   let ax=0,az=0;
+   for(const tip of group){
+    const [wx,wz]=windAt(air,x+sign*(tip.x-.293)*w,y+(tip.y-.838)*w);
+    ax+=sign*wx;az+=wz;
+   }
+   ax/=group.length;az/=group.length;
+   mx+=ax;mz+=az;
+   joint.step(ax,az,dt);
+  }
+  o.trunk.step(mx/this.clusters.length,mz/this.clusters.length,dt);
+  return o;
+ }
+ shade(ctx,x,y,w,o,alpha){
+  const rel=o.sign===1?0:-.4;
+  ctx.save();
+  ctx.globalAlpha=.34*alpha;
+  ctx.drawImage(this.shadow,x+(-34/128+rel+.078*o.sign*o.trunk.x)*w,
+    y+(-25/128+.041*o.trunk.z)*w,w*225/128,w*125/128);
+  ctx.restore();
+ }
+ draw(ctx,o,w,t,seed){
+  const f=o.trunk;
+  ctx.save();
+  ctx.scale(w,w);
+  ctx.translate(-.29343,-.8387);
+  ctx.drawImage(this.base,0,this.aspect-this.base.height/this.bark.width,1,this.base.height/this.bark.width);
+  ctx.translate(.269,.692);
+  ctx.rotate(.053*f.x);
+  ctx.translate(-.269,-.692);
+  ctx.drawImage(this.bark,0,0,1,this.aspect);
+  const phase=seed*1.919;
+  for(let i=0;i<this.clusters.length;i++){
+   const {ax,ay,az,group}=this.clusters[i],joint=o.joints[i];
+   const drift=flex(ax-.269,ay-.692,az,0,.060*f.z);
+   const speed=Math.min(1,Math.hypot(joint.x,joint.z));
+   for(const tip of group){
+    const {x,y,z,r,s,leaf,soft}=tip;
+    const wave=phase+tip.phase+t*(3.2+soft*17);
+    const flutter= Math.sin(wave)*(.003+speed*.02)+Math.sin(wave*2.47)*(.002+speed*.009);
+    const [a,b]=flex(x-ax,y-ay,z-az,soft*joint.x+flutter,soft*joint.z+.36*flutter);
+    ctx.save();
+    ctx.translate(x+drift[0]+a,y+drift[1]+b);
+    ctx.rotate(.055*joint.x+.097*joint.z+flutter*1.35);
+    ctx.drawImage(leaf,-r,-s,r*2,s*2);
+    ctx.restore();
+   }
+  }
+  ctx.restore();
+ }
+}
+
+// Clumps rooted on the near side of a footprint render after the bark
+// or stone. Each blade is an arc in the wind's vertical plane. Only
+// these short patches need a second pass in front of the objects.
+class Verge {
+ constructor(id,seed,flip,skip){
+  const rng=randomStream(seed*173);
+  this.blades=[];
+  const mound=(x,y,rx,ry,height,n)=>{
+   for(let k=0;k<n;k++){
+    const a=Math.PI*2*rng(),r=Math.sqrt(rng());
+    const dx=r*Math.cos(a),dy=r*Math.sin(a);
+    const u=x+rx*dx,v=y+ry*dy;
+    const len=height*(1-.55*r*r)*(.36+.78*rng());
+    const hue=rng()+.21*dx-.17*r;
+    const root=.0027+rng()*.004;
+    const lean=.54*(rng()-.48)+.21*dx,roll=.66*(rng()-.5)+.16*dy;
+    if(k%skip===0)this.blades.push({u,v,len,root:root*Math.min(2,Math.sqrt(skip)),hue,lean,roll});
+   }
+  };
+  if(id==='tree'){
+   mound(-.086,-.001,.102,.042,.122,87);
+   mound(.093,.003,.122,.044,.118,97);
+   mound(.006,.052,.161,.043,.116,158);
+   mound(-.035,.031,.066,.023,.100,69);
+  }else if(id==='rock'){
+   mound(-.012,.087,.18,.046,.095,75);
+  }else if(id==='house'){
+   // The two flanks are clear of the doorstep.
+   const s=flip?-1:1;
+   mound(.017*s,.227,.097,.023,.071,65);
+   mound(.332*s,.084,.069,.020,.058,34);
+   mound(-.436*s,.043,.048,.021,.071,34);
+  }else if(id==='wall'){
+   const x=rng()*.36-.168;
+   mound(flip?-x:x,.068+x*.5,.067,.017,.066,35);
+  }
+  this.blades.sort((a,b)=>a.v-b.v);
+  this.bands=[[],[],[],[],[],[]];
+  for(const blade of this.blades){
+   this.bands[Math.max(0,Math.min(5,Math.floor(blade.hue*6)))].push(blade);
+  }
+ }
+ draw(ctx,x,y,size,wind){
+  const [wx,wz]=windAt(wind,x,y-.029*size);
+  const colors=['#39451a','#4c5d1a','#687729','#7e902e','#9fa742','#c9bf65'];
+  ctx.save();ctx.translate(x,y);ctx.scale(size,size);
+  for(let i=0;i<this.bands.length;i++){
+   const group=this.bands[i];
+   ctx.beginPath();
+   for(const {u,v,len,root,lean,roll} of group){
+    const dx=lean+wx*1.6,dz=roll+wz*1.6;
+    const force=Math.sqrt(dx*dx+dz*dz)+1e-5;
+    const half=1.31*(1-Math.exp(-force));
+    const chord=len*Math.sin(half)/half;
+    const sn=Math.sin(1.18*half),cs=Math.cos(1.18*half);
+    const tx=u+chord*sn*dx/force,ty=v+chord*(.5*sn*dz/force-.866*cs);
+    const bend=chord*Math.tan(half*.5);
+    const mx=(u+tx)*.5-bend*cs*dx/force,my=(v+ty)*.5-bend*(.5*cs*dz/force+.866*sn);
+    ctx.moveTo(u-root*.5,v);
+    ctx.quadraticCurveTo(mx-root*.51,my,tx,ty);
+    ctx.quadraticCurveTo(mx+root*.51,my,u+root*.5,v);
+    ctx.closePath();
+   }
+   ctx.fillStyle=colors[i];ctx.fill();
+  }
+  ctx.restore();
+ }
+}
+
+// A shallow water surface in the same 2:1 projection as the meadow.
+// Sample the summed slopes of short wind waves to light the pond. The
+// shoreline, reeds and stones keep their original, unmoving silhouettes.
+class PondSurface {
+  constructor(){
+    this.states=new Map();
+    this.cos=Float32Array.from({length:2048},(_,i)=>Math.cos(i*Math.PI/1024));
+    // Wave period in world units, direction toward the far bank, steepness.
+    this.waves=[[102,-.37,.43],[62,.42,.57],[41,.215,.83],[31,-.17,.66],
+                [29,.67,.44],[21,.21,.58],[16,-.52,.34],[13,.39,.27]]
+      .map(([lambda,a,s])=>({k:2048/lambda,x:Math.sin(a),z:-Math.cos(a),s,
+        speed:2048*Math.sqrt(286/lambda)}));
+  }
+  mesh(w){
+    const h=Math.round(w*398/845);
+    const surface=document.createElement('canvas');
+    surface.width=w;surface.height=h;
+    const ctx=surface.getContext('2d');
+    const image=ctx.createImageData(w,h);
+    const data=image.data;
+    const size=Math.ceil(.55*w*h);
+    const ix=new Uint32Array(size),light=new Float32Array(4*size),phase=new Int16Array(8*size);
+    // Hand traced bank in the asset's local coordinates. Let the sunken
+    // shore show through in the shallows and beneath the three lily pads.
+    const bank=[[48,158,178],[65,141,187],[91,116,202],[130,101,212],
+      [183,90,225],[248,80,248],[294,86,278],[374,104,307],[455,119,353],
+      [522,128,318],[571,140,296],[618,147,312],[679,161,294],[729,183,267],
+      [755,194,249],[781,208,211]];
+    const smooth=x=>x<=0?0:x>=1?1:x*x*(3-2*x);
+    const sq=x=>x*x;
+    const fall=(x,y)=>Math.exp(-x*x-y*y);
+    let n=0;
+    for(let j=0;j<h;++j){
+      let segment=0;
+      for(let i=0;i<w;++i){
+        const x=(i+.5)*845/w,y=(j+.5)*398/h;
+        if(x<48||x>781)continue;
+        while(x>bank[segment+1][0])segment++;
+        const a=bank[segment],b=bank[segment+1],f=(x-a[0])/(b[0]-a[0]);
+        const top=a[1]+(b[1]-a[1])*f,bottom=a[2]+(b[2]-a[2])*f;
+        if(y<=top||y>=bottom)continue;
+        let weight=smooth((y-top)/40)*smooth((bottom-y)/59);
+        if(x>490&&x<610&&y<180){
+          for(const [cx,cy,r] of [[529,139,15],[547,150,12],[570,147,10]]){
+            weight*=smooth((sq((x-cx)/r)+sq(2*(y-cy)/r)-1)*.3);
+          }
+        }
+        weight*=1-.9*fall((x-678)/102,(y-216+.26*(x-651))/15);
+        if(weight<.01)continue;
+        const p=4*(j*w+i);
+        ix[n]=p;
+        const sky=fall((x-233)/215,(y-153)/148);
+        const gold=fall((x-168-.3*(y-142))/116,(y-125)/70);
+        const green=fall((x-472)/135,(y-127)/45);
+        const glint=fall((x-165-.44*(y-141))/57,(y-140)/48);
+        // Subtle, broad reflected colour fields. Sparkle comes only from
+        // normals turning into the light, never from a per-frame random draw.
+        light[n*4]=89+58*sky+64*gold-16*green;
+        light[n*4+1]=122+34*sky+20*gold-20*green;
+        light[n*4+2]=119+29*sky-23*gold-28*green;
+        light[n*4+3]=glint+.063*sky;
+        data[p+3]=Math.round(172*weight);
+        const X=x+1.8*Math.cos(y*.047+x*.017);
+        const Z=y*2+3*Math.sin(x*.018-y*.013)+.7*Math.sin(x*.074+y*.116);
+        for(let m=0;m<8;m++){
+          const wave=this.waves[m];
+          phase[8*n+m]=Math.round(wave.k*(wave.x*X+wave.z*Z));
+        }
+        n++;
+      }
+    }
+    this.grid={surface,ctx,image,ix,light,phase,w,n};
+  }
+  draw(ctx,width,height,t,wx,wz,seed,dpr){
+    const pixels=width*dpr;
+    const w=Math.min(this.limit||442,pixels<200?172:pixels<365?238:pixels<670?336:442);
+    if(this.grid?.w!==w)this.mesh(w);
+    const g=this.grid;
+    if(g.t!==t||g.seed!==seed){
+      let state=this.states.get(seed);
+      if(!state||t<state.t||t-state.t>2){
+
+        state={t,dx:0,dz:0,x:wx,z:wz};
+        this.states.set(seed,state);
+      }
+      const dt=t-state.t;
+      state.t=t;
+      // The outer wave field responds after the wind arrives. A passing
+      // gust changes both the drift and which headings gain the most energy.
+      const follow=1-Math.exp(-5*dt);
+      state.x+=(wx-state.x)*follow;
+      state.z+=(wz-state.z)*follow;
+      state.dx+=dt*state.x*115;
+      state.dz+=dt*state.z*115;
+      const {x,z,dx,dz}=state;
+      const strength=Math.min(1,Math.hypot(x,z));
+      const phase0=[],ax=[],az=[];
+      for(let m=0;m<8;m++){
+        const wave=this.waves[m];
+        const alignment=x*wave.x+z*wave.z;
+        const amp=wave.s*(.65+.8*strength+.48*Math.abs(alignment));
+        phase0[m]=Math.round((seed*39+87)*(m+1)*(m+3)-wave.k*(dx*wave.x+dz*wave.z)-wave.speed*t);
+        ax[m]=amp*wave.x;
+        az[m]=amp*wave.z;
+      }
+      const {phase,ix,light,n,image}=g;
+      const lut=this.cos,data=image.data;
+      const [p0,p1,p2,p3,p4,p5,p6,p7]=phase0;
+      const [x0,x1,x2,x3,x4,x5,x6,x7]=ax;
+      const [z0,z1,z2,z3,z4,z5,z6,z7]=az;
+      for(let i=0,j=0;i<n;i++,j+=8){
+        const a=lut[(phase[j]+p0)&2047],b=lut[(phase[j+1]+p1)&2047];
+        const c=lut[(phase[j+2]+p2)&2047],d=lut[(phase[j+3]+p3)&2047];
+        const e=lut[(phase[j+4]+p4)&2047],f=lut[(phase[j+5]+p5)&2047];
+        const u=lut[(phase[j+6]+p6)&2047],v=lut[(phase[j+7]+p7)&2047];
+        const sx=a*x0+b*x1+c*x2+d*x3+e*x4+f*x5+u*x6+v*x7;
+        const sz=a*z0+b*z1+c*z2+d*z3+e*z4+f*z5+u*z6+v*z7;
+        // Fresnel lobe along the crests and a narrower reflection of
+        // the sun in the upper left, broken up by the cross-wave slopes.
+        const p=ix[i],q=4*i;
+        const normal=Math.max(0,sz+.33*sx);
+        const edge=normal*normal/(4+.9*normal*normal);
+        const facing=.93*sz+.37*sx-1.43;
+        const sun=light[q+3]/(1+4*facing*facing+1.52*sx*sx);
+        const sparkle=76*edge*edge+220*sun;
+        const roll=sz*10/(1+.29*Math.abs(sz));
+        data[p]=light[q]+sparkle+roll;
+        data[p+1]=light[q+1]+sparkle*.94+roll;
+        data[p+2]=light[q+2]+sparkle*.78+roll*.93;
+      }
+      g.ctx.putImageData(image,0,0);
+      g.t=t;g.seed=seed;
+    }
+    ctx.save();
+    ctx.drawImage(g.surface,0,0,width,height);
+    ctx.restore();
+  }
+}
+
+// Paths and contact shadows stay on the ground. The foreground follows
+// the air simulation and the original back-to-front drawing order.
+let oak,pond,actors=[],flowing=false,lastPaint=-1;
+const floor=$('lanes'),base=floor.getContext('2d');
 function paint(){
  dirty=false;
- ctx.setTransform(dpr,0,0,dpr,0,0);
- ctx.clearRect(0,0,width,height);
- ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+ if(floor.width!==map.width||floor.height!==map.height){
+  floor.width=map.width;floor.height=map.height;
+ }
+ base.setTransform(dpr,0,0,dpr,0,0);
+ base.clearRect(0,0,width,height);
+ base.imageSmoothingEnabled=true;base.imageSmoothingQuality='high';
  const u=tileSize(),px=centerX+dx,py=centerY+dy;
  const focus=hover>=0 && !pointers.size;
  const state=gesture?.brush?.next||(focus?cells.slice():cells);
  if(focus && choice!=='erase') state[hover]=plotCell(cells[hover]);
- // Deform the ground only around actual pieces. Hovering an unplaced
- // building leaves the wind and surrounding slopes undisturbed.
- const patches=[],visible=[];
+ const patches=[],alive=new Set();
+ let pools=0;
+ actors=[];flowing=false;
  const planted=gesture?.brush?.next||cells;
  for(const t of order){
   const c=planted[t.k];
   if(c.id||c.path)patches.push({x:t.x,y:t.y,id:c.id||(c.trail?'trail':'path'),flip:c.flip});
   if(!c.id&&!c.path&&t.k!==hover)continue;
   const x=px+t.x*u,y=py+t.y*u;
-  if(x<-2*u||x>width+2*u||y<-u*.65||y>height+2*u) continue;
-  visible.push([t,x,y]);
+  if(x<-2.4*u||x>width+2.4*u||y<-u*1.15||y>height+2*u)continue;
+  const a=state[t.k],id=a.id;
+  const target=focus&&t.k===hover;
+  if(a.path)draw(pathID(t,state),x,y,u,false,1,art.path0?Math.max(1.4,2.2/dpr):2,base);
+  if((!id||id==='grass')&&!target)continue;
+  const size=u*variation(id,t),w=id?size*art[id].w:0;
+  const style=styleID(id,t,state),sign=a.flip?-1:1;
+  const seed=t.k+scene*n*n;
+  const alpha=target?(choice==='erase' ? .47 : .76):1;
+  if(id==='pond')pools++;
+  alive.add(seed);
+  actors.push({x,y,id,w,size,style,sign,seed,alpha,target});
  }
  if(focus&&choice==='grass'){
-   const {x,y}=tiles[hover];
-   patches.push({x,y,id:'grass',flip:flipped});
+  const {x,y}=tiles[hover];
+  patches.push({x,y,id:'grass',flip:flipped});
+ }
+ // Remove only the objects that left the view. Dense groves retain
+ // all of their spring history, even at the widest camera setting.
+ for(const cache of [oak.trees,pond.states]){
+  for(const key of cache.keys())if(!alive.has(key))cache.delete(key);
+ }
+ const skip=actors.length>140?12:actors.length>65?6:actors.length>30?3:1;
+ pond.limit=pools>155?44:pools>70?66:pools>30?94:pools>10?130:pools>4?174:442;
+ for(const item of actors){
+  const {x,y,id,size,sign,seed}=item;
+  if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
+  if(id==="pond"||item.verge)flowing=true;
+  if(id&&id!=='grass')shadow(id,x,y,size,sign<0);
  }
  breeze.view({width,height,dpr,px,py,u,patches});
- for(const [t,x,y] of visible){
-  if(state[t.k].path) draw(pathID(t,state),x,y,u,false,1,art.path0?Math.max(1.4,2.2/dpr):2);
+}
+function renderVillage(wind,t,edit){
+ if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/34:1/64)))return;
+ lastPaint=t;
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.clearRect(0,0,width,height);
+ ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='medium';
+ const u=tileSize();
+ for(const p of actors){
+  if(p.id!=='tree')continue;
+  p.oak=oak.update(p.seed,p.x,p.y,p.w,p.sign,wind,t);
+  oak.shade(ctx,p.x,p.y,p.w,p.oak,p.alpha);
  }
- for(const [t,x,y] of visible){
-  const c=state[t.k];
-  if(c.id&&c.id!=='grass')shadow(c.id,x,y,u*variation(c.id,t),c.flip);
- }
- for(const [t,x,y] of visible){
-  const c=state[t.k],target=focus && hover===t.k;
+ const poolDPR=Math.min(dpr,pond.limit<442 ? .9 : 1.6);
+ for(const p of actors){
+  const {x,y,id,style,size,sign,seed,w,alpha,target,verge}=p;
   if(target){
    diamond(x,y,u*.97);
    ctx.fillStyle=choice==='erase'?'rgba(181,70,34,.32)':'rgba(255,255,240,.24)';ctx.fill();
    ctx.strokeStyle=choice==='erase'?'#ffe9db':'#fffef3';ctx.lineWidth=Math.max(1.5,Math.min(3,u*.02));ctx.stroke();
   }
-  if(c.id&&c.id!=='grass'){
-   const alpha=target?(choice==='erase' ? .47 : .76):1;
-   draw(styleID(c.id,t,state),x,y,u*variation(c.id,t),c.flip,alpha);
+  if(!id||id==='grass')continue;
+  if(id==='tree'){
+   ctx.save();ctx.globalAlpha=alpha;ctx.translate(x,y);ctx.scale(sign,1);
+   oak.draw(ctx,p.oak,w,t,seed);
+   ctx.restore();
+  }else{
+   draw(style,x,y,size,sign<0,alpha);
+   if(id==='pond'){
+    const a=art.pond,h=w*a.ratio;
+    const [wx,wz]=windAt(wind,x,y);
+    ctx.save();ctx.translate(x,y);ctx.scale(sign,1);ctx.translate(-a.x*w,-a.a*h);
+    ctx.globalAlpha=alpha;
+    pond.draw(ctx,w,h,t,wx*sign,wz,seed,poolDPR);
+    ctx.restore();
+   }
+  }
+  if(verge){
+   ctx.globalAlpha=alpha;
+   verge.draw(ctx,x,y,size,wind);
+   ctx.globalAlpha=1;
   }
  }
 }
+
 function hit(x,y){
  const X=(x-centerX-dx)/tileSize(),Y=(y-centerY-dy)/tileSize();
  if(choice==='erase'){
@@ -529,6 +996,9 @@ async function load(){
  }));
  makePalette();
  breeze=new window.MeadowBreeze($('wind'));
+ oak=new Oak(art.tree.image);
+ pond=new PondSurface();
+ breeze.onFrame=renderVillage;
  breeze.onPause=windButton;
  windButton(breeze.paused);
  ready=true; $('loading').remove();root.classList.add('ready');

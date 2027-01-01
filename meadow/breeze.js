@@ -926,8 +926,17 @@ window.MeadowBreeze = class MeadowBreeze {
     if(!v.width||!v.height)return;
     const old=this.scene;
     if(!old||old.width!==v.width||old.height!==v.height){
+      const prior=this.wind;
       this.wind=new GespaWind(v.width,v.height,this.paused);
       this.wind.fill();
+      if(prior){
+        this.wind.clock=prior.clock;
+        this.wind.delay=prior.delay;
+        if(!this.paused){
+          this.wind.breeze(0);
+          this.wind.data.set(this.wind.air);
+        }
+      }
     }
     this.scene=v;
     this.size();
@@ -963,6 +972,7 @@ window.MeadowBreeze = class MeadowBreeze {
       catch(error){ console.warn(error);this.software(); }
     }
     if(!this.renderer.gl)this.renderer.render(this.scene,this.wind,now);
+    this.onFrame?.(this.wind,this.wind.clock,edit);
     if(!this.raf&&!this.paused)this.raf=requestAnimationFrame(this.frame);
   }
 };
