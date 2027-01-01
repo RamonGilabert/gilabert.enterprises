@@ -147,7 +147,7 @@ void main() {
   float force = max(.0001, length(curl));
   vec2 dir = curl / force;
   float bend = (1. - exp(-1.02 * force)) * (2.71 - .77 * ear);
-  float start = .087 * bend + .127 * max(force - .7, 0.) + .32 * r * fringe;
+  float start = .087 * bend + .127 * max(force - .7, 0.) + .32 * r * fringe * smoothstep(0., .15, force);
   // Keep the tip from passing through the soil in a strong gust.
   start = min(start, 1.54 - bend * .5);
   float halfArc = max(.0001, t * .5 * bend);
@@ -278,7 +278,7 @@ class GrassRenderer {
     this.cells = gl.createBuffer();
     this.blades = gl.createBuffer();
     this.contacts = gl.createBuffer();
-    this.quality = 0;
+    this.density = 6;
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -304,9 +304,8 @@ class GrassRenderer {
 
   upload(m) {
     const gl = this.gl, total = m.points.length;
-    const density = 6;
-    if (density !== this.density || this.field !== m) {
-      this.density = density;
+    const density = this.density;
+    if (this.field !== m) {
       this.field = m;
       this.count = this.capacity = 0;
       this.left = this.back = Infinity;
@@ -363,18 +362,18 @@ class GrassRenderer {
     this.count = total;
   }
 
-  // Use a tight, snapped texture around the plants, independent of DPR.
-  // Snapping keeps the light stable and avoids reallocating while drawing.
-  prepareLight() {
+  // Anchor shadow texels and their mip levels to the ground. Expanding
+  // the painted area adds tiles without moving the samples on old leaves.
+  prepareLight(viewWidth, viewHeight) {
     const gl = this.gl;
-    const left = Math.floor((this.left - 130) / 128) * 128;
-    const back = Math.floor((this.back - 130) / 128) * 128;
-    const w = Math.ceil((this.right + 320 - left) / 128) * 128;
-    const h = Math.ceil((this.front + 320 - back) / 128) * 128;
-    this.lightOrigin = [left, back];
-    this.lightSpan = [w, h];
-    const ratio = Math.min(.85, 1088 / Math.max(w, h), Math.sqrt(660000 / (w * h)));
-    const width = Math.round(w * ratio), height = Math.round(h * ratio);
+    const span = Math.max(viewWidth, viewHeight / DEPTH);
+    const ratio = Math.min(.85, 1880 / (span + 840));
+    const left = Math.floor((this.left - 130) * ratio / 64) * 64;
+    const back = Math.floor((this.back - 130) * ratio / 64) * 64;
+    const width = Math.ceil((this.right + 350) * ratio / 64) * 64 - left;
+    const height = Math.ceil((this.front + 350) * ratio / 64) * 64 - back;
+    this.lightOrigin = [left / ratio, back / ratio];
+    this.lightSpan = [width / ratio, height / ratio];
     gl.activeTexture(gl.TEXTURE2);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
     if (this.shadowW !== width || this.shadowH !== height) {
@@ -433,13 +432,8 @@ class GrassRenderer {
       gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride * 4, offset * 4);
       gl.vertexAttribDivisor(slot, 1);
     };
-    // Select a stable subset from the same roots as the sketch fills up.
-    // Changing detail does not rebuild a meadow or allocate new geometry.
-    const pixels = gl.canvas.width / w;
-    const budget = [40500, 24000, 15000][this.quality];
-    const skip = clamp(Math.max(this.quality + 1, pixels < 1 ? 2 : 1,
-      Math.ceil(this.count * this.density / budget)), 1, 6);
-    const segments = this.quality === 2 || pixels < .98 ? 4 : (skip > 1 ? 5 : 6);
+    // Every tuft keeps its original six blades, widths and arc segments.
+    // Only the filtered sunlight pass samples a subset of each tuft.
     const blades = (program, stride, steps, width) => {
       use(program);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.blades);
@@ -456,12 +450,11 @@ class GrassRenderer {
     gl.enable(gl.BLEND);
     // Penumbrae move more slowly than individual tips. Keep a filtered
     // shadow between updates, always refreshing new or changing terrain.
-    if (fresh || dirty || !now || now - this.lastLight >= (this.quality ? 47 : 30)) {
+    if (fresh || dirty || !now || now - this.lastLight >= 30) {
       this.lastLight = now;
-      this.prepareLight();
+      this.prepareLight(w, h);
       gl.blendEquation(gl.MAX);
-      const stride = Math.min(6, Math.max(3, skip * 2));
-      blades(this.light, stride, 2, Math.pow(stride * 8 / this.density, .75));
+      blades(this.light, 3, 2, Math.pow(24 / this.density, .75));
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -476,6 +469,6 @@ class GrassRenderer {
     attr(1, 2, 2, 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     gl.disable(gl.BLEND);
-    blades(this.grass, skip, segments, Math.pow(8 * skip / this.density, .58));
+    blades(this.grass, 1, 6, Math.pow(8 / this.density, .58));
   }
 }

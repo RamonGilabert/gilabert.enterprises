@@ -69,10 +69,10 @@
     if (draft.strokes.length && !saved.some(s => same(s, draft))) sketches.unshift(draft);
   }
   let draft = empty(), current = draft, saved = readSaved(), beforeClear;
-  let field, wind, renderer, gl, width, height, scale, dpr, stroke;
+  let field, wind, renderer, gl, width, height, scale, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry, brushDepth;
-  let level = 0, late = 0, lastContact = -Infinity;
+  let lastContact = -Infinity, pixelRatio;
 
   // The background belongs to the view, so saved plantings work against either one.
   let sky = true;
@@ -129,24 +129,20 @@
     schedule();
   }
 
-  // Changing the drawing buffer doesn't disturb world coordinates, the
-  // active stroke, or the accumulated wind. Only resize after sustained load.
-  function resolution() {
-    const budget = gl ? [3100000, 1950000, 1150000][level] : 1500000;
-    const limit = gl ? [2.35, 1.75, 1.25][level] : 1.5;
-    dpr = Math.min(Math.max(devicePixelRatio || 1, 1.25), limit, Math.sqrt(budget / (width * height)));
+  function resize(event) {
+    const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
+    const ratio = devicePixelRatio || 1;
+    if (event?.type === 'resize' && width === w && height === h && pixelRatio === ratio) return;
+    width = w;
+    height = h;
+    pixelRatio = ratio;
+    // Keep the same pixel grid for the entire lifetime of this view.
+    const budget = gl ? 3100000 : 1500000;
+    const dpr = Math.min(Math.max(pixelRatio, 1.25), gl ? 2.35 : 1.5,
+      Math.sqrt(budget / (width * height)));
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
-    renderer.quality = level;
-    late = 0;
-  }
-
-  function resize() {
-    width = Math.max(1, canvas.clientWidth);
-    height = Math.max(1, canvas.clientHeight);
-    level = 0;
-    resolution();
     wind = new GespaWind(width, height, reduced.matches);
     stroke = null;
     fit();
@@ -190,13 +186,6 @@
     if (lost || document.hidden) return;
     if (!gl && lastFrame && now - lastFrame < 32) return schedule();
     const elapsed = lastFrame ? now - lastFrame : 1000 / 60;
-    if (gl && level < 2 && !reduced.matches && field.points.length) {
-      late = Math.max(0, late + (elapsed > 23 ? 2 : -1));
-      if (late >= 28) {
-        level++;
-        resolution();
-      }
-    }
     const dt = clamp(elapsed * .001, .001, .065);
     lastFrame = now;
     if (stroke && now >= holdUntil + 10) {
@@ -271,7 +260,6 @@
   }
 
   function reveal() {
-    if (level) { level = 0; resolution(); }
     fit();
     if (!reduced.matches) canvas.animate([{ opacity:.08 }, { opacity:1 }], {duration:260, easing:'ease-out'});
   }
@@ -316,7 +304,6 @@
     beforeClear = current;
     current = draft = empty();
     wind = new GespaWind(width, height, reduced.matches);
-    if (level) { level = 0; resolution(); }
     status.textContent = 'Prat buit.';
     fit();
   }
@@ -334,6 +321,7 @@
 
   function air(e) {
     if (!e.isPrimary || !field.points.length) return;
+    if (e.type === 'pointerdown' && e.pointerType !== 'mouse') wind.leave();
     wind.move(e.clientX, e.clientY, e.timeStamp);
     wakeUntil = performance.now() + 1900;
     schedule();

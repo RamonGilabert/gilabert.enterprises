@@ -434,6 +434,38 @@ test('a sweep sends air ahead of the cursor in either direction, then settles', 
   }
 });
 
+test('filling a meadow keeps blade and shadow detail constant', () => {
+  const {field, wind, w, h} = launch().view;
+  const Renderer = vm.runInNewContext([read('meadow.js'), read('grass.js'), 'GrassRenderer'].join('\n'));
+  let program, viewport, draws, baseline;
+  const gl = new Proxy({
+    canvas:{width:w*2, height:h*2},
+    getShaderParameter:() => true, getProgramParameter:() => true,
+    createProgram:() => ({}), useProgram(p) { program = p; },
+    getUniformLocation:(_,name) => name,
+    uniform1f(name,value) { program[name] = value; },
+    viewport(x,y,width,height) { viewport = [width,height]; },
+    drawArraysInstanced(mode,first,vertices,instances) {
+      if (program !== renderer.grass.p && program !== renderer.light.p) return;
+      draws[program === renderer.grass.p ? 'grass' : 'shadow'] = {
+        perTuft:instances / field.points.length, vertices, viewport,
+        width:program.widthScale, interval:program.interval
+      };
+    }
+  }, {get:(target,key) => target[key] ?? (key === key.toUpperCase() ? 1 : () => {})});
+  const renderer = new Renderer(gl);
+  // Fix opposite corners so the shadow bounds stay put as the interior fills.
+  field.points.push(0,field.target.length-1);
+  for (const count of [1200,6720,6780,13560,20280,27060,34020]) {
+    while (field.points.length < count) field.points.push(field.points.length-1);
+    draws = {};
+    renderer.draw(field,wind,w,h,true);
+    assert(draws.grass?.perTuft > 0 && draws.shadow?.perTuft > 0);
+    baseline ??= draws;
+    assert.deepEqual(draws,baseline,'render settings changed at ' + count + ' tufts');
+  }
+});
+
 test('the larger examples have connected foothills and distinct high points', () => {
   const a=launch();
   a.key('ArrowRight');
@@ -448,13 +480,15 @@ test('the larger examples have connected foothills and distinct high points', ()
   assert.equal(a.count,0);
 });
 
-test('slow frames lower rendering resolution without changing the stroke or the wind', () => {
+test('slow frames leave the drawing buffer, stroke and wind unchanged', () => {
   const a=launch({reduced:false});
   a.mouse('down',450,370);
   a.tick(300);
-  const {field,wind} = a.view, original=a.canvas.width;
+  const {field,wind} = a.view, original=a.canvas.width, height=a.canvas.height;
+  a.window.send('resize');
   a.tick(1200,40);
-  assert(a.canvas.width < original);
+  assert.equal(a.canvas.width,original);
+  assert.equal(a.canvas.height,height);
   assert.equal(a.view.field,field);
   assert.equal(a.view.wind,wind);
   a.mouse('up',450,370);

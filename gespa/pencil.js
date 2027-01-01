@@ -5,6 +5,10 @@
 class PencilRenderer {
   constructor(ctx) {
     this.ctx = ctx;
+    // Once planted, a tuft keeps its blades and their widths. Drawing in
+    // another corner must never change the density of the existing meadow.
+    this.count = 3;
+    this.widthScale = Math.sqrt(8 / this.count);
     // A fixed palette replaces thousands of Canvas gradient fills per frame.
     const mix = (a, b, t) => a + (b - a) * t;
     this.colors = new Uint32Array(64 * 64 + 3);
@@ -84,29 +88,31 @@ class PencilRenderer {
   }
 
   prepare(m) {
-    const total = m.points.length;
-    const count = clamp(Math.floor(13000 / total), 1, 7);
-    if (this.field !== m || this.count !== count) {
+    const { points, cols, rows } = m;
+    const stride = this.count * 8;
+    if (this.field !== m) {
       this.field = m;
-      this.count = count;
       this.size = 0;
       this.blades = new Float32Array(0);
+      this.cellAt = new Int32Array(cols * rows);
+      this.order = new Int32Array(cols * rows);
     }
-    const stride = count * 8;
+    const total = points.length;
     if (this.blades.length < total * stride) {
       const array = new Float32Array(stride * Math.ceil(total * 1.5));
       array.set(this.blades);
       this.blades = array;
     }
-    this.blades.set(m.makeRoots(this.size, count), this.size * stride);
-    this.size = total;
-    this.order = [];
-    // Thin very large fields without skipping entire rows of the grid.
-    const fraction = 13000 / total;
-    for (let i = 0; i < total; i++) {
-      if (fraction >= 1 || (Math.imul(m.points[i], 2654435761) >>> 0) < fraction * 4294967296) this.order.push(i);
+    this.blades.set(m.makeRoots(this.size, this.count), this.size * stride);
+    // Scan the grid in depth order. New roots can interleave with old
+    // ones, but their relative drawing order is independent of the stroke.
+    const cells = this.cellAt;
+    for (let i = this.size; i < total; i++) cells[points[i]] = i + 1;
+    let at = 0;
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i]) this.order[at++] = cells[i] - 1;
     }
-    this.order.sort((a, b) => m.points[a] - m.points[b]);
+    this.size = total;
   }
 
   shade(m) {
@@ -168,9 +174,10 @@ class PencilRenderer {
     this.pixels32.fill(0);
     const scaleX = width / w, scaleY = height / h;
     const r = this.blades;
-    const widthScale = Math.pow(8 * points.length / (this.order.length * this.count), .59);
+    const widthScale = this.widthScale;
     const air = wind.data, stride = wind.cols * 2;
-    for (const cell of this.order) {
+    for (let index = 0; index < this.size; index++) {
+      const cell = this.order[index];
       const k = 4 * points[cell];
       const growth = map[k+1], rise = map[k] * UP;
       if (growth < .01) continue;
@@ -201,7 +208,7 @@ class PencilRenderer {
         // tips from stretching when a gust folds a blade nearly flat.
         const force = Math.sqrt(dx*dx + dz*dz) || .0001;
         const half = (1 - Math.exp(-1.02 * force)) * (ear ? .98 : 1.36);
-        const angle = Math.min(1.54, 1.2 * half + .14 * Math.max(0, force - .7) + .28 * variation * fringe);
+        const angle = Math.min(1.54, 1.2 * half + .14 * Math.max(0, force - .7) + .28 * variation * fringe * smooth(0, .15, force));
         const chord = len * Math.sin(half) / half, reach = chord * Math.sin(angle) / force;
         const tipX = x + dx * reach;
         const tipY = y + DEPTH * dz * reach - UP * chord * Math.cos(angle);
