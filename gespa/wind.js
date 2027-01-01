@@ -122,7 +122,7 @@ class GespaWind {
     const width = s * (54 + 30 * Math.min(speed / 950, 1));
     // Free cursor sweeps reach farther across the grass. Keep each impulse
     // tied to the original width so short motions retain their strength.
-    const radius = hover ? width * 1.22 : width;
+    const radius = hover ? width * 1.83 : width;
     // Distribute the impulse by distance, independent of pointer event rate.
     const count = Math.min(100, Math.ceil(length / (22 * s)));
     const strength = (1 - Math.exp(-speed / 350)) * (2.55 - 1.72 * drag) * length / (count * width);

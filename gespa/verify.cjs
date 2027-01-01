@@ -414,7 +414,7 @@ test('hover widens the wake while drawing and touch retain their original reach'
   const hover = sweep('mouse',0);
   assert.deepEqual(sweep('touch',1),brush);
   assert.deepEqual(sweep('pen',0),hover);
-  assert(hover.radius > 1.15 * brush.radius && hover.radius < 1.3 * brush.radius);
+  assert.equal(hover.radius, 1.83 * brush.radius);
   assert.equal(hover.strength,brush.strength);
 });
 
