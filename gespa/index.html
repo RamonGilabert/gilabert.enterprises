@@ -36,14 +36,15 @@
     @media (prefers-reduced-motion:reduce) { body::before { transition:none } }
     canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none;
       cursor:url("./cross.svg") 11 11, crosshair }
+    html.landscape canvas { background:#20300e }
     output { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
   </style>
   <script defer src="./gestures.js?v=0f875955b20e"></script>
   <script defer src="./wind.js?v=202f93398ae2"></script>
-  <script defer src="./meadow.js?v=abae2b203579"></script>
+  <script defer src="./meadow.js?v=f2c4404d67a8"></script>
   <script defer src="./grass.js?v=5eb165db4731"></script>
   <script defer src="./pencil.js?v=3970e62d0ae3"></script>
-  <script defer src="./gespa.js?v=49b1505f3ebc"></script>
+  <script defer src="./gespa.js?v=3d611cc4980f"></script>
 </head>
 <body>
   <canvas role="application" aria-label="Gespa. Toca o arrossega per plantar herba. Torna a passar pel mateix lloc per fer un turó. Mou el cursor per fer vent. Prem B per alternar entre el cel blau i el fons blanc. Amb dos dits o amb les fletxes canvia de creació. Amb tres dits o amb la tecla S desa-la. Amb quatre dits o amb la tecla Suprimeix neteja el prat."></canvas>

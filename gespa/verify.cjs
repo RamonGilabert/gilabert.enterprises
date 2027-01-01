@@ -84,6 +84,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   return { store, tick, pointer, tap, key, mouse, output, canvas, window, document, animations,
     get view(){return view;}, get saved(){return JSON.parse(store.get('gespa.v1.creacions') || '[]');},
     get white(){return classes.has('white');}, get theme(){return theme.content;},
+    get landscape(){return classes.has('landscape');},
     get count(){return view.field.points.length;}, get pending(){return raf.size;},
     get height(){return Math.max(0,...view.field.points.map(i => view.field.map[4*i]));},
     get profile(){const f=view.field; return [f.seed,f.points.length,+this.height.toFixed(3)];},
@@ -466,18 +467,60 @@ test('filling a meadow keeps blade and shadow detail constant', () => {
   }
 });
 
-test('the larger examples have connected foothills and distinct high points', () => {
-  const a=launch();
-  a.key('ArrowRight');
-  const square = a.count;
-  a.key('ArrowRight');
-  assert(a.count > 1.65 * square && a.height > 180);
-  a.key('ArrowRight');
-  assert(a.height > 85);
-  a.key('ArrowRight');
-  assert(a.count > 2.5 * square && a.height > 160);
-  a.key('ArrowRight');
-  assert.equal(a.count,0);
+function checkLandscape(a) {
+  const {field, w, h} = a.view;
+  assert(a.landscape);
+  assert.equal(new Set(field.points).size, a.count, 'each tuft is planted once');
+  const x0 = Math.ceil(w / 12), z0 = Math.ceil(h / (12 * .64));
+  for (let z = -z0 - 1; z <= z0 + 9; z++) {
+    for (let x = -x0 - 4; x <= x0 + 4; x++) {
+      const cell = (z + field.halfZ) * field.cols + field.halfX + x;
+      assert(field.map[4 * cell + 1] >= .62, 'turf must cover the viewport and its edges');
+    }
+  }
+}
+
+test('every landscape fills wide and tall screens while retaining distinct hills', () => {
+  for (const [width, height] of [[1440,900],[320,690],[2560,900]]) {
+    const a = launch();
+    a.canvas.clientWidth = width;
+    a.canvas.clientHeight = height;
+    a.window.send('resize');
+    const peaks = [];
+    for (let i = 0; i < 4; i++) {
+      a.key('2');
+      checkLandscape(a);
+      peaks.push(a.height);
+    }
+    assert(peaks[0] < 50 && peaks[1] > 180 && peaks[2] > 85 && peaks[3] > 160);
+    a.key('2');
+    assert.equal(a.count, 0);
+    assert(!a.landscape);
+  }
+});
+
+test('full-screen framing survives edits, saves and undo without storing the generated field', () => {
+  const a = launch();
+  a.tap(2); a.tap(2);
+  const original = a.view.field.target.slice();
+  a.tap(1, 455, 410);
+  a.tap(3);
+  const {field} = a.view;
+  assert.equal(a.saved[0].strokes.length, 2);
+  assert.equal(a.saved[0].strokes[1].length, 1);
+  const b = launch({store:a.store});
+  b.tap(2);
+  checkLandscape(b);
+  assert.deepEqual(Array.from(b.view.field.target), Array.from(field.target));
+  b.tap(4);
+  assert(!b.landscape && !b.count);
+  b.key('z', {metaKey:true});
+  checkLandscape(b);
+  b.key('z', {metaKey:true});
+  assert.deepEqual(Array.from(b.view.field.target), Array.from(original));
+  b.key('z', {metaKey:true});
+  assert(!b.landscape && !b.count);
+  assert.equal(b.view.w, launch().view.w);
 });
 
 test('slow frames leave the drawing buffer, stroke and wind unchanged', () => {
@@ -515,7 +558,7 @@ test('neighbouring grass transfers pressure and gaps do not', () => {
   assert.equal(w.data[2*p+2],0);
 });
 
-test('narrow phones frame the bending edges of examples and saved strokes', () => {
+test('narrow phones still frame personal sketches without filling the margins', () => {
   const a = launch();
   a.mouse('down',95,370);
   a.mouse('move',805,370);
@@ -526,15 +569,13 @@ test('narrow phones frame the bending edges of examples and saved strokes', () =
   a.canvas.clientHeight = 690;
   a.window.send('resize');
   a.tick();
-  for (let i = 0; i < 5; i++) {
-    a.key('2');
-    const {field, w} = a.view;
-    assert(field.points.length);
-    // Outermost roots can lean beyond their patch in a gust.
-    for (const p of field.points) {
-      const x = 6 * Math.abs((p % field.cols) - field.halfX);
-      assert(x + 46 < w / 2, 'outer blades need room to move');
-    }
+  a.key('2');
+  const {field, w} = a.view;
+  assert(field.points.length && !a.landscape);
+  // Outermost roots can lean beyond their patch in a gust.
+  for (const p of field.points) {
+    const x = 6 * Math.abs((p % field.cols) - field.halfX);
+    assert(x + 46 < w / 2, 'outer blades need room to move');
   }
 });
 

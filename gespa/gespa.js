@@ -60,6 +60,18 @@
   }
 
   const presets = examples();
+  // The first stroke identifies a landscape even after saving or editing.
+  // The field beyond it is generated for the current view, never serialized.
+  const landscapes = presets.map((p, i) => ({
+    seed:p.seed, row:JSON.stringify(p.strokes[0]),
+    area:[150000, 265000, 236000, 306000][i],
+    // Move the view up the hillside so the crests clear the top edge.
+    offsetZ:i === 0 ? 0 : 108
+  }));
+  function landscapeFor(item) {
+    return landscapes.find(scene => scene.seed === item.seed &&
+      JSON.stringify(item.strokes[0]) === scene.row);
+  }
   // Keep unfinished drawings in this tab when editing a different creation.
   const sketches = [];
   function keepDraft() {
@@ -69,7 +81,7 @@
     if (draft.strokes.length && !saved.some(s => same(s, draft))) sketches.unshift(draft);
   }
   let draft = empty(), current = draft, saved = readSaved(), beforeClear;
-  let field, wind, renderer, gl, width, height, scale, stroke;
+  let field, wind, renderer, gl, width, height, scale, offsetZ, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry, brushDepth;
   let lastContact = -Infinity, pixelRatio;
@@ -118,10 +130,12 @@
     if (!raf && !lost && !document.hidden) raf = requestAnimationFrame(frame);
   }
 
-  function reset() {
+  function reset(scene = landscapeFor(current)) {
     field = new Meadow(width / scale, height / scale, current.seed);
-    for (const row of current.strokes) {
-      for (const p of row) field.stamp(...p);
+    offsetZ = scene?.offsetZ ?? 0;
+    for (let i = 0; i < current.strokes.length; i++) {
+      for (const [x, z, weight] of current.strokes[i]) field.stamp(x, z + offsetZ, weight);
+      if (!i && scene) field.extendMeadow();
     }
     field.step(0, true);
     lastContact = -Infinity;
@@ -149,6 +163,16 @@
   }
 
   function fit() {
+    const scene = landscapeFor(current);
+    document.documentElement.classList.toggle('landscape', !!scene);
+    if (scene) {
+      // Use the whole viewport. Wider screens reveal more of the ridge,
+      // taller ones reveal more of the foreground. Keep the camera still
+      // while painting, and bound the visible area on panoramic displays.
+      scale = Math.max(width / 930, height / 840, Math.sqrt(width * height / scene.area));
+      reset(scene);
+      return;
+    }
     scale = clamp(Math.min(width, height) / 740, .63, 1.4);
     // Keep the brush footprint, trailing leaves and shadow inside the frame.
     // Only reframe on a view change so the ground stays fixed while drawing.
@@ -208,11 +232,12 @@
   }
 
   function plant(x, z, weight) {
-    const ix = Math.round(x * 4) * .25, iz = Math.round(brushDepth(x, z) * 4) * .25;
+    // Keep the stroke in the original creation's coordinates.
+    const ix = Math.round(x * 4) * .25, iz = Math.round(brushDepth(x, z) * 4) * .25 - offsetZ;
     const prev = stroke[stroke.length - 1];
     if (prev && prev[0] === ix && prev[1] === iz) prev[2] = Math.round((prev[2] + weight) * 100) / 100;
     else stroke.push([ix, iz, weight]);
-    field.stamp(ix, iz, weight);
+    field.stamp(ix, iz + offsetZ, weight);
   }
 
   const ground = (x, y) => ({
@@ -311,7 +336,8 @@
   function undo() {
     if (current === draft && current.strokes.length) {
       current.strokes.pop();
-      reset();
+      if (current.strokes.length) reset();
+      else fit();
     } else if (beforeClear) {
       current = draft = { seed: beforeClear.seed, strokes:beforeClear.strokes.slice() };
       beforeClear = null;

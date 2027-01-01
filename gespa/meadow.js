@@ -104,14 +104,39 @@ class Meadow {
     };
   }
 
+  // Carry the meadow past the frame, including the roots of the tall
+  // foreground blades. World coordinates keep the light fixed on resize.
+  extendMeadow() {
+    const { cols, rows, target, points, left, right } = this;
+    const sunlight = this.sunlight = new Float32Array(target.length);
+    for (let j = 12; j < rows - 2; j++) {
+      left[j] = Math.min(left[j], 9);
+      right[j] = Math.max(right[j], cols - 10);
+      const z = j - this.halfZ;
+      for (let i = 9; i < cols - 9; i++) {
+        const x = i - this.halfX, p = j * cols + i;
+        const wave = Math.sin(.063 * x + .086 * z + this.seed + Math.sin(.088 * z));
+        const light = Math.cos(.103 * x - .054 * z + this.seed);
+        const bed = .38 + .046 * wave + .036 * light;
+        if (target[p] < .027) points.push(p);
+        target[p] = Math.max(target[p], bed);
+        sunlight[p] = .13 + .088 * wave + .046 * light - .095 * Math.tanh(.019 * (x + z));
+      }
+    }
+    this.lastX = this.lastZ = undefined;
+    this.changing = true;
+  }
+
   // A fresh tuft has a small footprint. As it rises, the next layer
   // spreads down the flanks instead of stacking on a fixed cylinder.
   stamp(x, z, weight) {
     const u = x / CELL + this.halfX, v = z / CELL + this.halfZ;
     // A held press is stored as one deposit. Integrate between the two
     // footprints so replay does not depend on how many frames it took.
+    const col = Math.round(u), row = Math.round(v);
     const base = x === this.lastX && z === this.lastZ ? this.lastLoad
-      : this.target[Math.round(v) * this.cols + Math.round(u)] || 0;
+      : col >= 0 && col < this.cols && row >= 0 && row < this.rows
+        ? this.target[row * this.cols + col] : 0;
     this.lastX = x;
     this.lastZ = z;
     this.lastLoad = base + weight;
@@ -119,6 +144,7 @@ class Meadow {
     const extent = after * Math.SQRT2;
     const x0 = Math.max(1, Math.ceil(u - extent)), x1 = Math.min(this.cols - 2, u + extent);
     const z0 = Math.max(1, Math.ceil(v - extent)), z1 = Math.min(this.rows - 2, v + extent);
+    if (x0 > x1 || z0 > z1) return;
     for (let j = z0; j <= z1; j++) {
       this.left[j] = Math.min(this.left[j], x0);
       this.right[j] = Math.max(this.right[j], x1);
@@ -220,7 +246,7 @@ class Meadow {
         const middle = map[k - 5 * stride - 36 + 1] || 0;
         const far = map[k - 9 * stride - 68 + 1] || 0;
         const light = .18 * (1 - upSun) + .13 * (1 - middle) + .17 * (1 - far);
-        map[k + 2] = clamp(.40 + .52 * front + light, 0, 1);
+        map[k + 2] = clamp(.40 + .52 * front + light + (this.sunlight?.[i] ?? 0), 0, 1);
 
         // Cache downhill and fringe directions once per cell for all blades.
         const u = map[k - 3] - map[k + 5], v = map[k - stride + 1] - map[k + stride + 1];
