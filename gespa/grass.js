@@ -133,10 +133,14 @@ void main() {
 
   // Near the perimeter the shorter outside leaves splay and drape over
   // the ground. In the centre they stand up against their neighbours.
-  if (fringe > 0.) {
+  if (fringe > 0. || earth.r > 5.) {
     vec2 du = 1. / vec2(textureSize(field, 0));
-    vec2 outer = vec2(texture(field, uv-vec2(du.x,0.)).g - texture(field, uv+vec2(du.x,0.)).g,
-                      texture(field, uv-vec2(0.,du.y)).g - texture(field, uv+vec2(0.,du.y)).g);
+    vec2 dx = texture(field, uv-vec2(du.x,0.)).rg - texture(field, uv+vec2(du.x,0.)).rg;
+    vec2 dz = texture(field, uv-vec2(0.,du.y)).rg - texture(field, uv+vec2(0.,du.y)).rg;
+    // On the slope roots tilt slightly downhill before the wind takes over.
+    vec2 slope = vec2(dx.r, dz.r) / 12.;
+    curl += .18 * smoothstep(5., 25., earth.r) * slope * inversesqrt(1. + dot(slope,slope));
+    vec2 outer = vec2(dx.g,dz.g);
     outer *= inversesqrt(dot(outer,outer) + .003);
     curl += fringe * (outer * (.29 + 1.72 * r + .53 * (vigor - .5)) + (trait.xy - vec2(.1,0.)) * 1.94);
     len *= 1. + fringe * (.82 * r + .64 * (vigor - .54) - .1);

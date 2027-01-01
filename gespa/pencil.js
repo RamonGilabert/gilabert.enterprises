@@ -110,6 +110,9 @@ class PencilRenderer {
       const fringe = 1 - smooth(.08, .67, growth);
       const ox = map[k-3] - map[k+5], oz = map[k+1-4*cols] - map[k+1+4*cols];
       const outward = fringe / Math.sqrt(ox*ox + oz*oz + .003);
+      const sx = (map[k-4] - map[k+4]) / (2 * CELL);
+      const sz = (map[k-4*cols] - map[k+4*cols]) / (2 * CELL);
+      const lean = .18 * smooth(5, 25, map[k]) / Math.sqrt(1 + sx*sx + sz*sz);
       for (let j = 0; j < this.count; j++) {
         const a = 8 * (cell * this.count + j);
         const x = r[a], y = r[a+1] * DEPTH - rise, variation = r[a+7];
@@ -123,8 +126,8 @@ class PencilRenderer {
         const wx = (air[n]*(1-fx)+air[n+2]*fx)*(1-fy) + (air[b]*(1-fx)+air[b+2]*fx)*fy;
         const wz = (air[n+1]*(1-fx)+air[n+3]*fx)*(1-fy) + (air[b+1]*(1-fx)+air[b+3]*fx)*fy;
         const sweep = outward * (.42 + 1.63 * variation);
-        const dx = r[a+4] * (1 + 1.94 * fringe) - .194 * fringe + ox * sweep + (1.28 + .34 * variation) * wx;
-        const dz = r[a+5] * (1 + 1.94 * fringe) + oz * sweep + (1.28 + .34 * variation) * wz;
+        const dx = r[a+4] * (1 + 1.94 * fringe) - .194 * fringe + ox * sweep + sx * lean + (1.28 + .34 * variation) * wx;
+        const dz = r[a+5] * (1 + 1.94 * fringe) + oz * sweep + sz * lean + (1.28 + .34 * variation) * wz;
         const ear = r[a+3] < 0;
         // Match a quadratic to the arc's end and midpoint. This keeps the
         // tips from stretching when a gust folds a blade nearly flat.

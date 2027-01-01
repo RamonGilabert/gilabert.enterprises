@@ -23,7 +23,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
     }
   }
   const window = new Target(), document = new Target();
-  const origin = { hidden:false }, output = { textContent:'' };
+  const output = { textContent:'' };
   const theme = { content:'' }, classes = new Set();
   const media = Object.assign(new Target(), { matches:reduced });
   const canvas = Object.assign(new Target(), {
@@ -40,7 +40,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   document.documentElement = { classList: {
     toggle(name,force) { if (force) classes.add(name); else classes.delete(name); }
   } };
-  document.querySelector = sel => ({canvas, output, '#origin':origin, 'meta[name="theme-color"]':theme})[sel];
+  document.querySelector = sel => ({canvas, output, 'meta[name="theme-color"]':theme})[sel];
   document.hidden = false;
   class GrassRenderer {
     draw(field,wind,w,h,dirty,sky) { view = { field, wind, w, h, dirty, sky }; }
@@ -81,7 +81,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   function mouse(phase,x,y) { pointer(phase,x,y,1,'mouse'); }
   function key(key,extra) { window.send('keydown',{key,...extra}); tick(); }
   tick();
-  return { store, tick, pointer, tap, key, mouse, origin, output, canvas, window, document, animations,
+  return { store, tick, pointer, tap, key, mouse, output, canvas, window, document, animations,
     get view(){return view;}, get saved(){return JSON.parse(store.get('gespa.v1.creacions') || '[]');},
     get white(){return classes.has('white');}, get theme(){return theme.content;},
     get count(){return view.field.points.length;}, get pending(){return raf.size;},
@@ -168,13 +168,18 @@ test('background works during a stroke even with storage disabled', () => {
   checkBackground(a,false);
 });
 
+test('the crosshair is a pointer cursor only', () => {
+  const html = read('index.html');
+  assert.match(html, /canvas\s*\{[^}]*cursor:[^}]*crosshair/);
+  assert.doesNotMatch(html, /<img\b[^>]*cross\.svg/);
+});
+
 test('blank canvas, tap to grow a patch, plant again to raise it', () => {
   const a = launch();
   assert.equal(a.count,0);
   assert.equal(a.pending,0);
   a.tap();
   assert(a.count>100);
-  assert(a.origin.hidden);
   const firstHeight = a.height;
   assert(firstHeight>0);
   a.tap();
@@ -252,6 +257,69 @@ test('holding grows in place and stops after release', () => {
   a.key('s');
   assert.equal(a.saved[0].strokes[0].length,1);
   assert(a.saved[0].strokes[0][0][2]>1);
+});
+
+function hillShape(a) {
+  const {field:f} = a.view;
+  let width = 0, slope = 0;
+  for (const p of f.points) {
+    const k = 4 * p, row = 4 * f.cols;
+    const dx = f.map[k + 4] - f.map[k - 4];
+    const dz = f.map[k + row] - f.map[k - row];
+    slope = Math.max(slope, Math.hypot(dx,dz) / 12);
+    width = Math.max(width, Math.abs(p % f.cols - f.halfX) * 12);
+  }
+  return {width, slope, height:a.height};
+}
+
+test('layering widens the foot of a hill and keeps its slopes rounded', () => {
+  const a = launch();
+  a.tap();
+  const tuft = hillShape(a);
+  for (let i = 1; i < 16; i++) a.tap();
+  const hill = hillShape(a);
+  assert(hill.height > 110);
+  assert(hill.width > 1.7 * tuft.width);
+  assert(hill.slope < 1.6);
+  a.key('s');
+  const centers = a.saved[0].strokes.map(row => row[0][1]);
+  assert(centers.every(z => z === centers[0]), 'the footprint should stay anchored');
+});
+
+test('tapping or holding the visible crest raises it without planting behind it', () => {
+  const a = launch();
+  for (let i = 0; i < 14; i++) a.tap();
+  const initial = a.height;
+  const y = 370 - initial * .768 - 24;
+  a.mouse('down',450,y);
+  a.tick(1000);
+  a.mouse('up',450,y);
+  a.tick();
+  assert(a.height > initial + 10);
+  a.key('s');
+  const rows = a.saved[0].strokes;
+  assert.equal(rows.at(-1).length,1);
+  assert(Math.abs(rows.at(-1)[0][1] - rows[0][0][1]) <= 6);
+  a.key('z',{metaKey:true});
+  assert.equal(a.height,initial);
+});
+
+test('holding raises the ground smoothly and the compact save replays the same hill', () => {
+  const a = launch();
+  a.mouse('down',417,378);
+  a.tick(520);
+  const heights = [];
+  for (let i=0; i<10; i++) { a.tick(40); heights.push(a.height); }
+  assert(heights.every((h,i) => !i || h > heights[i-1]));
+  a.tick(1800);
+  a.mouse('up',417,378);
+  a.key('s');
+  assert.equal(a.saved[0].strokes[0].length,1);
+  const b = launch({store:a.store});
+  b.key('ArrowRight');
+  assert.equal(a.count,b.count);
+  const f=a.view.field, g=b.view.field;
+  for (const i of f.points) assert(Math.abs(f.map[4*i] - g.map[4*i]) < .001);
 });
 
 test('one fast drag paints a continuous stroke and can be undone in one step', () => {

@@ -13,6 +13,14 @@ function smooth(lo, hi, a) {
   return f * f * (3 - 2 * f);
 }
 
+function brushRadius(load) {
+  return (RADIUS + 32 * Math.log1p(Math.max(0, load - 1) * .22)) / CELL;
+}
+
+function footprint(q) {
+  return q < 2 ? Math.exp(-2.08 * q) * (1 - smooth(.85, 2, q)) : 0;
+}
+
 function randomSequence(seed) {
   return () => {
     seed = (seed + 0x6D2B79F5) | 0;
@@ -36,21 +44,61 @@ class Meadow {
     this.changing = false;
   }
 
-  // The brush leaves a soft footprint. Accumulated deposits gradually raise
-  // the soil after the initial flush of grass, then broaden the slopes.
+  // A hill can be painted at its original footprint or up on the visible
+  // crown. Freeze the surface for one stroke so growth under a held brush
+  // cannot pull that brush along with it.
+  brushSurface() {
+    if (!this.points.length) return (x, z) => z;
+    const heights = this.surface ??= new Float32Array(this.target.length);
+    let tallest = 0;
+    for (const i of this.points) {
+      heights[i] = this.map[4 * i];
+      tallest = Math.max(tallest, heights[i]);
+    }
+    const reach = (tallest * UP + 48) / DEPTH;
+    return (x, z) => {
+      const col = Math.round(x / CELL) + this.halfX;
+      const last = Math.min(this.rows - 1, Math.floor((z + reach) / CELL) + this.halfZ);
+      let best = 0, crest = z;
+      for (let row = Math.ceil(z / CELL) + this.halfZ; row <= last; row++) {
+        const h = heights[row * this.cols + col];
+        if (h <= Math.max(10, best)) continue;
+        const depth = (row - this.halfZ) * CELL;
+        const above = (depth - z) * DEPTH - h * UP;
+        // The tips project slightly higher than their roots.
+        const score = h * (1 - smooth(30, 48, above));
+        if (score > best) { best = score; crest = depth; }
+      }
+      return crest - z < CELL ? z : z + (crest - z) * smooth(10, 30, best);
+    };
+  }
+
+  // A fresh tuft has a small footprint. As it rises, the next layer
+  // spreads down the flanks instead of stacking on a fixed cylinder.
   stamp(x, z, weight) {
     const u = x / CELL + this.halfX, v = z / CELL + this.halfZ;
-    const radius = RADIUS / CELL, extent = radius * 1.45;
+    // A held press is stored as one deposit. Integrate between the two
+    // footprints so replay does not depend on how many frames it took.
+    const base = x === this.lastX && z === this.lastZ ? this.lastLoad
+      : this.target[Math.round(v) * this.cols + Math.round(u)] || 0;
+    this.lastX = x;
+    this.lastZ = z;
+    this.lastLoad = base + weight;
+    const before = brushRadius(base), after = brushRadius(this.lastLoad);
+    const extent = after * Math.SQRT2;
     const x0 = Math.max(1, Math.ceil(u - extent)), x1 = Math.min(this.cols - 2, u + extent);
     const z0 = Math.max(1, Math.ceil(v - extent)), z1 = Math.min(this.rows - 2, v + extent);
     for (let j = z0; j <= z1; j++) {
-      const dz = (j - v) / radius;
+      const dz = j - v;
       for (let i = x0; i <= x1; i++) {
-        const dx = (i - u) / radius, q = dx * dx + dz * dz;
+        const dx = i - u, distance = dx * dx + dz * dz;
+        const q = distance / (after * after);
         if (q >= 2) continue;
         const index = j * this.cols + i;
         const m = this.target[index];
-        this.target[index] += weight * Math.exp(-2.08 * q) * (1 - smooth(0.85, 2, q));
+        const cover = footprint(q);
+        const spread = before === after || !base ? 0 : base * (cover - footprint(distance / (before * before)));
+        this.target[index] += weight * cover + spread;
         if (m < .027 && this.target[index] >= .027) this.points.push(index);
       }
     }
@@ -71,7 +119,7 @@ class Meadow {
         this.changing = true;
       }
       const m = mass[i];
-      map[4 * i] = 88 * Math.log1p(.218 * m * m / (2.4 + m));
+      map[4 * i] = 56 * Math.log1p(.66 * m * m / (4 + m));
       map[4 * i + 1] = Math.pow(smooth(.028, .50, m), .52);
       map[4 * i + 3] = smooth(.01, .17, m);
     }

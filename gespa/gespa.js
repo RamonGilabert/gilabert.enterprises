@@ -3,7 +3,6 @@
 (() => {
   let canvas = document.querySelector('canvas');
   const status = document.querySelector('output');
-  const origin = document.querySelector('#origin');
   const theme = document.querySelector('meta[name="theme-color"]');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const storageKey = 'gespa.v1.creacions';
@@ -54,7 +53,7 @@
   let draft = empty(), current = draft, saved = readSaved(), beforeClear;
   let field, wind, renderer, gl, width, height, scale, dpr, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
-  let lastDeposit, holdUntil, carry;
+  let lastDeposit, holdUntil, carry, brushDepth;
 
   // The background belongs to the view, so saved plantings work against either one.
   let sky = true;
@@ -139,14 +138,18 @@
 
     // Overlapping strokes can put the crest well above the original brush.
     // Measure the actual raised profile, including the height of its canopy.
-    let top = 0;
+    let top = 0, side = 0, bottom = 0;
     for (const p of field.points) {
+      const x = (p % field.cols - field.halfX) * CELL;
       const z = (Math.floor(p / field.cols) - field.halfZ) * CELL;
       const rise = field.map[4 * p] * UP;
+      side = Math.max(side, Math.abs(x) + 54);
+      bottom = Math.max(bottom, z * DEPTH + 42);
       top = Math.max(top, rise - z * DEPTH + 110 + 28 * field.map[4 * p + 1]);
     }
-    if (scale > minScale && top * scale > height / 2) {
-      scale = Math.max(minScale, height / (2 * top));
+    const extent = Math.max(top, bottom);
+    if (scale > minScale && (extent * scale > height / 2 || side * scale > width / 2)) {
+      scale = Math.max(minScale, Math.min(height / (2 * extent), width / (2 * side)));
       reset();
     }
   }
@@ -157,9 +160,11 @@
     if (!gl && lastFrame && now - lastFrame < 32) return schedule();
     const dt = lastFrame ? clamp((now - lastFrame) * .001, .001, .065) : 1 / 60;
     lastFrame = now;
-    if (stroke && now >= holdUntil) {
-      plant(lastDeposit.x, lastDeposit.z, .78);
-      holdUntil = now + 195;
+    if (stroke && now >= holdUntil + 10) {
+      // Integrate the time held so a slow display and a fast one grow alike.
+      const ticks = Math.floor(Math.min(125, now - holdUntil) / 10);
+      plant(lastDeposit.x, lastDeposit.z, ticks * .04);
+      holdUntil += ticks * 10;
     }
     const dirty = field.step(dt, reduced.matches);
     if (field.points.length) wind.step(dt);
@@ -169,7 +174,7 @@
   }
 
   function plant(x, z, weight) {
-    const ix = Math.round(x * 4) * .25, iz = Math.round(z * 4) * .25;
+    const ix = Math.round(x * 4) * .25, iz = Math.round(brushDepth(x, z) * 4) * .25;
     const prev = stroke[stroke.length - 1];
     if (prev && prev[0] === ix && prev[1] === iz) prev[2] = Math.round((prev[2] + weight) * 100) / 100;
     else stroke.push([ix, iz, weight]);
@@ -182,7 +187,6 @@
   });
 
   function start(x, y) {
-    origin.hidden = true;
     if (current !== draft) {
       // Edits are made to a copy. Saved creations are immutable.
       keepDraft();
@@ -192,10 +196,11 @@
     beforeClear = null;
     stroke = [];
     draft.strokes.push(stroke);
+    brushDepth = field.brushSurface();
     lastDeposit = ground(x, y);
     carry = 0;
     plant(lastDeposit.x, lastDeposit.z, 1);
-    holdUntil = performance.now() + 370;
+    holdUntil = performance.now() + 270;
     schedule();
   }
 
@@ -208,7 +213,7 @@
     const spacing = RADIUS * .39;
     for (let d = spacing - carry; d <= length; d += spacing) {
       plant(lastDeposit.x + d * dx / length, lastDeposit.z + d * dz / length, .46);
-      holdUntil = performance.now() + 335;
+      holdUntil = performance.now() + 270;
     }
     carry = (carry + length) % spacing;
     lastDeposit = next;
@@ -220,7 +225,6 @@
   }
 
   function reveal() {
-    origin.hidden = true;
     fit();
     if (!reduced.matches) canvas.animate([{ opacity:.08 }, { opacity:1 }], {duration:260, easing:'ease-out'});
   }
@@ -281,15 +285,11 @@
   }
 
   function air(e) {
-    origin.hidden = true;
     if (!e.isPrimary || !field.points.length) return;
     wind.move(e.clientX, e.clientY, e.timeStamp);
     wakeUntil = performance.now() + 1900;
     schedule();
   }
-  canvas.addEventListener('pointerenter', e => {
-    if (e.pointerType === 'mouse') origin.hidden = true;
-  });
   canvas.addEventListener('pointerdown', air);
   canvas.addEventListener('pointermove', air);
   for (const name of ['pointercancel', 'pointerleave', 'pointerup']) {
