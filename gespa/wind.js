@@ -105,7 +105,7 @@ class GespaWind {
     }
   }
 
-  move(x, y, time = performance.now()) {
+  move(x, y, time = performance.now(), hover = false) {
     const p = this.last;
     if (!p) {
       this.last = { x, y, time };
@@ -119,10 +119,13 @@ class GespaWind {
     const seconds = Math.max(.003, Math.min(.08, (time - p.time) / 1000));
     const speed = length / (s * seconds);
     const drag = Math.min(.62, 430 / speed);
-    const radius = s * (54 + 30 * Math.min(speed / 950, 1));
+    const width = s * (54 + 30 * Math.min(speed / 950, 1));
+    // Free cursor sweeps reach farther across the grass. Keep each impulse
+    // tied to the original width so short motions retain their strength.
+    const radius = hover ? width * 1.22 : width;
     // Distribute the impulse by distance, independent of pointer event rate.
     const count = Math.min(100, Math.ceil(length / (22 * s)));
-    const strength = (1 - Math.exp(-speed / 350)) * (2.55 - 1.72 * drag) * length / (count * radius);
+    const strength = (1 - Math.exp(-speed / 350)) * (2.55 - 1.72 * drag) * length / (count * width);
     for (let i = 0; i < count; ++i) {
       const t = (i + .5) / count;
       this.parcels.push({

@@ -396,6 +396,28 @@ test('one fast drag paints a continuous stroke and can be undone in one step', (
   assert.equal(a.count,0);
 });
 
+test('hover widens the wake while drawing and touch retain their original reach', () => {
+  const page = openPage();
+  const w = page.view.wind;
+  function sweep(pointerType, buttons) {
+    w.leave();
+    w.parcels.length = 0;
+    for (const x of [300,340,340]) {
+      page.canvas.send('pointermove', {pointerType,buttons,isPrimary:true,clientX:x,clientY:370});
+      page.tick(40);
+    }
+    const {radius,strength} = w.parcels[0];
+    assert.equal(w.parcels.length,2,'a resting pointer adds no wind');
+    return {radius,strength};
+  }
+  const brush = sweep('mouse',1);
+  const hover = sweep('mouse',0);
+  assert.deepEqual(sweep('touch',1),brush);
+  assert.deepEqual(sweep('pen',0),hover);
+  assert(hover.radius > 1.15 * brush.radius && hover.radius < 1.3 * brush.radius);
+  assert.equal(hover.strength,brush.strength);
+});
+
 test('mouse hover produces wind without planting; reduced motion settles', () => {
   const a = launch();
   a.tap();

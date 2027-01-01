@@ -390,7 +390,8 @@
   function air(e) {
     if (!e.isPrimary || !field.points.length) return;
     if (e.type === 'pointerdown' && e.pointerType !== 'mouse') wind.leave();
-    wind.move(e.clientX, e.clientY, e.timeStamp);
+    const hover = e.type === 'pointermove' && e.pointerType !== 'touch' && !e.buttons;
+    wind.move(e.clientX, e.clientY, e.timeStamp, hover);
     wakeUntil = performance.now() + 1900;
     schedule();
   }
