@@ -324,23 +324,36 @@ class GrassRenderer {
       this.front = Math.max(this.front, z);
     }
     const grow = total > this.capacity;
-    if (grow) this.capacity = Math.max(1024, Math.ceil(total * 1.65));
-    const append = (buffer, name, data, size) => {
+    // A filled field already occupies nearly the entire grid. Reserve its
+    // bounds on the GPU once and skip the second copy in JS memory.
+    const full = Number.isFinite(m.fillFrom);
+    if (grow) this.capacity = full ? m.target.length : Math.max(1024, Math.ceil(total * 1.65));
+    const append = (buffer, name, data, size, stems = false) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      const start = size * (stems ? m.bladeCount(this.count, density) : this.count);
+      if (full) {
+        if (grow) {
+          const count = stems ? m.bladeCount(this.capacity, density) : this.capacity;
+          gl.bufferData(gl.ARRAY_BUFFER, 4 * size * count, gl.DYNAMIC_DRAW);
+          this[name] = null;
+        }
+        gl.bufferSubData(gl.ARRAY_BUFFER, 4 * start, data);
+        return;
+      }
       if (grow) {
-        const array = new Float32Array(this.capacity * size);
-        if (this.count) array.set(this[name].subarray(0, this.count * size));
+        const array = new Float32Array(this.capacity * size * (stems ? density : 1));
+        if (this.count) array.set(this[name].subarray(0, start));
         this[name] = array;
-        array.set(data, this.count * size);
+        array.set(data, start);
         gl.bufferData(gl.ARRAY_BUFFER, array, gl.DYNAMIC_DRAW);
       } else {
-        this[name].set(data, this.count * size);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 4 * this.count * size, data);
+        this[name].set(data, start);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 4 * start, data);
       }
     };
     append(this.cells, 'centers', added, 2);
     const roots = m.makeRoots(this.count, density);
-    append(this.blades, 'roots', roots, 8 * density);
+    append(this.blades, 'roots', roots, 8, true);
 
     // Pair each blade with another in its tuft once, when it sprouts.
     // Store their separation and difference in compliance, never search
@@ -358,7 +371,7 @@ class GrassRenderer {
       contacts[k+2] = contacts[k+6] = gap;
       contacts[k+3] = delta; contacts[k+7] = -delta;
     }
-    append(this.contacts, 'pairs', contacts, 4 * density);
+    append(this.contacts, 'pairs', contacts, 4, true);
     this.count = total;
   }
 
@@ -432,7 +445,7 @@ class GrassRenderer {
       gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride * 4, offset * 4);
       gl.vertexAttribDivisor(slot, 1);
     };
-    // Every tuft keeps its original six blades, widths and arc segments.
+    // Every tuft keeps its original blades, widths and arc segments.
     // Only the filtered sunlight pass samples a subset of each tuft.
     const blades = (program, stride, steps, width) => {
       use(program);
@@ -444,7 +457,7 @@ class GrassRenderer {
       gl.uniform1f(program.widthScale, width);
       if (program === this.grass) gl.uniform1f(program.interval, 1 / steps);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, steps * 2 + 2,
-        Math.ceil(this.count * this.density / stride));
+        Math.ceil(m.bladeCount(this.count, this.density) / stride));
     };
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);

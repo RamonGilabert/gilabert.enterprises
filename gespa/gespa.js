@@ -62,15 +62,9 @@
   const presets = examples();
   // The first stroke identifies a landscape even after saving or editing.
   // The field beyond it is generated for the current view, never serialized.
-  const landscapes = presets.map((p, i) => ({
-    seed:p.seed, row:JSON.stringify(p.strokes[0]),
-    area:[150000, 265000, 236000, 306000][i],
-    // Move the view up the hillside so the crests clear the top edge.
-    offsetZ:i === 0 ? 0 : 108
-  }));
   function landscapeFor(item) {
-    return landscapes.find(scene => scene.seed === item.seed &&
-      JSON.stringify(item.strokes[0]) === scene.row);
+    return presets.find(p => p.seed === item.seed && (p.strokes[0] === item.strokes[0] ||
+      JSON.stringify(p.strokes[0]) === JSON.stringify(item.strokes[0])));
   }
   // Keep unfinished drawings in this tab when editing a different creation.
   const sketches = [];
@@ -81,7 +75,7 @@
     if (draft.strokes.length && !saved.some(s => same(s, draft))) sketches.unshift(draft);
   }
   let draft = empty(), current = draft, saved = readSaved(), beforeClear;
-  let field, wind, renderer, gl, width, height, scale, offsetZ, stroke;
+  let field, wind, renderer, gl, width, height, scale, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry, brushDepth;
   let lastContact = -Infinity, pixelRatio;
@@ -130,14 +124,25 @@
     if (!raf && !lost && !document.hidden) raf = requestAnimationFrame(frame);
   }
 
-  function reset(scene = landscapeFor(current)) {
-    field = new Meadow(width / scale, height / scale, current.seed);
-    offsetZ = scene?.offsetZ ?? 0;
-    for (let i = 0; i < current.strokes.length; i++) {
-      for (const [x, z, weight] of current.strokes[i]) field.stamp(x, z + offsetZ, weight);
-      if (!i && scene) field.extendMeadow();
+  function planting(item) {
+    const m = new Meadow(width / scale, height / scale, item.seed);
+    for (const row of item.strokes) {
+      for (const p of row) m.stamp(...p);
     }
-    field.step(0, true);
+    m.step(0, true);
+    return m;
+  }
+
+  function reset(base) {
+    const scene = landscapeFor(current);
+    field = base || planting(scene || current);
+    if (scene) {
+      field.extendMeadow();
+      for (let i = 1; i < current.strokes.length; i++) {
+        for (const p of current.strokes[i]) field.stamp(...p);
+      }
+      field.step(0, true);
+    }
     lastContact = -Infinity;
     lastFrame = 0;
     schedule();
@@ -165,44 +170,40 @@
   function fit() {
     const scene = landscapeFor(current);
     document.documentElement.classList.toggle('landscape', !!scene);
-    if (scene) {
-      // Use the whole viewport. Wider screens reveal more of the ridge,
-      // taller ones reveal more of the foreground. Keep the camera still
-      // while painting, and bound the visible area on panoramic displays.
-      scale = Math.max(width / 930, height / 840, Math.sqrt(width * height / scene.area));
-      reset(scene);
-      return;
-    }
+    // Frame the original planting first. Filling the margins or editing
+    // the surrounding grass must never move the camera or resize a blade.
+    const subject = scene || current;
     scale = clamp(Math.min(width, height) / 740, .63, 1.4);
     // Keep the brush footprint, trailing leaves and shadow inside the frame.
     // Only reframe on a view change so the ground stays fixed while drawing.
     const reach = RADIUS * 2.1;
     const minScale = Math.max(width, height) / 6000;
-    for (const row of current.strokes) {
+    for (const row of subject.strokes) {
       for (const [x, z] of row) {
         scale = Math.min(scale, width / (2 * (Math.abs(x) + reach)),
           height / (2 * (Math.abs(z * DEPTH) + RADIUS * 1.5)));
       }
     }
     scale = Math.max(minScale, scale);
-    reset();
+    let base = planting(subject);
 
     // Overlapping strokes can put the crest well above the original brush.
     // Measure the actual raised profile, including the height of its canopy.
     let top = 0, side = 0, bottom = 0;
-    for (const p of field.points) {
-      const x = (p % field.cols - field.halfX) * CELL;
-      const z = (Math.floor(p / field.cols) - field.halfZ) * CELL;
-      const rise = field.map[4 * p] * UP;
+    for (const p of base.points) {
+      const x = (p % base.cols - base.halfX) * CELL;
+      const z = (Math.floor(p / base.cols) - base.halfZ) * CELL;
+      const rise = base.map[4 * p] * UP;
       side = Math.max(side, Math.abs(x) + 54);
       bottom = Math.max(bottom, z * DEPTH + 42);
-      top = Math.max(top, rise - z * DEPTH + 110 + 28 * field.map[4 * p + 1]);
+      top = Math.max(top, rise - z * DEPTH + 110 + 28 * base.map[4 * p + 1]);
     }
     const extent = Math.max(top, bottom);
     if (scale > minScale && (extent * scale > height / 2 || side * scale > width / 2)) {
       scale = Math.max(minScale, Math.min(height / (2 * extent), width / (2 * side)));
-      reset();
+      base = null;
     }
+    reset(base);
   }
 
   function frame(now) {
@@ -232,12 +233,11 @@
   }
 
   function plant(x, z, weight) {
-    // Keep the stroke in the original creation's coordinates.
-    const ix = Math.round(x * 4) * .25, iz = Math.round(brushDepth(x, z) * 4) * .25 - offsetZ;
+    const ix = Math.round(x * 4) * .25, iz = Math.round(brushDepth(x, z) * 4) * .25;
     const prev = stroke[stroke.length - 1];
     if (prev && prev[0] === ix && prev[1] === iz) prev[2] = Math.round((prev[2] + weight) * 100) / 100;
     else stroke.push([ix, iz, weight]);
-    field.stamp(ix, iz + offsetZ, weight);
+    field.stamp(ix, iz, weight);
   }
 
   const ground = (x, y) => ({

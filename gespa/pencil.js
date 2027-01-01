@@ -89,7 +89,6 @@ class PencilRenderer {
 
   prepare(m) {
     const { points, cols, rows } = m;
-    const stride = this.count * 8;
     if (this.field !== m) {
       this.field = m;
       this.size = 0;
@@ -98,12 +97,19 @@ class PencilRenderer {
       this.order = new Int32Array(cols * rows);
     }
     const total = points.length;
-    if (this.blades.length < total * stride) {
-      const array = new Float32Array(stride * Math.ceil(total * 1.5));
-      array.set(this.blades);
-      this.blades = array;
+    const roots = m.makeRoots(this.size, this.count);
+    if (!this.size && Number.isFinite(m.fillFrom)) {
+      this.blades = roots;
+    } else {
+      const offset = 8 * m.bladeCount(this.size, this.count);
+      if (this.blades.length < offset + roots.length) {
+        const capacity = Math.min(cols * rows, Math.ceil(total * 1.5));
+        const array = new Float32Array(8 * m.bladeCount(capacity, this.count));
+        array.set(this.blades);
+        this.blades = array;
+      }
+      this.blades.set(roots, offset);
     }
-    this.blades.set(m.makeRoots(this.size, this.count), this.size * stride);
     // Scan the grid in depth order. New roots can interleave with old
     // ones, but their relative drawing order is independent of the stroke.
     const cells = this.cellAt;
@@ -188,8 +194,8 @@ class PencilRenderer {
       const sx = (map[k-4] - map[k+4]) / (2 * CELL);
       const sz = (map[k-4*cols] - map[k+4*cols]) / (2 * CELL);
       const lean = .18 * smooth(5, 25, map[k]) / Math.sqrt(1 + sx*sx + sz*sz);
-      for (let j = 0; j < this.count; j++) {
-        const a = 8 * (cell * this.count + j);
+      const first = m.bladeCount(cell, this.count), end = m.bladeCount(cell + 1, this.count);
+      for (let a = 8 * first; a < 8 * end; a += 8) {
         const x = r[a], y = r[a+1] * DEPTH - rise, variation = r[a+7];
         const t = smooth(.006, .185, growth - .105 * variation);
         const len = t * r[a+2] * (.32 + .68 * growth) * (1 + fringe * (.88 * variation - .16));

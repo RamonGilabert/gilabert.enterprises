@@ -54,6 +54,7 @@ class Meadow {
     this.map = new Float32Array(this.target.length * 4);
     this.normals = new Uint8Array(this.map.length).fill(127);
     this.points = [];
+    this.fillFrom = Infinity;
     // Each row tracks only the unsettled part of the brush trail.
     this.left = new Int32Array(this.rows).fill(this.cols);
     this.right = new Int32Array(this.rows);
@@ -108,10 +109,13 @@ class Meadow {
   // foreground blades. World coordinates keep the light fixed on resize.
   extendMeadow() {
     const { cols, rows, target, points, left, right } = this;
+    this.fillFrom = points.length;
     const sunlight = this.sunlight = new Float32Array(target.length);
     for (let j = 12; j < rows - 2; j++) {
       left[j] = Math.min(left[j], 9);
       right[j] = Math.max(right[j], cols - 10);
+      // Re-light the original hills as well as the newly filled margins.
+      this.shadeRow(j, 9, cols - 10);
       const z = j - this.halfZ;
       for (let i = 9; i < cols - 9; i++) {
         const x = i - this.halfX, p = j * cols + i;
@@ -262,11 +266,17 @@ class Meadow {
     return true;
   }
 
-  // Generate in a repeatable order. At very high coverage, keep the same
-  // leading blades in each tuft and let them grow a little wider.
+  // Keep every original tuft. The continuous ground cover beyond those
+  // tufts uses one pair of stems per cell (one stem on Canvas). The split
+  // stays fixed when drawing, regardless of frame rate or meadow size.
+  bladeCount(n, blades) {
+    const original = Math.min(n, this.fillFrom);
+    return original * blades + (n - original) * Math.ceil(blades / 3);
+  }
+
   makeRoots(from, blades) {
     const { points, cols } = this;
-    const data = new Float32Array((points.length - from) * blades * 8);
+    const data = new Float32Array((this.bladeCount(points.length, blades) - this.bladeCount(from, blades)) * 8);
     let at = 0;
     for (let n = from; n < points.length; n++) {
       const index = points[n];
@@ -283,15 +293,17 @@ class Meadow {
       const away = .245 * Math.sin(iz * .31 - ix * .24 + wave * 1.85);
       const length = (86 + 18 * wave) * (.88 + .24 * rand());
       const tint = .5 + .32 * wave + (rand() - .5) * .12;
-      for (let j = 0; j < blades; j++) {
+      const fill = n >= this.fillFrom;
+      const count = fill ? Math.ceil(blades / 3) : blades;
+      for (let j = 0; j < count; j++) {
         const angle = rand() * Math.PI * 2;
         const spread = Math.sqrt(rand());
         const px = Math.cos(angle) * spread, pz = Math.sin(angle) * spread;
-        const head = rand() < .00091;
+        const head = rand() < (fill ? .00273 : .00091);
         data[at++] = x + px * 4.4;
         data[at++] = z + pz * 4.4;
         data[at++] = length * (head ? 1.32 + rand() * .31 : .61 + .53 * rand());
-        data[at++] = head ? -1 : .82 + rand() * 1.28;
+        data[at++] = head ? -1 : (.82 + rand() * 1.28) * (fill ? 1.35 : 1);
         data[at++] = lean + .33 * px + .096 * (rand() - .5);
         data[at++] = away + .38 * pz + .094 * (rand() - .5);
         data[at++] = tint + (rand() - .5) * .22;

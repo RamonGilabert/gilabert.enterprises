@@ -86,7 +86,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
     get white(){return classes.has('white');}, get theme(){return theme.content;},
     get landscape(){return classes.has('landscape');},
     get count(){return view.field.points.length;}, get pending(){return raf.size;},
-    get height(){return Math.max(0,...view.field.points.map(i => view.field.map[4*i]));},
+    get height(){return view.field.points.reduce((peak,i) => Math.max(peak,view.field.map[4*i]), 0);},
     get profile(){const f=view.field; return [f.seed,f.points.length,+this.height.toFixed(3)];},
   };
 }
@@ -467,6 +467,26 @@ test('filling a meadow keeps blade and shadow detail constant', () => {
   }
 });
 
+test('grass added at the edges preserves every original stem and its stroke coordinates', () => {
+  const {field} = launch().view;
+  field.stamp(18,36,2.5);
+  field.step(0,true);
+  const original = [3,6].map(n => field.makeRoots(0,n));
+  const planted = field.points.length;
+  field.extendMeadow();
+  field.step(0,true);
+  const before = field.points.length;
+  assert(before > planted);
+  field.stamp(field.halfX * 6 - 30, 0, 1);
+  assert(field.points.length > before);
+  for (const [index,n] of [3,6].entries()) {
+    const roots = field.makeRoots(0,n);
+    assert.equal(roots.length, 8 * (planted*n + (field.points.length - planted)*n/3));
+    assert.deepEqual(roots.subarray(0,original[index].length),original[index]);
+    assert.deepEqual(roots.subarray(8*field.bladeCount(before,n)),field.makeRoots(before,n));
+  }
+});
+
 function checkLandscape(a) {
   const {field, w, h} = a.view;
   assert(a.landscape);
@@ -480,8 +500,10 @@ function checkLandscape(a) {
   }
 }
 
-test('every landscape fills wide and tall screens while retaining distinct hills', () => {
-  for (const [width, height] of [[1440,900],[320,690],[2560,900]]) {
+test('fill the margins without zooming or moving the original hills', () => {
+  // Footprints including the original brush and canopy margins.
+  const bounds = [[705.6,525.28], [933.6,644.4605], [696,629.7799], [1197.6,682.2619]];
+  for (const [width, height] of [[1280,720],[390,844],[844,390],[2560,900]]) {
     const a = launch();
     a.canvas.clientWidth = width;
     a.canvas.clientHeight = height;
@@ -490,6 +512,16 @@ test('every landscape fills wide and tall screens while retaining distinct hills
     for (let i = 0; i < 4; i++) {
       a.key('2');
       checkLandscape(a);
+      const [span, rise] = bounds[i];
+      const natural = Math.max(.63, Math.min(1.4, Math.min(width,height) / 740));
+      const expected = Math.min(natural, width / span, height / rise);
+      assert(Math.abs(width / a.view.w - expected) < 1e-6);
+      assert(Math.abs(height / a.view.h - expected) < 1e-6);
+      if (i === 1) {
+        const m = a.view.field;
+        const summit = (m.halfZ + 7) * m.cols + m.halfX - 22;
+        assert(m.map[4 * summit] > 180, 'ridge still occupies its original coordinates');
+      }
       peaks.push(a.height);
     }
     assert(peaks[0] < 50 && peaks[1] > 180 && peaks[2] > 85 && peaks[3] > 160);
