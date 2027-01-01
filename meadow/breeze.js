@@ -269,7 +269,7 @@ class GespaWind {
 class Sward {
   constructor(){
     this.step=24;
-    this.seed=31;
+    this.regions=[];
     this.revision=0;
   }
   // Read the same four texels as the GPU, including half-texel offsets.
@@ -283,8 +283,20 @@ class Sward {
   // Project onto the surface at pointer-down. Later dabs in a stroke
   // shouldn't slide downhill as earlier dabs raise the ground.
   brushSurface(){
-    const frozen={x:this.x,z:this.z,w:this.w,h:this.h,step:this.step,field:this.field.slice()};
-    const height=this.elevation.bind(frozen);
+    // Only height participates in picking. Reuse this array on the next
+    // stroke instead of copying four channels for every pointer down.
+    const {x,z,w,h,step,field}=this;
+    const samples=this.snapshot??=new Float32Array(w*h);
+    const {x0,x1,z0,z1}=this.bounds;
+    for(let j=(z0-z)*step;j<(z1-z)*step;j++){
+      for(let i=j*w+(x0-x)*step,end=j*w+(x1-x)*step;i<end;i++)samples[i]=field[i*4];
+    }
+    const height=(u,v)=>{
+      const i=Math.max(0,Math.min(w-1.001,(u-x)*step-.5));
+      const j=Math.max(0,Math.min(h-1.001,(v-z)*step-.5));
+      const p=(j|0)*w+(i|0),q=p+w,s=i%1,t=j%1;
+      return (samples[p]*(1-s)+samples[p+1]*s)*(1-t)+(samples[q]*(1-s)+samples[q+1]*s)*t;
+    };
     return (x,y)=>{
       const z0=2*y+.115;
       let front=1.75;
@@ -296,21 +308,73 @@ class Sward {
       return z0;
     };
   }
-  fit(view) {
-    const {px,py,u,width,height}=view, k=this.step;
-    const loX=Math.floor(-px/u)-1,hiX=Math.ceil((width-px)/u)+1;
-    const loZ=Math.floor(-2*py/u)-1,hiZ=Math.ceil(2*(height-py)/u)+2;
-    if(this.base && this.x<=loX && this.z<=loZ && this.x+this.w/k>=hiX && this.z+this.h/k>=hiZ &&
-       this.w*this.h<4*k*k*(hiX-loX+4)*(hiZ-loZ+4)) return false;
-    this.x=loX-1;this.z=loZ-1;
-    const nx=this.w=(hiX-loX+2)*k, nz=this.h=(hiZ-loZ+2)*k;
-    const a=this.base=new Float32Array(nx*nz*4);
-    const {sin,cos,tanh}=Math;
-    for(let j=0,p=0;j<nz;j++){
+  // Reserve enough space for an ordinary zoom gesture. Only evaluate the
+  // visible part now, then grow by strips. Panning off the reserved area
+  // recentres the cache. Samples remain pinned to the same world lattice.
+  fit(view){
+    const {px,py,u,width,height,unit=u}=view,k=this.step;
+    const x0=Math.floor(-px/u)-1,x1=Math.ceil((width-px)/u)+1;
+    const z0=Math.floor(-2*py/u)-1,z1=Math.ceil(2*(height-py)/u)+3;
+    let old=this.bounds;
+    if(old&&old.x0<=x0&&old.x1>=x1&&old.z0<=z0&&old.z1>=z1)return [];
+    const slotsX=Math.ceil(width/(.45*unit))+10;
+    const slotsZ=Math.ceil(2*height/(.45*unit))+12;
+    const inside=old&&x0>=this.x&&x1<=this.x+this.w/k&&z0>=this.z&&z1<=this.z+this.h/k;
+    if(!inside){
+      const w=Math.max(x1-x0+4,slotsX),h=Math.max(z1-z0+4,slotsZ);
+      const x=Math.floor((x0+x1-w)*.5),z=Math.floor((z0+z1-h)*.5);
+      if(old&&this.w===w*k&&this.h===h*k){
+        // Slide the overlapping world samples in place. Ignore wrapped
+        // row ends and grow only the new strips when crossing an edge.
+        const delta=((z-this.z)*this.w+x-this.x)*k;
+        const to=Math.max(0,-delta),from=Math.max(0,delta);
+        old={x0:Math.max(old.x0,x),x1:Math.min(old.x1,x+w),
+             z0:Math.max(old.z0,z),z1:Math.min(old.z1,z+h)};
+        if(old.x0<old.x1&&old.z0<old.z1){
+          this.base.copyWithin(to*4,from*4);
+          this.field.copyWithin(to*4,from*4);
+          this.depth.copyWithin(to,from);
+          this.rough.copyWithin(to,from);
+        }else old=null;
+      }else{
+        old=null;
+        const count=(this.w=w*k)*(this.h=h*k);
+        this.base=new Float32Array(count*4);
+        this.field=new Float32Array(count*4);
+        this.depth=new Float32Array(count);
+        this.rough=new Float32Array(count);
+        this.understory=new Float32Array(count);
+        this.snapshot=null;
+      }
+      this.x=x;this.z=z;
+      if(!old){
+        this.bounds={x0:x0-1,x1:x1+1,z0:z0-1,z1:z1+1};
+        return [this.bounds];
+      }
+    }
+    const bounds=this.bounds={
+      x0:x0<old.x0?Math.max(this.x,x0-1):old.x0,
+      x1:x1>old.x1?Math.min(this.x+this.w/k,x1+1):old.x1,
+      z0:z0<old.z0?Math.max(this.z,z0-1):old.z0,
+      z1:z1>old.z1?Math.min(this.z+this.h/k,z1+1):old.z1
+    };
+    const bands=[];
+    if(bounds.x0<old.x0)bands.push({...bounds,x1:old.x0});
+    if(bounds.x1>old.x1)bands.push({...bounds,x0:old.x1});
+    if(bounds.z0<old.z0)bands.push({...old,z0:bounds.z0,z1:old.z0});
+    if(bounds.z1>old.z1)bands.push({...old,z0:old.z1,z1:bounds.z1});
+    return bands;
+  }
+  grow({x0,x1,z0,z1}){
+    const {step:k,w:nx,base:a}=this;
+    const left=(x0-this.x)*k,right=(x1-this.x)*k;
+    const first=(z0-this.z)*k,last=(z1-this.z)*k;
+    const sin=waveSin,cos=x=>waveSin(x+Math.PI*.5),{tanh}=Math;
+    for(let j=first;j<last;j++){
       const z=(j+.5)/k+this.z;
       const turn=sin(1.18*z+.8),rift=cos(2.79*z+.72),sag=sin(5.11*z-2.);
       const bow=sin(.67*z+.3);
-      for(let i=0;i<nx;i++,p+=4){
+      for(let i=left,p=(j*nx+left)*4;i<right;i++,p+=4){
         const x=(i+.5)/k+this.x;
         // Broad folds in the land, with independently oriented patches of
         // different growth and lean so every ridge isn't a copy of the next.
@@ -322,79 +386,81 @@ class Sward {
         const tuft=sin(8.35*x-3.1*z+1.36*rift+.88*a0);
         const ripple=sin(4.5*x+5.31*z+.8*a1+1.2*sag+.8*bow+.55*patch);
         const swell=.44*a0+.28*a1+.28*a2;
-        const hill=.12+.078*a2+.153*swell+.019*ripple;
-        const small=.5+.5*sin(9.1*x+5.85*z+a1+2.42*sag);
+        // Broad lee slopes catch cool skylight. Smaller tufts share
+        // length, hue and prevailing lean, like the hay in Gespa.
+        const hill=.095+.063*a2+.143*swell+.014*ripple;
+        const curl=sin(4.55*x-6.34*z+1.2*turn+.83*patch);
+        const lock=.47*sin(9.77*x+5.13*z+sin(12.15*z)+curl)
+                 +.33*sin(13.5*z+cos(15.12*x)+.6)+.20*curl;
         a[p]=hill;
-        a[p+1]=.225+.043*swell+.021*ripple+.022*small+.019*tuft+.019*patch;
-        a[p+2]=.49+.094*a1+.072*a2-.05*tanh(.23*(x+z))+.039*ripple+.052*patch;
-        a[p+3]=.5+.14*a0+.085*a1+.15*patch+.10*tuft;
+        a[p+1]=.485+.079*lock+.044*swell+.023*ripple+.026*patch;
+        a[p+2]=.54+.065*a1+.053*a2-.073*tanh(.23*(x+z))+.028*ripple+.027*patch;
+        a[p+3]=.50+.315*lock+.081*curl+.061*tuft+.053*patch;
       }
     }
     // Broad, sloping ridges with soft shoulders. Pin them to the world
     // so the profile of each hill stays put when the camera moves.
     const ridges=[
-      [-3.75,-2.9,3.4,2.2,-.26,.37],[-1.18,-3.45,2.3,1.55,.18,.28],
-      [1.48,-2.31,2.28,1.53,-.43,.26],[4.05,-1.2,2.75,1.96,.37,.32],
-      [-3.14,-.38,2.13,1.49,.22,.19],[-3.08,2.22,2.52,1.54,-.38,.31],
-      [.2,3.47,2.46,1.74,.45,.33],[2.74,2,2.55,1.9,-.39,.34]
+      [-3.75,-2.9,3.9,2.74,-.41,.43],[-1.18,-3.64,2.61,1.83,.18,.32],
+      [1.48,-2.36,2.28,1.53,-.43,.245],[4.05,-1.2,2.95,2.08,.37,.35],
+      [-3.5,-.38,2.13,1.49,.22,.185],[-3.32,2.8,2.72,1.83,-.48,.37],
+      [.2,4.02,3.6,2.08,.41,.32],[3.5,2.48,2.65,2.1,-.39,.4]
     ];
     for(const [cx,cz,rx,rz,tilt,lift] of ridges){
-      const lo=Math.max(0,Math.floor((cx-rx-this.x)*k)),hi=Math.min(nx,(cx+rx-this.x)*k);
+      const lo=Math.max(left,Math.floor((cx-rx-this.x)*k)),hi=Math.min(right,(cx+rx-this.x)*k);
       for(let i=lo;i<hi;i++){
         const dx=(i+.5)/k+this.x-cx,mid=cz+dx*tilt-this.z,side=1-(dx/rx)**2;
-        const front=Math.min(nz,(mid+rz)*k);
-        for(let j=Math.max(0,Math.floor((mid-rz)*k));j<front;j++){
+        const front=Math.min(last,(mid+rz)*k);
+        for(let j=Math.max(first,Math.floor((mid-rz)*k));j<front;j++){
           const t=side-(((j+.5)/k-mid)/rz)**2;
           if(t>0)a[(j*nx+i)*4]+=lift*t*t*t;
         }
       }
     }
-    this.field=new Float32Array(a.length);
-    this.depth=new Float32Array(nx*nz);
-    this.rough=new Float32Array(nx*nz);
-    this.understory=new Float32Array(nx*nz);
-    return true;
   }
   apply(view){
-    const resized=this.fit(view);
-    const patches=view.patches;
-    if(!resized&&this.patches===patches&&view.hills===this.hills)return false;
-    // A freehand stroke leaves the rest of the terrain intact. Only use its
-    // bounds if the previous field belongs to this exact view.
-    const area=!resized&&view.hills===this.hills&&this.patches===view.prior&&view.dirt;
-    this.patches=patches;
+    if(view===this.view)return false;
+    this.view=view;
+    const bands=this.fit(view);
+    const same=this.hills===view.hills&&this.patches===view.patches;
+    if(!bands.length&&same)return false;
+    for(const band of bands)this.grow(band);
+    let regions=bands;
+    if(!same){
+      const local=!bands.length&&this.hills===view.hills&&view.prior===this.patches&&view.dirt;
+      regions=[local||this.bounds];
+    }
+    this.patches=view.patches;
     this.hills=view.hills;
-    const key=area?null:String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)+','+(t.weight||0)).join('/');
-    if(!resized&&!area&&this.key===key)return false;
-    this.key=key;
     this.revision++;
-    const {base,field,depth,rough,understory,w,h,step}=this;
-    let left=0,right=w-1,back=0,front=h-1;
-    if(area){
-      left=Math.max(0,Math.floor((area.x0-this.x)*step));
-      right=Math.min(w-1,Math.ceil((area.x1-this.x)*step));
-      back=Math.max(0,Math.floor((area.z0-this.z)*step));
-      front=Math.min(h-1,Math.ceil((area.z1-this.z)*step));
-      for(let j=back;j<=front;j++){
-        const i=j*w+left,end=j*w+right+1;
-        depth.fill(1,i,end);rough.fill(0,i,end);understory.fill(1,i,end);
-      }
-    }else{
-      depth.fill(1);rough.fill(0);understory.fill(1);
+    this.regions=[];
+    for(const area of regions)this.grade(area);
+    return true;
+  }
+  grade(area){
+    const {base,field,depth,rough,understory,w,h,step,patches,bounds}=this;
+    let left=Math.max((bounds.x0-this.x)*step,Math.floor((area.x0-this.x)*step));
+    let right=Math.min((bounds.x1-this.x)*step-1,Math.ceil((area.x1-this.x)*step)-1);
+    let back=Math.max((bounds.z0-this.z)*step,Math.floor((area.z0-this.z)*step));
+    let front=Math.min((bounds.z1-this.z)*step-1,Math.ceil((area.z1-this.z)*step)-1);
+    if(left>right||back>front)return;
+    for(let j=back;j<=front;j++){
+      const i=j*w+left,end=j*w+right+1;
+      depth.fill(1,i,end);rough.fill(0,i,end);understory.fill(1,i,end);
     }
     // Trim blades in occupied areas, and let the surrounding vegetation
     // grow gradually back to full length. No diamond-shaped cutouts.
-    for(const {id,x,y,flip,weight,links} of patches){
+    for(const {id,x,y,flip,weight,links,shore} of patches.within(area)){
       const cx=(x-this.x)*step-.5,cy=(2*y-this.z)*step-.5;
       let r=1.04,calm=.20;
       if(id==='grass'){r=weight?.42:.82;}
-      if(id==='wall'){r=.72;calm=.125;}
-      if(id==='house'){r=.98;calm=.58;}
-      if(id==='tree'){r=.61;}
-      if(id==='pond'){r=1.35;calm=.53;}
+      if(id==='wall'){r=1.0;calm=.176;}
+      if(id==='house'){r=1.14;calm=.625;}
+      if(id==='tree'){r=.76;}
+      if(id==='pond'){r=1.42;calm=.75;}
       if(id==='path'||id==='trail'){r=.86;calm=id==='trail'?.165:.197;}
-      if(id==='rock'){r=.64;calm=.26;}
-      const span=Math.ceil((r+(links?.26:0))*step);
+      if(id==='rock'){r=.74;calm=.30;}
+      const span=Math.ceil((r+(id==='wall'?.55:links?.36:0))*step);
       const x0=Math.max(left,Math.floor(cx-span)),x1=Math.min(right,Math.ceil(cx+span));
       const y0=Math.max(back,Math.floor(cy-span)),y1=Math.min(front,Math.ceil(cy+span));
       if(x0>x1||y0>y1)continue;
@@ -405,7 +471,7 @@ class Sward {
           // Root competition leaves shorter, less uniform grass beside
           // a trunk without levelling the hillside it grows out of.
           const t=Math.max(0,Math.min(1,(d-.13)/(r-.13)));
-          const height=.33+.18*base[4*k+3];
+          const height=.195+.118*base[4*k+3];
           understory[k]=Math.min(understory[k],height+(1-height)*t*t*(3-2*t));
         }else if(id==='grass'){
           const fall=Math.max(0,1-d*d/(r*r));
@@ -418,31 +484,43 @@ class Sward {
             if(links&10)d=Math.min(d,Math.hypot(b,a-Math.max(links&8?-.354:0,Math.min(links&2?.354:0,a))));
             if(links&5)d=Math.min(d,Math.hypot(a,b-Math.max(links&4?-.354:0,Math.min(links&1?.354:0,b))));
           }
-          if(id==='wall')d=Math.hypot(Math.max(0,Math.abs(dx+(flip?-dz:dz))*.707-.33),Math.abs(dx+(flip?dz:-dz))*.707);
+          if(id==='wall'){
+            // Keep a small strip on the near side of the masonry grazed.
+            const near=dz>0?.81:1;
+            d=Math.hypot(Math.max(0,Math.abs(dx+(flip?-dz:dz))*.707-.35),Math.abs(dx+(flip?dz:-dz))*.707)*near;
+          }
           if(id==='house')d=Math.abs(dx)+Math.abs(dz);
+          if(shore){
+            // A low fringe at the bank, with no submerged roots. Also
+            // applies to a painted hill that passes under an existing pond.
+            const edge=shore(flip?-dx:dx,dz);
+            const f=Math.min(1,Math.max(0,(edge+.012)/.19));
+            understory[k]=Math.min(understory[k],f*f*(3-2*f));
+            d=Math.min(d,calm+Math.max(0,edge)*1.32);
+          }
           const t=Math.min(1,Math.max(0,(d-calm)/(r-calm)));
           depth[k]=Math.min(depth[k],t*t*(3-2*t));
         }
       }
     }
-    const roll=view.hills===false ? .08 : 1;
+    const roll=this.hills===false ? .08 : 1;
     for(let j=back;j<=front;j++)for(let k=j*w+left;k<=j*w+right;k++){
       const b=4*k,d=depth[k],g=rough[k];
       // Grade just the built footprints. Leave the undulating surface
       // uninterrupted under a tree, even where a grove meets a slope.
       field[b]=roll*(base[b]+.103*g)*d*(.84+.16*d);
-      field[b+1]=understory[k]*(base[b+1]*(.54+.46*d)+.205*g*(.12+.88*d));
+      field[b+1]=understory[k]*(base[b+1]*(.285+.715*d*d)+.153*g*(.11+.89*d));
       field[b+3]=base[b+3]+.08*g;
     }
     // Surface normals need one extra row of neighbouring samples.
     left=Math.max(0,left-1);right=Math.min(w-1,right+1);
     back=Math.max(0,back-1);front=Math.min(h-1,front+1);
-    this.box=area?{x:left,y:back,w:right-left+1,h:front-back+1}:null;
+    this.regions.push({x:left,y:back,w:right-left+1,h:front-back+1});
     for(let j=back;j<=front;j++)for(let i=left,k=(j*w+left)*4;i<=right;i++,k+=4){
       const a=(field[k+(i===w-1?0:4)]-field[k-(i===0?0:4)])*.5*step;
       const b=(field[k+(j===h-1?0:4*w)]-field[k-(j===0?0:4*w)])*.5*step;
       const normal=(.81*a+.59*b)/Math.sqrt(1+a*a+b*b);
-      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.40*normal+.064*rough[k>>2]-.066*(1-depth[k>>2])));
+      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.52*normal+.038*rough[k>>2]-.069*(1-depth[k>>2])));
     }
     return true;
   }
@@ -457,6 +535,9 @@ uniform highp sampler2D air;
 uniform vec4 camera;     // projection of origin and screen span, in world units
 uniform vec4 terrain;
 uniform vec4 solar;
+uniform vec4 roadBox;
+uniform vec4 shadowBox;
+float shadowAt(vec2 p){return textureLod(shade,(p-shadowBox.xy)/shadowBox.zw,0.).a;}
 const float up=.8660254;
 vec4 sampleGround(vec2 xz){return texture(surface,(xz-terrain.xy)/terrain.zw);}
 vec2 project(vec2 p,float h){return vec2(p.x,p.y*.5-h*up);}
@@ -478,8 +559,8 @@ void main(){
   vec4 s=sampleGround(xz);
   s=sampleGround(xz+vec2(0.,1.732*s.x));
   float light=clamp(s.b+.12*texture(air,st).x,0.,1.);
-  vec3 moss=mix(vec3(.135,.184,.05),vec3(.568,.615,.178),light);
-  color=vec4(moss*(1.-.77*texture(shade,st).a),1.);
+  vec3 moss=mix(vec3(.085,.134,.05),vec3(.39,.465,.128),light);
+  color=vec4(moss*(1.-.77*shadowAt(q)),1.);
 }`;
 
 // Each ribbon has a fixed root and arc length. The tip bends much farther
@@ -488,6 +569,7 @@ const bladeBody=`
 uniform highp sampler2D contacts;
 uniform vec4 sow;
 uniform float stride;
+uniform float density;
 uniform float bladeScale;
 uniform float segmentStep;
 #ifdef FROM_SUN
@@ -507,44 +589,65 @@ uvec3 hash3(uvec3 v){
   return v;
 }
 void main(){
+  // The meadow is divided into permanent 1/8-plot squares. The first
+  // roots in every square survive at every distance. Changing detail
+  // only changes the number (and width) of *additional* stems.
   int n=gl_InstanceID*int(stride), cols=int(sow.z);
-  ivec2 cell=ivec2(n%cols,-(n/cols))+ivec2(sow.xy);
-  uvec3 bits=hash3(uvec3(cell,39));
+  int count=int(ceil(density)), tile=n/count, root=n-tile*count;
+  ivec2 cell=ivec2(tile%cols,-(tile/cols))+ivec2(sow.xy);
+  uvec3 bits=hash3(uvec3(cell,root+39));
   vec3 abc=vec3(bits&65535u)/65536.;
   vec3 rnd=vec3(bits>>16u)/65536.;
-  vec2 p=(vec2(cell)+1.22*abc.xy-.11)*sow.w;
+  // A low discrepancy sequence within each square, with a random
+  // rotation and jitter. No rows appear when only a few roots remain.
+  vec2 rotation=fract(vec2(dot(vec2(cell),vec2(.353716,.618034)),
+                           dot(vec2(cell),vec2(.754878,.414214))));
+  vec2 posInCell=fract(rotation+float(root)*vec2(.754878,.569840)+.36*abc.xy);
+  vec2 p=(vec2(cell)+posInCell)*sow.w;
+  float sprout=clamp(density-float(root),0.,1.);
   vec4 s=sampleGround(p);
   // Packed earth is bare at the centre. Only short, irregular stems
   // survive on the shoulder, with longer blades just outside the track.
-  vec2 floorUV=screen(project(p,0.));
-  vec3 cover=textureLod(contacts,clamp(floorUV,0.,1.),0.).rgb;
-  float wear=cover.g;
+  vec2 soil=project(p,0.);
+  float wear=textureLod(contacts,(soil-roadBox.xy)/roadBox.zw,0.).a;
   float fringe=smoothstep(.01,.94,wear);
-  float under=textureLod(shade,floorUV,0.).a;
+  float under=shadowAt(soil);
   s.g*=(1.-fringe)*(1.+.32*under*abc.z);
   s.r*=1.-smoothstep(0.,.62,wear);
   s.b-=.07*fringe;
   float side=float(gl_VertexID%2)*2.-1.;
 #ifdef FROM_SUN
   float t=float(gl_VertexID/2)*.5;
-  float ear=0.;
+  float ear=float(abc.z<.00173 && s.g>.305);
 #else
   float t=float(gl_VertexID/2)*segmentStep;
-  ear=float(abc.z<.00036+.00145*s.a && s.g>.148);
+  ear=float(abc.z<.00173 && s.g>.305);
   grainShape=rnd.z;
   local=vec2(side,t);
 #endif
   float r=rnd.x;
-  float len=s.g*mix(.60+.71*rnd.y,1.23+.43*rnd.y,ear);
+  float len=s.g*mix(.61+.55*rnd.y,1.31+.31*rnd.y,ear);
+  if(len<.003){
+    gl_Position=vec4(2.,2.,0.,1.);
+    return;
+  }
   vec2 center=project(p,s.r+.47*len);
+#ifndef FROM_SUN
+  vec2 base=project(p,s.r)+camera.xy;
+  if(base.y+.5*len<-.02 || base.y-len>camera.w+.02 || base.x<-.02-len || base.x>camera.z+.02+len){
+    gl_Position=vec4(2.,2.,0.,1.);
+    return;
+  }
+#endif
   vec2 flow=texture(air,screen(center)).rg;
-  float flex=1.13+.43*r+.66*len;
-  vec2 curl=vec2(.084+(s.a-.5)*.59,.27*(s.b-.5))+
-            (rnd.zy-.5)*vec2(.58,.69)+flow*flex;
+  float flex=1.22+.39*r+.585*(len-.37);
+  float away=.231*sin(p.y*7.1-p.x*5.52+5.*(s.a-.5));
+  vec2 curl=vec2(.12+.765*(s.a-.5),away)+
+            (rnd.zy-.5)*vec2(.635,.74)+flow*flex;
   float force=max(.0001,length(curl));
   vec2 dir=curl/force;
-  float bend=(1.-exp(-1.02*force))*(2.67-.75*ear);
-  float start=min(.087*bend+.127*max(force-.7,0.),1.49-bend*.5);
+  float bend=(1.-exp(-1.02*force))*(2.71-.77*ear);
+  float start=min(.087*bend+.127*max(force-.7,0.),1.54-bend*.5);
   float halfArc=max(.0001,t*.5*bend);
   float a=start+halfArc;
   float chord=len*t*sin(halfArc)/halfArc;
@@ -553,77 +656,52 @@ void main(){
   vec2 horizontal=dir*sin(a+halfArc);
   float vertical=cos(a+halfArc);
   // Fine and broad leaves grow side by side, including on the same tuft.
-  float width=smoothstep(.003,.038,len)*bladeScale*(.58+.59*abc.z+.24*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
+  float width=smoothstep(.003,.038,len)*bladeScale*(.57+.855*abc.z)*(1.49-.49*smoothstep(.145,.36,s.g))*sprout;
 #ifdef FROM_SUN
   vec2 tangent=horizontal+vec2(.76,.62)*vertical;
   vec2 across=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
-  vec2 pos=lightUV(ground+across*(side*width*(1.-t*t)*1.37),h);
+  vec2 pos=lightUV(ground+across*(side*width*(1.-t*t)*1.41),h);
   gl_Position=vec4(pos*2.-1.,0.,1.);
-  blocker=vec2(1.-.58*t*t,clamp((h+.32)*.73,0.,1.));
+  blocker=vec2(1.-.58*t*t,clamp((h+.32)*.54,0.,1.));
 #else
   vec2 tangent=project(horizontal,vertical);
   vec2 normal=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
   float twist=r*9.+t*(3.9+3.*rnd.z)+.35*bend;
   float fold=.72+.28*cos(twist);
-  width*=fold*(1.-t*(.36+.64*t));
-  if(ear>.5)width=t<.585?.0033:.019+r*.019;
+  width*=fold*(1.-t*(.185+.815*t));
+  if(ear>.5)width=sprout*(.035+r*.022);
   vec2 pos=screen(project(ground,h)+normal*(.5*side*width));
   float distanceToEye=((ground.y*.5+camera.y-camera.w*.5)*1.732+.5*h)/(camera.w+1.8);
   gl_Position=vec4(pos*vec2(2.,-2.)+vec2(-1.,1.),-distanceToEye,1.);
-  vec2 mask=textureLod(canopy,lightUV(ground,h),1.75).rg;
-  float sheltered=mask.r*smoothstep(.015,.134,mask.g/.73-.32-h);
+  vec2 mask=textureLod(canopy,lightUV(ground,h),2.14).rg;
+  float sheltered=mask.r*smoothstep(.012,.219,mask.g/.54-.32-h);
   float sheen=max(0.,cos(twist-.62)*(.60-.4*horizontal.x));
-  float hue=.43*(s.a-.5)+.25*(rnd.z-.5);
-  float sun=clamp(s.b*.87+.49*hue+(r-.5)*.157-.14*horizontal.x+
-                  .135*flow.x+.165-.30*sheltered,0.,1.);
+  float hue=(s.a-.5)+.22*(rnd.z-.5);
+  float sun=clamp(s.b*.83+.54*hue+(r-.5)*.157-.15*horizontal.x+
+                  .126*flow.x+.118*sin(p.x*7.20+p.y*8.46+3.*hue+1.5)
+                  +.181-.32*sheltered,0.,1.);
   float warm=smoothstep(.33,.94,sun);
-  vec3 bottom=mix(vec3(.116,.162,.049),vec3(.365,.410,.113),sun);
-  vec3 middle=mix(vec3(.212,.335,.075),vec3(.716,.796,.226),sun);
+  vec3 bottom=mix(vec3(.103,.144,.055),vec3(.325,.368,.105),sun);
+  vec3 middle=mix(vec3(.195,.315,.075),vec3(.716,.796,.226),sun);
   vec3 top=mix(vec3(.36,.497,.149),vec3(.998,.958,.596),sun);
   color=mix(bottom,middle,smoothstep(.0,.67,t));
   color=mix(color,top,smoothstep(.51,1.03,t));
   color+=vec3(.146,.041,.024)*hue*(.65+t);
   color+=(r-.51)*vec3(.088,.063,.031);
-  color*=.945+.095*warm+.062*side*cos(twist);
+  color*=.94+.105*warm+.084*side*cos(twist);
+  color+=vec3(.009,.033,.060)*(1.-sun);
   color+=vec3(.117,.127,.115)*(t*sheen*sheen)*(.67+.54*sun);
   if(ear>.5){
-    vec3 grain=mix(vec3(.436,.401,.133),vec3(.994,.933,.648),.12+.63*sun+r*.21);
-    color=mix(color+vec3(.08,.066,.02),grain,smoothstep(.43,.86,t));
+    vec3 grain=mix(vec3(.546,.427,.168),vec3(1.,.930,.653),.18+.65*sun+r*.20);
+    color=mix(color+vec3(.17,.12,.03),grain,smoothstep(.41,.79,t));
   }
   // The shadow atlas is drawn on the flat ground plane. Follow the
   // light from the bent tip back to this plane, even on steep banks.
   vec2 receiver=ground+vec2(.76,.62)*max(0.,h-s.r);
-  float castShade=mix(under,textureLod(shade,screen(project(receiver,0.)),0.).a,t*.78);
+  float castShade=mix(under,shadowAt(project(receiver,0.)),t*.78);
   color*=1.-vec3(.78,.732,.66)*castShade*(1.-.19*t);
 #endif
 }`;
-// Each surface is tested against the individual ribbons already drawn
-// by the meadow. A taller tip can cross a stone while its root stays
-// behind the same stone. No extra halo or painted tufts are required.
-const villagePixel=turfCommon+`
-in vec2 st;
-uniform highp sampler2D village;
-uniform highp sampler2D contacts;
-out vec4 pixel;
-void main(){
- vec4 ink=texture(village,st);
- if(ink.a<.002)discard;
- vec3 edge=texture(contacts,st).rgb;
- float h=edge.r*.82;
- float z=(st.y-.5)*camera.w;
- float depth=(z*1.732+2.*h)/(camera.w+1.8);
- gl_FragDepth=edge.r>.992?.001:clamp(.5-.5*depth,.001,.999);
- float touch=edge.b;
- float margin=(1.-smoothstep(.42,.96,edge.g))*step(.005,edge.g);
- // Soft diffuse skylight keeps ceramic, bark and masonry in the same
- // light as the field. Work in premultiplied color at fine leaf edges.
- float tone=dot(ink.rgb,vec3(.299,.587,.114));
- ink.rgb=mix(ink.rgb,vec3(tone),.119)*.94+vec3(.026,.03,.019)*ink.a;
- ink.rgb*=1.-.35*touch-.19*margin;
- ink.rgb=mix(ink.rgb,vec3(.267,.313,.069)*ink.a,.235*touch+.225*margin);
- pixel=ink;
-}`;
-
 const lightFragment = `#version 300 es
 precision highp float;
 in vec2 blocker;
@@ -640,18 +718,17 @@ out vec4 pixel;
 void main() {
   vec3 c = color;
   float x = abs(local.x);
-  if (ear > .5 && local.y > .50) {
+  if (ear > .5) {
     // A tapered stem, alternating spikelets and an awn on each grain.
-    float reach = (.081 - .041 * smoothstep(.74,1.,local.y)) /
-                  min(1., .072 + max(0., local.y - .5) * 7.43);
-    float w = smoothstep(.60,.71 + .08 * grainShape,local.y) * (1. - smoothstep(.86,1.,local.y));
+    float reach = .089 - .046 * smoothstep(.74,1.,local.y);
+    float w = smoothstep(.59,.70 + .08 * grainShape,local.y) * (1. - smoothstep(.86,1.,local.y));
     float slope = .052 + .025 * grainShape;
     float u = (local.y - slope * x) * (22. + 8. * grainShape) + step(0., local.x) * .5;
     float variation = .5 + .5 * sin(floor(u) * 13.2 + 37. * grainShape);
     float q = x / max(.001,w * (.73 + .26 * variation));
     float d = abs(fract(u) - .47);
-    float grain = max(.036, .245 * sin(3.14159 * q));
-    if (x > reach && (q > 1.12 || d > grain)) discard;
+    float grain = max(.049, .26 * sin(3.14159 * q));
+    if (x > reach && (q > 1.22 || d > grain)) discard;
     c += vec3(.111,.087,.059) * (.83 * variation + .52 * min(q, 1.) - d);
     c = min(c, vec3(1.,.939,.723));
   } else {
@@ -664,30 +741,42 @@ class PastureGL {
   constructor(gl){
     this.gl=gl;
     this.sward=new Sward();
-    const link=(vs,fs)=>{
-      const p=gl.createProgram();
+    // Queue the entire shader set before asking the driver for any
+    // results. Linking can overlap downloads, decoding and terrain setup.
+    const programs=[];
+    const link=(vs,fs,uniforms=[])=>{
+      const p=gl.createProgram(),shaders=[];
       for(const [kind,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
         const shader=gl.createShader(kind);
         gl.shaderSource(shader,source);
         gl.compileShader(shader);
-        if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
-        gl.attachShader(p,shader);gl.deleteShader(shader);
+        gl.attachShader(p,shader);shaders.push(shader);
       }
       gl.linkProgram(p);
-      if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+      const u={p};
+      programs.push({p,u,shaders,uniforms});
+      return u;
+    };
+    this.finishPrograms=()=>{
+     for(const {p,u,shaders,uniforms} of programs){
+      if(!gl.getProgramParameter(p,gl.LINK_STATUS)){
+        const detail=shaders.map(s=>gl.getShaderInfoLog(s)).join(' ');
+        throw Error(detail+' '+gl.getProgramInfoLog(p));
+      }
+      for(const shader of shaders)gl.deleteShader(shader);
       gl.useProgram(p);
-      for(const [i,name] of ['surface','air','canopy','contacts','village','shade'].entries()){
+      for(const [i,name] of ['surface','air','canopy','contacts','image','shade','profile','maple','mapleMask'].entries()){
         const loc=gl.getUniformLocation(p,name);
         if(loc!==null)gl.uniform1i(loc,i);
       }
-      const u={p};
-      for(const name of ['camera','terrain','solar','sow','stride','bladeScale','segmentStep'])u[name]=gl.getUniformLocation(p,name);
-      return u;
+      for(const name of ['camera','terrain','solar','sow','stride','density','bladeScale','segmentStep','roadBox','shadowBox',...uniforms])u[name]=gl.getUniformLocation(p,name);
+     }
+     this.finishPrograms=null;
     };
     this.sun=link(turfCommon+'#define FROM_SUN\n'+bladeBody,lightFragment);
     this.plants=link(turfCommon+bladeBody,grassFragment);
     this.soil=link(turfVertex,turfPixel);
-    this.village=link(turfVertex,villagePixel);
+    this.village=new window.MeadowVillage(gl,link);
     gl.bindVertexArray(gl.createVertexArray());
     this.target=gl.createFramebuffer();
     for(let i=0;i<3;i++){
@@ -704,64 +793,12 @@ class PastureGL {
     this.lightTime=-1000;
   }
 
-  prepareVillage(view,changed){
-    const gl=this.gl;
-    if(!this.mapTextures){
-      this.mapTextures=[3,4,5].map(i=>{
-        const t=gl.createTexture();
-        gl.activeTexture(gl.TEXTURE0+i);
-        gl.bindTexture(gl.TEXTURE_2D,t);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-        return t;
-      });
-      if(!view.shade){
-        gl.activeTexture(gl.TEXTURE0+5);
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
-      }
-      if(!view.contacts){
-        gl.activeTexture(gl.TEXTURE0+3);
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,0,0,255]));
-      }
-    }
-    if(!view.contacts)return;
-    const repaint=view!==this.coverage&&(!view.layer||view.layer!==this.coverage?.layer);
-    if(!repaint&&!changed)return;
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
-    if(repaint){
-      gl.activeTexture(gl.TEXTURE0+3);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.contacts);
-      if(view.shade){
-        gl.activeTexture(gl.TEXTURE0+5);
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.shade);
-      }
-    }
-    if(repaint||changed){
-      gl.activeTexture(gl.TEXTURE0+4);
-      if(!repaint&&Array.isArray(changed)){
-        for(const {x,y,canvas} of changed){
-          gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,gl.RGBA,gl.UNSIGNED_BYTE,canvas);
-        }
-      }else if(this.vw===view.village.width&&this.vh===view.village.height){
-        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
-      }else{
-        this.vw=view.village.width;this.vh=view.village.height;
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
-      }
-    }
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
-    this.coverage=view;
-  }
-
   ground(view){
-    const {u,width,height}=view;
-    const span=Math.max(width/u+6,2*height/u+7);
-    const limit=Math.min(3940/span,Math.sqrt(440000/((width/u+6)*(2*height/u+7))));
-    // Keep a stable lattice through a pinch instead of regenerating it
-    // with every change of a single sample per plot.
-    const detail=limit>=20?20:limit>=15?15:limit>=10?10:Math.max(1,Math.floor(limit));
+    const {unit=view.u,width,height}=view;
+    const w=width/(unit*.45)+12,h=2*height/(unit*.45)+14;
+    // Only the viewport or fit scale can change the terrain sample rate.
+    // Wheel, pinch and pan all use the same height samples.
+    const detail=Math.max(1,Math.min(19,Math.floor(3940/Math.max(w,h)),Math.floor(Math.sqrt(456000/(w*h)))));
     if(this.sward.step!==detail){
       this.sward=new Sward();
       this.sward.step=detail;
@@ -769,26 +806,34 @@ class PastureGL {
     this.sward.apply(view);
     return this.sward;
   }
-  render(view,wind,now,changed){
+  render(view,wind,now){
     const gl=this.gl;
-    this.prepareVillage(view,changed);
+    this.finishPrograms?.();
+    this.village.prepare(view);
     const {u,width,height,px,py}=view;
     const m=this.ground(view);
     const update=this.uploaded!==m || this.revision!==m.revision;
     if(update){
       gl.activeTexture(gl.TEXTURE0);
-      if(m.box&&m===this.uploaded&&m.revision===this.revision+1){
-        const {x,y,w,h}=m.box,need=4*w*h;
-        if(!this.cut||this.cut.length<need)this.cut=new Float32Array(Math.max(need,32768));
-        for(let row=0;row<h;row++){
-          const offset=4*((y+row)*m.w+x);
-          this.cut.set(m.field.subarray(offset,offset+4*w),4*row*w);
-        }
-        gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.FLOAT,this.cut.subarray(0,need));
-      }else{
-        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,m.field);
+      const fresh=this.allocated!==m.field;
+      if(fresh){
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,null);
+        this.allocated=m.field;
       }
+      // Layout can advance while the page is hidden. A partial upload is
+      // valid only against the immediately preceding copy on this GPU.
+      let regions=m.regions;
+      if(fresh||this.uploaded!==m||this.revision+1!==m.revision||m.x!==this.originX||m.z!==this.originZ){
+        const {x0,x1,z0,z1}=m.bounds,k=m.step;
+        regions=[{x:(x0-m.x)*k,y:(z0-m.z)*k,w:(x1-x0)*k,h:(z1-z0)*k}];
+      }
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH,m.w);
+      for(const {x,y,w,h} of regions){
+        gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.FLOAT,m.field,4*(y*m.w+x));
+      }
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH,0);
       this.uploaded=m;this.revision=m.revision;
+      this.originX=m.x;this.originZ=m.z;
     }
     gl.activeTexture(gl.TEXTURE1);
     if(wind!==this.wind){
@@ -797,39 +842,39 @@ class PastureGL {
     }else gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,wind.cols,wind.rows,gl.RG,gl.FLOAT,wind.data);
 
     const w=width/u,h=height/u,x=px/u,y=py/u;
-    // A regular but jittered planting lattice in the ground plane. Thin
-    // evenly at the far zoom levels and keep its seed fixed while panning.
-    const budget=width<900?175000:192000;
-    const levels=Math.max(-1,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.023*.023*budget))));
-    const stride=.023*2**(levels*.5);
-    // At a distance, two or three arcs already resolve the whole blade.
-    // Keep the higher tessellation for close inspection.
-    const segments=u<45?2:u<156?3:4;
-    const left=Math.floor((-x-.61)/stride),back=Math.floor((-2*y-1.02)/stride);
-    const front=Math.ceil((2*(h-y)+1.68)/stride);
-    let cols=Math.ceil((w-x+.61)/stride)-left;
-    if(cols%3===0)cols++;
-    const total=cols*(front-back+1);
-    const spanX=w+2,spanZ=h*2+3.4;
-    const step=Math.min(126,1450/Math.max(spanX,spanZ));
-    const a=Math.floor((-x-.92)*step/8)*8,b=Math.floor((-2*y-1.22)*step/8)*8;
-    const sw=Math.ceil(spanX*step/8)*8,sh=Math.ceil(spanZ*step/8)*8;
+    // Fade detail continuously with distance. Compute density using the
+    // unrounded extent so crossing a grid boundary never shifts the field.
+    const stride=.125, budget=width<900?122000:141000;
+    const segments=u<58?2:u<170?3:4;
+    const density=Math.min(46,Math.max(.16,budget*stride*stride/((w+1.84)*(2*h+3.64))));
+    const left=Math.floor((-x-.92)/stride),back=Math.floor((-2*y-1.12)/stride);
+    const front=Math.ceil((2*(h-y)+2.52)/stride);
+    const cols=Math.ceil((w-x+.92)/stride)-left;
+    const total=cols*(front-back+1)*Math.ceil(density);
+    // A fixed, quantized shadow atlas avoids allocating and mipmapping a
+    // new target for each wheel event. Its texels follow the land.
+    const spanX=w+2.24,spanZ=h*2+4.14;
+    const sw=width<700?768:1216,sh=width<700?1280:1408;
+    const step=Math.min(135,sw/spanX,sh/spanZ);
+    const a=Math.floor((-x-1.)*step/8)*8,b=Math.floor((-2*y-1.34)*step/8)*8;
     const use=(pg,skip)=>{
       gl.useProgram(pg.p);
       gl.uniform4f(pg.camera,x,y,w,h);
       gl.uniform4f(pg.terrain,m.x,m.z,m.w/m.step,m.h/m.step);
+      gl.uniform4f(pg.roadBox,...view.roads.box);
+      gl.uniform4f(pg.shadowBox,...view.shadows.box);
       if(!skip)return;
       gl.uniform4f(pg.solar,a/step,b/step,sw/step,sh/step);
       gl.uniform4f(pg.sow,left,front,cols,stride);
       gl.uniform1f(pg.stride,skip);
-      gl.uniform1f(pg.bladeScale,Math.min(.042,.0106*Math.pow(stride/.023,1.12)));
+      gl.uniform1f(pg.density,density);
+      gl.uniform1f(pg.bladeScale,Math.min(.065,.01275*Math.pow(14/density,.67)));
       if(skip===1)gl.uniform1f(pg.segmentStep,1/segments);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,skip===1?2*(segments+1):6,Math.ceil(total/skip));
     };
     gl.activeTexture(gl.TEXTURE2);
-    const camera=x+' '+y+' '+w+' '+h;
-    if((update&&!m.box)||camera!==this.camera||now-this.lightTime>=76){
-      this.camera=camera;this.lightTime=now;
+    if((update&&(!view.dirt||wind.reduced))||this.a!==a||this.b!==b||this.step!==step||now-this.lightTime>=75){
+      this.a=a;this.b=b;this.step=step;this.lightTime=now;
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
       if(sw!==this.sw||sh!==this.sh){
         this.sw=sw;this.sh=sh;
@@ -841,7 +886,7 @@ class PastureGL {
       gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);gl.blendEquation(gl.MAX);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      use(this.sun,3);
+      use(this.sun,4);
       gl.disable(gl.BLEND);
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -853,13 +898,7 @@ class PastureGL {
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     gl.enable(gl.DEPTH_TEST);
     use(this.plants,1);
-    if(view.village){
-      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
-      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      use(this.village,0);
-      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-      gl.disable(gl.BLEND);
-    }
+    this.village.draw(view,wind.clock);
   }
 }
 
@@ -949,7 +988,8 @@ class Pasture2D {
   ground(view) {
     // Share the hills, sunlight, occupied footprints and planted tufts
     // with the GPU renderer. Cap sampling density on distant views.
-    const step = Math.min(24, Math.max(1, Math.floor(Math.sqrt(240000 / ((view.width/view.u+6)*(2*view.height/view.u+6))))));
+    const k=view.unit||view.u;
+    const step=Math.min(16,Math.max(1,Math.floor(Math.sqrt(270000 / ((view.width/(k*.45)+12)*(2*view.height/(k*.45)+14))))));
     if (this.land?.step !== step) {
       this.land = new Sward();
       this.land.step = step;
@@ -970,7 +1010,7 @@ class Pasture2D {
     // jitter to keep the remaining blades from falling into rows.
     const lod = Math.max(0, Math.ceil(2 * Math.log2(72 / U)));
     const stepX = 2 ** Math.floor(lod / 2), stepZ = 2 ** Math.ceil(lod / 2);
-    const pitch = U / 15, pad = Math.max(44, U * 1.12);
+    const pitch = U / 17, pad = Math.max(44, U * 1.23);
     const left = Math.floor((-pad - px) / pitch / stepX) * stepX;
     const right = (W + pad - px) / pitch;
     const top = Math.floor(2 * (-pad - py) / pitch / stepZ) * stepZ;
@@ -986,19 +1026,19 @@ class Pasture2D {
         seed = Math.imul(seed ^ seed >>> 16, 0x7feb352d);
         seed = Math.imul(seed ^ seed >>> 15, 0x846ca68b);
         const h = (seed ^ seed >>> 16) >>> 0;
-        const x = (i + stepX * ((h & 255) / 166 - .27)) / 15;
-        const z = (j + stepZ * (((h >>> 8) & 255) / 166 - .27)) / 15;
+        const x = (i + stepX * ((h & 255) / 166 - .27)) / 17;
+        const z = (j + stepZ * (((h >>> 8) & 255) / 166 - .27)) / 17;
         const variation = (h >>> 16 & 255) / 255, scatter = (h >>> 24) / 255;
         const q = sample(x,z), m = q*4;
         const growth = field[m+1], light = field[m+2], hue = field[m+3] - .5;
-        const ear = (h & 8191) < 43 && growth > .16;
+        const ear = (h & 8191) < 32 && growth > .30;
         roots[k++] = px + x * U;
         roots[k++] = py + (.5*z - .866*field[m]) * U;
-        roots[k++] = size * growth * (ear ? 1.48 : .68 + .58*variation);
-        roots[k++] = ear ? -1 : Math.max(.94, .013 * U) * (.7 + .6*scatter);
-        roots[k++] = .54 * (scatter - .5) + .48 * hue + .09;
-        roots[k++] = .54 * (((h >>> 4) & 255) / 255 - .5);
-        roots[k++] = light*.88 + .1 + .35*(variation-.5) + .21*(scatter-.5) + .22*hue;
+        roots[k++] = size * growth * (ear ? 1.48 : .61 + .55*variation);
+        roots[k++] = ear ? -1 : Math.max(.88, .0108 * U) * (.7 + .6*scatter);
+        roots[k++] = .58 * (scatter - .5) + .76 * hue + .12;
+        roots[k++] = .62 * (((h >>> 4) & 255) / 255 - .5) + .23*waveSin(z*7.1-x*5.52+5*hue);
+        roots[k++] = light*.86 + .1 + .25*(variation-.5) + .18*(scatter-.5) + .5*hue + .118*waveSin(x*7.2+z*8.46+3*hue+1.5);
         roots[k++] = (1.26 + variation*.39) * (.48 + .52*land.depth[q]);
       }
     }
@@ -1030,8 +1070,8 @@ class Pasture2D {
     const scale = Math.min(1, Math.sqrt(this.pixelBudget / (canvas.width * canvas.height)));
     const W = Math.max(1, Math.round(canvas.width * scale));
     const H = Math.max(1, Math.round(canvas.height * scale));
-    const key = [W,H,canvas.width,canvas.height,view.px,view.py,view.u,view.width,view.height,view.hills,JSON.stringify(view.patches)].join('/');
-    if (W !== this.W || H !== this.H) {
+    const resize = W!==this.W || H!==this.H;
+    if (resize) {
       this.W = W;
       this.H = H;
       this.image = ctx.createImageData(W,H);
@@ -1042,9 +1082,9 @@ class Pasture2D {
       this.buffer.height = H;
       this.bufferCtx = this.buffer.getContext('2d', {alpha: false});
     }
-    if (key !== this.key) {
+    if (resize || view !== this.planted) {
       this.plant(view);
-      this.key = key;
+      this.planted = view;
     } else if (now - this.last < 32) return;
     this.last = now;
     const started = Date.now();
@@ -1080,7 +1120,19 @@ class Pasture2D {
       const size = ear ? .42 : r[i+3];
       const prior = this.segment(x,y,mx,my,size,.76*size,tone,0,ear ? 0 : 31);
       this.segment(mx,my,tx,ty,.76*size,ear ? .34 : 0,tone,ear ? 0 : 31,ear ? 0 : 63,prior);
-      if (ear) this.segment(tx,ty,tx+(mx-tx)*.36,ty+(my-ty)*.36,.35,Math.max(.85,len*.035),4097,0,0);
+      if (ear) {
+        // Paired spikelets stagger up the stalk. Project the awns from
+        // its actual tangent so the head follows even a strong gust.
+        const ux=tx-mx,uy=ty-my,s=Math.max(1,Math.hypot(ux,uy));
+        const grains=Math.min(16,Math.max(5,Math.round(s*.37)));
+        for(let k=1;k<=grains;k++){
+          const t=k/grains,d=.39*t,sign=(k%2?1:-1);
+          const spread=sign*(.47+Math.min(2.75,s*.095)*Math.sin(t*2.91));
+          const a=tx-d*ux,b=ty-d*uy;
+          this.segment(a,b,a+ux*.077-uy/s*spread,b+uy*.077+ux/s*spread,
+            .47,.09,k%3===0?4098:4097,0,0);
+        }
+      }
     }
     if (W === canvas.width && H === canvas.height) ctx.putImageData(this.image,0,0);
     else {
@@ -1115,7 +1167,7 @@ window.MeadowBreeze = class MeadowBreeze {
       this.leave();
       this.last=0;
       if(document.hidden)this.stop();
-      else this.draw(performance.now());
+      else this.draw(performance.now(),true);
     });
     try {
       const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true,stencil:false});
@@ -1124,9 +1176,10 @@ window.MeadowBreeze = class MeadowBreeze {
       canvas.addEventListener('webglcontextlost',()=>{
         if(this.canvas!==canvas)return;
         this.software();
-        this.draw(performance.now(),true);
+        if(this.onFallback)this.onFallback();
+        else this.draw(performance.now(),true);
       });
-    } catch { this.software(); }
+    } catch (error) { if(error.message!=='WebGL unavailable')console.warn(error);this.software(); }
     this.budget=2190000;
   }
   software(){
@@ -1188,7 +1241,7 @@ window.MeadowBreeze = class MeadowBreeze {
     const dt=this.last?Math.max(0,now-this.last):0;
     this.last=now;
     if(dt&&!this.paused)this.wind.step(dt/1000);
-    const changed=this.onFrame?.(this.wind,this.wind.clock,edit&&!this.scene.dirt);
+    this.onFrame?.(this.wind,this.wind.clock,edit);
     if(this.renderer.gl){
       // Retain the same plant locations on slower GPUs. Reduce only the
       // backing resolution after a sustained run of expensive frames.
@@ -1199,8 +1252,8 @@ window.MeadowBreeze = class MeadowBreeze {
         this.slow=0;
         this.size();
       }
-      try { this.renderer.render(this.scene,this.wind,now,changed); }
-      catch(error){ console.warn(error);this.software();this.onFrame?.(this.wind,this.wind.clock,true); }
+      try { this.renderer.render(this.scene,this.wind,now); }
+      catch(error){ console.warn(error); this.software();this.onFallback?.();return; }
     }
     if(!this.renderer.gl)this.renderer.render(this.scene,this.wind,now);
     if(!this.raf&&!this.paused)this.raf=requestAnimationFrame(this.frame);
