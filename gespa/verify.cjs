@@ -439,6 +439,33 @@ test('overlapping hover sweeps move the flanks without flattening the centre', (
   }
 });
 
+test('a passing gust and a cursor sweep each sway back into the moving breeze', () => {
+  const Wind = vm.runInNewContext(read('wind.js') + '\nGespaWind');
+  for (const hz of [30,120]) for (const hover of [true,false]) {
+    const w = new Wind(720,480), calm = new Wind(720,480);
+    // Replay identical weather, adding a single disturbance to one field.
+    for (const f of [w,calm]) {
+      f.clock = 100;
+      f.delay = 10;
+      f.data.fill(0);
+    }
+    if (!hover) w.gust = {u:1,v:0,radius:150,extent:900,front:-180,speed:300,strength:.62};
+    const centre = 2 * (Math.floor(240/w.dy)*w.cols + Math.floor(360/w.dx));
+    let peak = 0, rebound = 0;
+    for (let i = 0; i < 2.5*hz; i++) {
+      if (hover && i <= hz/2) w.move(60 + 600*i/hz,240,1000*i/hz,true);
+      w.step(1/hz);
+      calm.step(1/hz);
+      const delta = w.data[centre] - calm.data[centre];
+      if (i < hz) peak = Math.max(peak,delta);
+      else rebound = Math.min(rebound,delta);
+      if (i >= 2.2*hz) assert(Math.abs(delta) < .002, 'settle into the prevailing breeze');
+    }
+    assert(peak > .35 && peak < .5);
+    assert(rebound < -.04*peak && rebound > -.25*peak, 'a small return swing');
+  }
+});
+
 test('mouse hover produces wind without planting; reduced motion settles', () => {
   const a = launch();
   a.tap();

@@ -23,6 +23,8 @@ class GespaWind {
     this.velocity = new Float32Array(n);
     this.air = new Float32Array(n);
     this.wake = new Float32Array(n);
+    this.transient = new Float32Array(n);
+    this.bend = new Float32Array(n);
     this.planted = new Uint32Array(n / 2);
     this.cover = new Float32Array(n / 2);
     this.count = 0;
@@ -174,8 +176,8 @@ class GespaWind {
           const d = (g.u * x + front + 19 * eddy) * inverse;
           if (Math.abs(d) < 1) {
             const k = g.strength * (1 - d*d) * (1 - d*d) * (.91 + .1 * wave + .14 * ripple);
-            u += k * g.u;
-            v += k * g.v;
+            this.transient[i] = k * g.u;
+            this.transient[i+1] = k * g.v;
           }
         }
         air[i++] = u;
@@ -190,7 +192,7 @@ class GespaWind {
     let wake;
     for (const p of parcels) {
       p.age += dt;
-      if (p.age > 1.25) continue;
+      if (p.age >= (p.hover ? 1 : 1.25)) continue;
       parcels[kept++] = p;
       if (p.hover && !wake) wake = this.wake.fill(0);
       const flow = p.hover ? wake : air;
@@ -198,7 +200,10 @@ class GespaWind {
       const x = p.x + travel * p.u, y = p.y + travel * p.v;
       const r = p.radius * (1 + .63 * p.age);
       const inverse = 1 / r;
-      const strength = p.strength * Math.exp(-3.1 * p.age);
+      // Ease the moving air away before the parcel expires, even when
+      // a fast sweep leaves many overlapping parcels behind it.
+      const fade = p.hover ? Math.max(0, (p.age - .3) / .7) : 0;
+      const strength = p.strength * Math.exp(-3.1 * p.age) * (1 - fade*fade*(3 - 2*fade));
       const left = Math.max(0, Math.floor((x-r) / dx));
       const right = Math.min(cols, Math.ceil((x+r) / dx));
       const bottom = Math.min(rows, Math.ceil((y+r) / dy));
@@ -225,14 +230,15 @@ class GespaWind {
       const x = wake[i], y = wake[i+1];
       if (!x && !y) continue;
       const gain = .84 / Math.sqrt(1 + 4 * (x*x + y*y));
-      air[i] += x * gain;
-      air[i+1] += y * gain;
+      this.transient[i] += x * gain;
+      this.transient[i+1] += y * gain;
     }
   }
 
   step(dt) {
     dt = Math.min(.08, Math.max(0, dt));
-    const { data, air, velocity } = this;
+    const { data, air, velocity, transient, bend } = this;
+    transient.fill(0);
     if (this.reduced) air.fill(0);
     else this.breeze(dt);
     if (this.parcels.length) this.advect(dt);
@@ -243,8 +249,23 @@ class GespaWind {
     const decay = Math.exp(-11 * dt);
     const c = decay * Math.cos(15 * dt), s = decay * Math.sin(15 * dt) / 15;
     const a = c + 11 * s, b = c - 11 * s, spring = 346 * s;
+    const follow = 1 - Math.exp(-5 * dt);
     for (let i = 0; i < data.length; i += 2) {
-      const u = air[i], v = air[i+1];
+      // Remember the bend from a passing gust separately from the steady
+      // breeze. As the load eases, each tuft swings back in its own time.
+      const gx = transient[i], gy = transient[i+1];
+      const mx = bend[i], my = bend[i+1];
+      const load = mx*mx + my*my;
+      const force = gx*gx + gy*gy;
+      let release = 0;
+      if (load > 1e-6 || force > 0) {
+        if (force < load) release = .4 * (1 - Math.sqrt(force/load));
+        bend[i] = mx + follow * (gx - mx);
+        bend[i+1] = my + follow * (gy - my);
+      } else if (load) {
+        bend[i] = bend[i+1] = 0;
+      }
+      const u = air[i] + gx - release*mx, v = air[i+1] + gy - release*my;
       const scale = 1 / Math.sqrt(1 + .29 * (u*u + v*v));
       const x = u * scale, y = v * scale;
       const dx = data[i] - x, dy = data[i+1] - y;
