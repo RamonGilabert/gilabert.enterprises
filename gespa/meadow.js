@@ -105,32 +105,90 @@ class Meadow {
     };
   }
 
-  // Carry the meadow past the frame, including the roots of the tall
-  // foreground blades. World coordinates keep the light fixed on resize.
-  extendMeadow(blendMargins = false) {
-    this.blendMargins = blendMargins;
+  // A wide painting can contain several passes covering the same area.
+  // Find the typical depth of its turf, excluding thin fringes. This is
+  // the layer that continues past the painted boundary. Isolated strokes
+  // and small hills have no such base.
+  turfLevel() {
+    const bins = new Uint32Array(128 * 16 + 1);
+    let count = 0;
+    for (const p of this.points) {
+      const m = this.target[p];
+      if (m < .5) continue;
+      bins[Math.min(bins.length - 1, Math.round(m * 16))]++;
+      count++;
+    }
+    let n = count * .6, i = 0;
+    while (i < bins.length - 1 && (n -= bins[i]) > 0) i++;
+    return Math.max(0, i / 16 - .5) * smooth(1500, 5400, count);
+  }
+
+  // Use a single surface across the whole view. Broad swells continue
+  // through the old footprint. Only local relief rises above them.
+  extendMeadow(hills = null) {
     const { cols, rows, target, points, left, right } = this;
     this.fillFrom = points.length;
-    const base = blendMargins ? .415 : .38;
+    const level = hills ? 0 : this.turfLevel();
+    const spread = smooth(0, 1.3, level);
+    const floor = .5 + Math.min(2.64, level * .86);
+    // A very deep base needs a longer transition to its peaks.
+    const crest = .5 + level * (1.5 + .85 * smooth(4, 16, level));
     const sunlight = this.sunlight = new Float32Array(target.length);
-    for (let j = 12; j < rows - 2; j++) {
-      left[j] = Math.min(left[j], 9);
+    const phase = (this.seed % 953) * .047;
+    // Include every up-sun sample for the visible left and rear edges.
+    for (let j = 10; j < rows - 2; j++) {
+      left[j] = Math.min(left[j], 2);
       right[j] = Math.max(right[j], cols - 10);
-      // Re-light the original hills as well as the newly filled margins.
-      this.shadeRow(j, 9, cols - 10);
+      this.shadeRow(j, 2, cols - 10);
       const z = j - this.halfZ;
-      for (let i = 9; i < cols - 9; i++) {
+      const turn = Math.sin(z * .038 + phase), bend = Math.sin(.088 * z);
+      for (let i = 2; i < cols - 9; i++) {
         const x = i - this.halfX, p = j * cols + i;
-        const wave = Math.sin(.063 * x + .086 * z + this.seed + Math.sin(.088 * z));
+        const wave = Math.sin(.063 * x + .086 * z + this.seed + bend);
         const light = Math.cos(.103 * x - .054 * z + this.seed);
-        const bed = base + .046 * wave + .036 * light;
-        if (target[p] < .027) points.push(p);
-        target[p] = Math.max(target[p], bed);
-        sunlight[p] = .13 + .088 * wave + .046 * light - .095 * Math.tanh(.019 * (x + z));
+        const bank = Math.sin(.038 * x + .029 * z + phase + 1.26 * turn);
+        const ripple = Math.cos(.018 * x - .058 * z + .8 * wave + .69 * light);
+        const swell = .59 * bank + .41 * ripple;
+        const m = target[p];
+        if (m < .027) points.push(p);
+        if (hills) {
+          // Keep rolling beyond the composed hills on wide or tall screens.
+          const outer = smooth(76, 132, Math.max(.81 * Math.abs(x), Math.abs(z - 20)));
+          const rolls = 3.25 * outer * smooth(-.45, .92, swell);
+          target[p] = Math.max(m, .55 + .47 * (1 + swell) + rolls);
+        } else if (level > 0 && m < crest) {
+          const bed = floor + spread * .76 * swell;
+          const raised = smooth(.5 + level * 1.04, crest, m);
+          target[p] = Math.max(.5, bed + raised * (m - bed));
+        } else target[p] = Math.max(.5, m);
+        sunlight[p] = .14 + .082 * wave + .051 * light - .089 * Math.tanh(.019 * (x + z));
       }
     }
+    if (hills) this.contours(hills);
     this.lastX = this.lastZ = undefined;
     this.changing = true;
+  }
+
+  // Overlapping, tilted slopes. Evaluate only their bounding rectangles
+  // once on load, with a smooth falloff in both height and slope.
+  contours(hills) {
+    const {cols, rows, target, mass, halfX, halfZ} = this;
+    for (const [cx, cz, rx, rz, tilt, lift] of hills) {
+      const start = Math.max(2, halfX + cx - rx);
+      const end = Math.min(cols - 10, halfX + cx + rx);
+      for (let i = start; i <= end; i++) {
+        const dx = i - halfX - cx, side = 1 - (dx / rx) ** 2;
+        const mid = halfZ + cz + dx * tilt;
+        const back = Math.max(10, Math.ceil(mid - rz));
+        const front = Math.min(rows - 3, Math.floor(mid + rz));
+        for (let j = back; j <= front; j++) {
+          const d = side - ((j - mid) / rz) ** 2;
+          if (d <= 0) continue;
+          const p = j * cols + i;
+          target[p] += lift * d * d * d * (1 - smooth(1, 6, mass[p]));
+        }
+      }
+    }
   }
 
   // A fresh tuft has a small footprint. As it rises, the next layer
@@ -247,10 +305,7 @@ class Meadow {
         const dx = (map[k + 4] - map[k - 4]) / (2 * CELL);
         const dz = (map[k + stride] - map[k - stride]) / (2 * CELL);
         const slope = Math.sqrt(1 + dx * dx + dz * dz);
-        // Fade the old glint around a saved patch where it meets the new
-        // grass. Keep the directional light on its raised ridges.
-        const relief = this.blendMargins ? .25 + .75 * smooth(1.4,3.8,mass[i]) : 1;
-        const front = (.81 * dx + .59 * dz) / slope * relief;
+        const front = (.81 * dx + .59 * dz) / slope;
         const upSun = map[k - 3 * stride - 16 + 1] || 0;
         const middle = map[k - 5 * stride - 36 + 1] || 0;
         const far = map[k - 9 * stride - 68 + 1] || 0;
@@ -271,17 +326,17 @@ class Meadow {
     return true;
   }
 
-  // Keep every original tuft. The continuous ground cover beyond those
-  // tufts uses one pair of stems per cell (one stem on Canvas). The split
-  // stays fixed when drawing, regardless of frame rate or meadow size.
+  // Use the same tuft everywhere in a landscape, including the original
+  // painting. The camera, wind and stroke order never change its density.
   bladeCount(n, blades) {
-    const original = Math.min(n, this.fillFrom);
-    return original * blades + (n - original) * Math.ceil(blades / 3);
+    return n * (Number.isFinite(this.fillFrom) ? Math.ceil(blades / 3) : blades);
   }
 
   makeRoots(from, blades) {
     const { points, cols } = this;
-    const data = new Float32Array((this.bladeCount(points.length, blades) - this.bladeCount(from, blades)) * 8);
+    const full = Number.isFinite(this.fillFrom);
+    const count = this.bladeCount(1, blades);
+    const data = new Float32Array((points.length - from) * count * 8);
     let at = 0;
     for (let n = from; n < points.length; n++) {
       const index = points[n];
@@ -298,17 +353,15 @@ class Meadow {
       const away = .245 * Math.sin(iz * .31 - ix * .24 + wave * 1.85);
       const length = (86 + 18 * wave) * (.88 + .24 * rand());
       const tint = .5 + .32 * wave + (rand() - .5) * .12;
-      const fill = n >= this.fillFrom;
-      const count = fill ? Math.ceil(blades / 3) : blades;
       for (let j = 0; j < count; j++) {
         const angle = rand() * Math.PI * 2;
         const spread = Math.sqrt(rand());
         const px = Math.cos(angle) * spread, pz = Math.sin(angle) * spread;
-        const head = rand() < (fill ? .00273 : .00091);
+        const head = rand() < (full ? .00273 : .00091);
         data[at++] = x + px * 4.4;
         data[at++] = z + pz * 4.4;
         data[at++] = length * (head ? 1.32 + rand() * .31 : .61 + .53 * rand());
-        data[at++] = head ? -1 : (.82 + rand() * 1.28) * (fill ? 1.35 : 1);
+        data[at++] = head ? -1 : (.82 + rand() * 1.28) * (full ? 1.35 : 1);
         data[at++] = lean + .33 * px + .096 * (rand() - .5);
         data[at++] = away + .38 * pz + .094 * (rand() - .5);
         data[at++] = tint + (rand() - .5) * .22;

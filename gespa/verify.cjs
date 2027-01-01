@@ -459,7 +459,7 @@ test('filling a meadow keeps blade and shadow detail constant', () => {
     drawArraysInstanced(mode,first,vertices,instances) {
       if (program !== renderer.grass.p && program !== renderer.light.p) return;
       draws[program === renderer.grass.p ? 'grass' : 'shadow'] = {
-        perTuft:instances / field.points.length, vertices, viewport,
+        perTuft:instances / renderer.field.points.length, vertices, viewport,
         width:program.widthScale, interval:program.interval
       };
     }
@@ -475,13 +475,23 @@ test('filling a meadow keeps blade and shadow detail constant', () => {
     baseline ??= draws;
     assert.deepEqual(draws,baseline,'render settings changed at ' + count + ' tufts');
   }
+  const full = new field.constructor(w,h,field.seed);
+  full.stamp(0,0,1);
+  full.step(0,true);
+  full.extendMeadow();
+  full.step(0,true);
+  renderer.draw(full,wind,w,h,true);
+  assert.equal(draws.grass.perTuft,2);
+  assert.equal(draws.shadow.perTuft,1);
 });
 
-test('grass added at the edges preserves every original stem and its stroke coordinates', () => {
-  const {field} = launch().view;
+test('the same cell grows identical grass inside and outside the original painting', () => {
+  const {field,w,h} = launch().view;
+  const plain = new field.constructor(w,h,field.seed);
+  plain.extendMeadow();
+  const order = new Map(plain.points.map((p,i) => [p,i]));
   field.stamp(18,36,2.5);
   field.step(0,true);
-  const original = [3,6].map(n => field.makeRoots(0,n));
   const planted = field.points.length;
   field.extendMeadow();
   field.step(0,true);
@@ -489,10 +499,15 @@ test('grass added at the edges preserves every original stem and its stroke coor
   assert(before > planted);
   field.stamp(field.halfX * 6 - 30, 0, 1);
   assert(field.points.length > before);
-  for (const [index,n] of [3,6].entries()) {
+  for (const n of [3,6]) {
     const roots = field.makeRoots(0,n);
-    assert.equal(roots.length, 8 * (planted*n + (field.points.length - planted)*n/3));
-    assert.deepEqual(roots.subarray(0,original[index].length),original[index]);
+    const reference = plain.makeRoots(0,n);
+    const stride = 8 * n/3;
+    assert.equal(roots.length, stride * field.points.length);
+    for (const i of [0, Math.floor(planted/2), planted-1, planted, before-1]) {
+      const j = order.get(field.points[i]);
+      assert.deepEqual(roots.subarray(i*stride,(i+1)*stride), reference.subarray(j*stride,(j+1)*stride));
+    }
     assert.deepEqual(roots.subarray(8*field.bladeCount(before,n)),field.makeRoots(before,n));
   }
 });
@@ -532,9 +547,19 @@ test('fill the margins without zooming or moving the original hills', () => {
         const summit = (m.halfZ + 7) * m.cols + m.halfX - 22;
         assert(m.map[4 * summit] > 180, 'ridge still occupies its original coordinates');
       }
+      const f = a.view.field;
+      let low = Infinity, high = 0, front = 0;
+      for (let j = f.fillFrom; j < f.points.length; j++) {
+        const p = f.points[j], y = f.map[4*p];
+        low = Math.min(low,y);
+        high = Math.max(high,y);
+        if (Math.floor(p / f.cols) === f.rows - 3) front = Math.max(front,y);
+      }
+      assert(high - low > 55, 'the surrounding grass has hills and low ground');
+      assert((f.halfZ - 2)*6*.64 - front*.768 > a.view.h/2 + 15, 'foreground roots extend below the screen');
       peaks.push(a.height);
     }
-    assert(peaks[0] < 50 && peaks[1] > 180 && peaks[2] > 85 && peaks[3] > 160);
+    assert(peaks[0] > 55 && peaks[0] < 110 && peaks[1] > 180 && peaks[2] > 85 && peaks[3] > 160);
     a.key('2');
     assert.equal(a.count, 0);
     assert(!a.landscape);
@@ -638,6 +663,33 @@ test('the first 2 opens a saved rectangle edge to edge, with edits replayed afte
   checkLandscape(a);
   assert.equal(a.store.get(key), album);
   const before = a.view.field;
+  // Detect the old straight step by averaging parallel strips along each
+  // edge. A local hill may be steep, but a whole edge must not be.
+  const {halfZ,halfX,cols,map} = before;
+  const centre = halfZ * cols + halfX;
+  const edges = [[-400,1,30],[400,1,30],[-290,cols,40],[370,cols,40]];
+  for (const [edge,axis,span] of edges) {
+    const start = centre + Math.round(edge/6) * axis;
+    let last;
+    for (let d = -17; d <= 21; d++) {
+      let sum = 0;
+      for (let i = -span; i <= span; i++) {
+        const p = start + Math.sign(edge)*d*axis + i*(cols/axis);
+        assert.equal(map[4*p+1],1);
+        sum += map[4*p];
+      }
+      const mean = sum / (2*span+1);
+      if (last !== undefined) assert(Math.abs(mean-last) < 3, 'ledge along edge ' + edge);
+      last = mean;
+    }
+  }
+  const sketch = new before.constructor(a.view.w, a.view.h, original.seed);
+  for (const row of strokes) for (const p of row) sketch.stamp(...p);
+  sketch.step(0,true);
+  for (const [x,z] of strokes.at(-1)) {
+    const p = centre + Math.round(z/6)*cols + Math.round(x/6);
+    assert.equal(map[4*p], sketch.map[4*p], 'preserve the painted summit');
+  }
   const ratio = a.view.w;
   a.tap(1,20,30);
   a.tap(3);

@@ -59,6 +59,28 @@
     return [];
   }
 
+  // Each landform is defined in ground cells by its centre, two radii,
+  // incline and rise. Keep these out of the saved strokes and camera fit.
+  const landforms = [
+    // Long, low swells running diagonally across open grass.
+    [[-62,-24,76,37,-.47,3.5], [4,-56,62,41,.38,2.5],
+     [30,19,95,39,-.54,2.9], [69,-14,48,34,-.6,2.2],
+     [-50,79,89,42,-.34,3.5], [68,99,68,52,.3,2.6]],
+    // Spurred peaks, with small foothills on alternating sides.
+    [[-67,-13,52,58,.6,3.6], [-85,39,33,34,-.3,4.9],
+     [23,-28,53,54,-.42,2.8], [52,-38,38,32,-.53,4.6],
+     [77,13,48,48,-.7,3.1], [26,86,61,44,.2,3.8], [-43,74,30,38,.6,2.5]],
+    // A hollow surrounded by uneven rounded knolls.
+    [[-59,2,46,52,.79,4.7], [-45,46,36,43,.55,3.3],
+     [6,60,48,34,-.46,3.6], [58,30,40,49,-1,5.6],
+     [69,-17,37,36,-.27,3.4], [28,-48,53,38,.14,2.6],
+     [-68,-55,81,40,-.2,1.8]],
+    // Banks that wind across a valley toward the foreground.
+    [[-76,-27,100,42,.68,4.4], [-19,-63,92,59,.27,2.4],
+     [68,-2,70,42,-.86,5.2], [92,12,40,58,-.6,3.1],
+     [-71,76,79,48,-.6,4.1], [-12,97,55,45,.35,3.3],
+     [66,80,70,42,-.38,5.3]]
+  ];
   const presets = examples();
   // A fresh drawing has empty space. Every nonempty entry opened through
   // the album gets grass right up to the edges, including older saves.
@@ -149,7 +171,7 @@
     const scene = landscapeFor(current);
     field = base || planting(scene || current);
     if (scene) {
-      field.extendMeadow(!presets.includes(scene));
+      field.extendMeadow(landforms[presets.indexOf(scene)]);
       for (let i = scene.strokes.length; i < current.strokes.length; i++) {
         for (const p of current.strokes[i]) field.stamp(...p);
       }

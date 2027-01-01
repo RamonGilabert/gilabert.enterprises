@@ -467,7 +467,10 @@ class GrassRenderer {
       this.lastLight = now;
       this.prepareLight(w, h);
       gl.blendEquation(gl.MAX);
-      blades(this.light, 3, 2, Math.pow(24 / this.density, .75));
+      // Always shadow one stem per pair in a continuous field. Skipping
+      // every third stem would skip entire cells at the old boundary.
+      const stride = Number.isFinite(m.fillFrom) ? 2 : 3;
+      blades(this.light, stride, 2, Math.pow(8 * stride / this.density, .75));
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
       gl.generateMipmap(gl.TEXTURE_2D);
