@@ -87,7 +87,9 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
     get landscape(){return classes.has('landscape');},
     get count(){return view.field.points.length;}, get pending(){return raf.size;},
     get height(){return view.field.points.reduce((peak,i) => Math.max(peak,view.field.map[4*i]), 0);},
-    get profile(){const f=view.field; return [f.seed,f.points.length,+this.height.toFixed(3)];},
+    // The album adds grass outside the original work. Track the planted
+    // cells separately so the same drawing can be compared in both views.
+    get profile(){const f=view.field; return [f.seed,Math.min(f.fillFrom, f.points.length),+this.height.toFixed(3)];},
   };
 }
 
@@ -198,13 +200,16 @@ test('touch 1, 3, 4, 2 and keyboard undo preserve saved work', () => {
   a.tap(3);
   assert.equal(a.saved.length,1);
   assert.equal(a.saved[0].strokes.length,1);
+  assert(!a.landscape);
   assert.deepEqual(a.profile,drawing);
   a.tap(4);
   assert.equal(a.count,0);
   a.key('z',{metaKey:true});
   assert.deepEqual(a.profile,drawing);
+  assert(!a.landscape);
   a.tap(4); a.tap(2);
   assert.deepEqual(a.profile,drawing);
+  checkLandscape(a);
   assert.equal(a.saved[0].strokes.length,1);
 });
 
@@ -218,6 +223,7 @@ test('desktop save then cycle immediately displays a different creation', () => 
   assert.notDeepEqual(a.profile,original);
   a.key('ArrowLeft');
   assert.deepEqual(a.profile,original);
+  checkLandscape(a);
 });
 
 test('cycle between a draft, snapshot and example, then reload local album', () => {
@@ -324,9 +330,13 @@ test('holding raises the ground smoothly and the compact save replays the same h
   assert.equal(a.saved[0].strokes[0].length,1);
   const b = launch({store:a.store});
   b.key('ArrowRight');
-  assert.equal(a.count,b.count);
+  checkLandscape(b);
   const f=a.view.field, g=b.view.field;
-  for (const i of f.points) assert(Math.abs(f.map[4*i] - g.map[4*i]) < .001);
+  assert.equal(a.count,g.fillFrom);
+  for (const i of f.points) {
+    if (f.target[i] >= .5) assert(Math.abs(f.map[4*i] - g.map[4*i]) < .001);
+    else assert(g.map[4*i] >= f.map[4*i] - .001);
+  }
 });
 
 test('one fast drag paints a continuous stroke and can be undone in one step', () => {
@@ -590,7 +600,7 @@ test('neighbouring grass transfers pressure and gaps do not', () => {
   assert.equal(w.data[2*p+2],0);
 });
 
-test('narrow phones still frame personal sketches without filling the margins', () => {
+test('narrow phones keep personal sketches at their original scale and fill around them', () => {
   const a = launch();
   a.mouse('down',95,370);
   a.mouse('move',805,370);
@@ -603,12 +613,50 @@ test('narrow phones still frame personal sketches without filling the margins', 
   a.tick();
   a.key('2');
   const {field, w} = a.view;
-  assert(field.points.length && !a.landscape);
+  checkLandscape(a);
   // Outermost roots can lean beyond their patch in a gust.
-  for (const p of field.points) {
+  for (const p of field.points.slice(0,field.fillFrom)) {
     const x = 6 * Math.abs((p % field.cols) - field.halfX);
     assert(x + 46 < w / 2, 'outer blades need room to move');
   }
+});
+
+test('the first 2 opens a saved rectangle edge to edge, with edits replayed after the fill', () => {
+  const key = 'gespa.v1.creacions';
+  const strokes = [];
+  for (let z = -290; z <= 370; z += 44) {
+    const row = [];
+    for (let x = -400; x <= 400; x += 25) row.push([x,z,.46]);
+    strokes.push(row);
+  }
+  strokes.push([[-200,40,4.4],[210,-130,3.2]]);
+  const original = {seed:635141,strokes};
+  const album = JSON.stringify([original]);
+  const a = launch({store:new Map([[key,album]])});
+  a.key('2');
+  assert.equal(a.view.field.seed, original.seed);
+  checkLandscape(a);
+  assert.equal(a.store.get(key), album);
+  const before = a.view.field;
+  const ratio = a.view.w;
+  a.tap(1,20,30);
+  a.tap(3);
+  assert.equal(a.saved[0].strokes.length, strokes.length + 1);
+  assert.deepEqual(a.saved[1], original);
+  const b = launch({store:a.store});
+  b.tap(2);
+  checkLandscape(b);
+  assert.equal(b.view.w,ratio);
+  assert.deepEqual(Array.from(b.view.field.target),Array.from(before.target));
+  b.key('4');
+  assert(!b.landscape && !b.count);
+  b.key('z',{metaKey:true});
+  checkLandscape(b);
+  b.key('z',{metaKey:true});
+  checkLandscape(b);
+  b.key('4');
+  b.tap();
+  assert(!b.landscape);
 });
 
 test('a tall hill remains in view on rotation to landscape', () => {

@@ -60,11 +60,23 @@
   }
 
   const presets = examples();
-  // The first stroke identifies a landscape even after saving or editing.
-  // The field beyond it is generated for the current view, never serialized.
+  // A fresh drawing has empty space. Every nonempty entry opened through
+  // the album gets grass right up to the edges, including older saves.
   function landscapeFor(item) {
-    return presets.find(p => p.seed === item.seed && (p.strokes[0] === item.strokes[0] ||
+    if (!item.strokes.length || (item === draft && !item.fillAfter)) return null;
+    // Older edits of the built-ins already grew on top of a filled field.
+    const preset = presets.find(p => p.seed === item.seed && (p.strokes[0] === item.strokes[0] ||
       JSON.stringify(p.strokes[0]) === JSON.stringify(item.strokes[0])));
+    if (preset) return preset;
+    const n = item.fillAfter;
+    if (Number.isInteger(n) && n > 0 && n < item.strokes.length) {
+      return {seed:item.seed, strokes:item.strokes.slice(0,n)};
+    }
+    return item;
+  }
+
+  function editableCopy(item) {
+    return {seed:item.seed, strokes:item.strokes.slice(), fillAfter:landscapeFor(item)?.strokes.length || 0};
   }
   // Keep unfinished drawings in this tab when editing a different creation.
   const sketches = [];
@@ -137,8 +149,8 @@
     const scene = landscapeFor(current);
     field = base || planting(scene || current);
     if (scene) {
-      field.extendMeadow();
-      for (let i = 1; i < current.strokes.length; i++) {
+      field.extendMeadow(!presets.includes(scene));
+      for (let i = scene.strokes.length; i < current.strokes.length; i++) {
         for (const p of current.strokes[i]) field.stamp(...p);
       }
       field.step(0, true);
@@ -249,7 +261,7 @@
     if (current !== draft) {
       // Edits are made to a copy. Saved creations are immutable.
       keepDraft();
-      draft = { seed: current.seed, strokes: current.strokes.slice() };
+      draft = editableCopy(current);
       current = draft;
     }
     beforeClear = null;
@@ -299,6 +311,7 @@
     for (const other of [...sketches, ...presets]) if (!list.some(a => same(a, other))) list.push(other);
     const index = list.findIndex(a => same(a, current));
     current = list[(index + direction + list.length) % list.length];
+    if (current === draft && !draft.fillAfter) draft.fillAfter = draft.strokes.length;
     beforeClear = null;
     status.textContent = 'Creació ' + (list.indexOf(current) + 1) + ' de ' + list.length;
     reveal();
@@ -307,6 +320,11 @@
   function save() {
     if (!current.strokes.length) return;
     const copy = { seed:current.seed, strokes:current.strokes.slice() };
+    // Save only the boundary between the original and the new strokes.
+    // Rebuild the surrounding grass for the viewer's screen on each visit.
+    if (current.fillAfter > 0 && current.fillAfter < copy.strokes.length) {
+      copy.fillAfter = current.fillAfter;
+    }
     const latest = readSaved();
     // Preserve work saved in another tab while this one was open.
     for (const item of latest) if (!saved.some(s => same(s, item))) saved.push(item);
@@ -326,7 +344,7 @@
   function clear() {
     if (!current.strokes.length) return;
     keepDraft();
-    beforeClear = current;
+    beforeClear = editableCopy(current);
     current = draft = empty();
     wind = new GespaWind(width, height, reduced.matches);
     status.textContent = 'Prat buit.';
@@ -336,10 +354,11 @@
   function undo() {
     if (current === draft && current.strokes.length) {
       current.strokes.pop();
+      if (draft.fillAfter) draft.fillAfter = Math.min(draft.fillAfter, draft.strokes.length);
       if (current.strokes.length) reset();
       else fit();
     } else if (beforeClear) {
-      current = draft = { seed: beforeClear.seed, strokes:beforeClear.strokes.slice() };
+      current = draft = beforeClear;
       beforeClear = null;
       reveal();
     }

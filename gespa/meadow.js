@@ -107,9 +107,11 @@ class Meadow {
 
   // Carry the meadow past the frame, including the roots of the tall
   // foreground blades. World coordinates keep the light fixed on resize.
-  extendMeadow() {
+  extendMeadow(blendMargins = false) {
+    this.blendMargins = blendMargins;
     const { cols, rows, target, points, left, right } = this;
     this.fillFrom = points.length;
+    const base = blendMargins ? .415 : .38;
     const sunlight = this.sunlight = new Float32Array(target.length);
     for (let j = 12; j < rows - 2; j++) {
       left[j] = Math.min(left[j], 9);
@@ -121,7 +123,7 @@ class Meadow {
         const x = i - this.halfX, p = j * cols + i;
         const wave = Math.sin(.063 * x + .086 * z + this.seed + Math.sin(.088 * z));
         const light = Math.cos(.103 * x - .054 * z + this.seed);
-        const bed = .38 + .046 * wave + .036 * light;
+        const bed = base + .046 * wave + .036 * light;
         if (target[p] < .027) points.push(p);
         target[p] = Math.max(target[p], bed);
         sunlight[p] = .13 + .088 * wave + .046 * light - .095 * Math.tanh(.019 * (x + z));
@@ -245,7 +247,10 @@ class Meadow {
         const dx = (map[k + 4] - map[k - 4]) / (2 * CELL);
         const dz = (map[k + stride] - map[k - stride]) / (2 * CELL);
         const slope = Math.sqrt(1 + dx * dx + dz * dz);
-        const front = (.81 * dx + .59 * dz) / slope;
+        // Fade the old glint around a saved patch where it meets the new
+        // grass. Keep the directional light on its raised ridges.
+        const relief = this.blendMargins ? .25 + .75 * smooth(1.4,3.8,mass[i]) : 1;
+        const front = (.81 * dx + .59 * dz) / slope * relief;
         const upSun = map[k - 3 * stride - 16 + 1] || 0;
         const middle = map[k - 5 * stride - 36 + 1] || 0;
         const far = map[k - 9 * stride - 68 + 1] || 0;
