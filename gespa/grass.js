@@ -129,6 +129,18 @@ void main() {
   float vigor = .5 + .5 * sin(.188 * p.x + .15 * p.y + 3. * trait.z);
   float sprout = smoothstep(.009, .183, growth - .078 * r + .088 * (vigor - .5) * growth / (.045 + growth));
   float len = blade.z * sprout * (.32 + .68 * growth);
+#ifndef FROM_SUN
+  // Roots beyond the frame still shade their neighbours. Skip their
+  // camera pass only when even a fully extended arc cannot enter view.
+  if (growth >= .67) {
+    vec2 base = project(p, earth.r);
+    vec2 edge = view * .5 + 7.;
+    if (base.y + depth * len < -edge.y || base.y - len > edge.y || abs(base.x) > edge.x + len) {
+      gl_Position = vec4(2., 2., 0., 1.);
+      return;
+    }
+  }
+#endif
   vec2 center = project(p, earth.r + .47 * len);
   vec2 air = texture(wind, .5 + center / view).rg;
   // Neighbouring blades can catch one another. Project their relative
@@ -312,9 +324,13 @@ class GrassRenderer {
       this.right = this.front = -Infinity;
     }
     if (this.count === total) return;
+    // Submit nearer rows first so depth testing rejects hidden fragments.
+    // Only sort the initial fill. Subsequent brushwork can append normally.
+    const full = Number.isFinite(m.fillFrom);
+    const points = full && !this.count ? new Uint32Array(m.points).sort().reverse() : m.points;
     const added = new Float32Array((total - this.count) * 2);
     for (let n = this.count; n < total; n++) {
-      const i = m.points[n];
+      const i = points[n];
       const x = (i % m.cols - m.halfX) * CELL, z = (Math.floor(i / m.cols) - m.halfZ) * CELL;
       added[2 * (n - this.count)] = x;
       added[2 * (n - this.count) + 1] = z;
@@ -326,7 +342,6 @@ class GrassRenderer {
     const grow = total > this.capacity;
     // A filled field already occupies nearly the entire grid. Reserve its
     // bounds on the GPU once and skip the second copy in JS memory.
-    const full = Number.isFinite(m.fillFrom);
     if (grow) this.capacity = full ? m.target.length : Math.max(1024, Math.ceil(total * 1.65));
     const append = (buffer, name, data, size, stems = false) => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -352,7 +367,7 @@ class GrassRenderer {
       }
     };
     append(this.cells, 'centers', added, 2);
-    const roots = m.makeRoots(this.count, density);
+    const roots = m.makeRoots(this.count, density, points);
     append(this.blades, 'roots', roots, 8, true);
 
     // Pair each blade with another in its tuft once, when it sprouts.
@@ -403,6 +418,7 @@ class GrassRenderer {
     const gl = this.gl;
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (!m.points.length) return;
+    const full = Number.isFinite(m.fillFrom);
     const fresh = this.field !== m;
     if (fresh || dirty) {
       this.upload(m);
@@ -467,24 +483,28 @@ class GrassRenderer {
       this.lastLight = now;
       this.prepareLight(w, h);
       gl.blendEquation(gl.MAX);
-      // Always shadow one stem per pair in a continuous field. Skipping
-      // every third stem would skip entire cells at the old boundary.
-      const stride = Number.isFinite(m.fillFrom) ? 2 : 3;
-      blades(this.light, stride, 2, Math.pow(8 * stride / this.density, .75));
+      // Keep one shadow sample for each full tuft, regardless of stem count.
+      const stride = full ? m.bladeCount(1, this.density) : 3;
+      blades(this.light, stride, 2, Math.pow((full ? 20 : 24) / this.density, .75));
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.blendEquation(gl.FUNC_ADD);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
-    use(this.shadow);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Continuous turf already covers the entire screen. The ground shadow
+    // only shows around the outside of a freehand drawing.
+    if (full) gl.disable(gl.BLEND);
+    else {
+      use(this.shadow);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
     gl.enable(gl.DEPTH_TEST);
     use(this.soil);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cells);
     attr(1, 2, 2, 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     gl.disable(gl.BLEND);
-    blades(this.grass, 1, 6, Math.pow(8 / this.density, .58));
+    blades(this.grass, 1, full ? 4 : 6, Math.pow(8 / this.density, .58));
   }
 }

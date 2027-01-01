@@ -481,7 +481,7 @@ test('filling a meadow keeps blade and shadow detail constant', () => {
   full.extendMeadow();
   full.step(0,true);
   renderer.draw(full,wind,w,h,true);
-  assert.equal(draws.grass.perTuft,2);
+  assert.equal(draws.grass.perTuft,4);
   assert.equal(draws.shadow.perTuft,1);
 });
 
@@ -502,7 +502,7 @@ test('the same cell grows identical grass inside and outside the original painti
   for (const n of [3,6]) {
     const roots = field.makeRoots(0,n);
     const reference = plain.makeRoots(0,n);
-    const stride = 8 * n/3;
+    const stride = 8 * (2*n/3);
     assert.equal(roots.length, stride * field.points.length);
     for (const i of [0, Math.floor(planted/2), planted-1, planted, before-1]) {
       const j = order.get(field.points[i]);
@@ -555,14 +555,34 @@ test('fill the margins without zooming or moving the original hills', () => {
         high = Math.max(high,y);
         if (Math.floor(p / f.cols) === f.rows - 3) front = Math.max(front,y);
       }
-      assert(high - low > 55, 'the surrounding grass has hills and low ground');
+      assert(high - low > 135, 'the surrounding grass has substantial relief');
       assert((f.halfZ - 2)*6*.64 - front*.768 > a.view.h/2 + 15, 'foreground roots extend below the screen');
       peaks.push(a.height);
     }
-    assert(peaks[0] > 55 && peaks[0] < 110 && peaks[1] > 180 && peaks[2] > 85 && peaks[3] > 160);
+    assert(peaks[0] > 160 && peaks[1] > 270 && peaks[2] > 185 && peaks[3] > 250);
     a.key('2');
     assert.equal(a.count, 0);
     assert(!a.landscape);
+  }
+});
+
+test('a brush on a steep landscape lands on the visible slope under it', () => {
+  const a = launch();
+  for (let i = 0; i < 4; i++) {
+    a.key('2');
+    const {field:f, w, h} = a.view;
+    const surface = f.brushSurface();
+    for (let x = -Math.floor(w/12); x <= w/12; x += 7) {
+      const col = x + f.halfX;
+      for (let y = -h/2; y <= h/2; y += 18) {
+        const z = surface(x*6, (y + 22) / .64);
+        const row = z/6 + f.halfZ;
+        const p = Math.floor(row)*f.cols + col;
+        const rise = f.map[4*p] * (1 - row%1) + f.map[4*(p+f.cols)] * (row%1);
+        const screenY = z*.64 - Math.sqrt(1-.64**2)*rise - 22;
+        assert(Math.abs(screenY - y) < .1, 'stroke moved to a neighbouring ridge');
+      }
+    }
   }
 });
 

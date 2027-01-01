@@ -4,6 +4,9 @@
 // down about 40 degrees. A stroke is stored as deposits on that plane, so the
 // same drawing can be grown again on a different size screen.
 const CELL = 6;
+// The front slopes can reach into the view from well below its lower edge.
+const PAD = 40;
+const BACK = PAD - 14;
 const DEPTH = 0.64;
 const UP = Math.sqrt(1 - DEPTH * DEPTH);
 const RADIUS = 68;
@@ -46,7 +49,7 @@ class Meadow {
   constructor(width, height, seed) {
     this.seed = seed;
     this.halfX = Math.ceil(width / (2 * CELL)) + 20;
-    this.halfZ = Math.ceil(height / (2 * CELL * DEPTH)) + 24;
+    this.halfZ = Math.ceil(height / (2 * CELL * DEPTH)) + PAD;
     this.cols = 2 * this.halfX + 1;
     this.rows = 2 * this.halfZ + 1;
     this.target = new Float32Array(this.cols * this.rows);
@@ -88,9 +91,23 @@ class Meadow {
     this.firstChanged = this.target.length;
     this.lastChanged = -1;
     const reach = (tallest * UP + 48) / DEPTH;
+    const full = Number.isFinite(this.fillFrom);
     return (x, z) => {
       const col = Math.round(x / CELL) + this.halfX;
       const last = Math.min(this.rows - 1, Math.floor((z + reach) / CELL) + this.halfZ);
+      if (full) {
+        // Trace the visible surface front to back. A distant summit
+        // shouldn't pull a stroke away from the slope under the pointer.
+        const first = Math.floor(z / CELL) + this.halfZ;
+        let previous = Infinity;
+        for (let row = last; row >= first; row--) {
+          const depth = (row - this.halfZ) * CELL;
+          const gap = (depth - z) * DEPTH - heights[row * this.cols + col] * UP;
+          if (gap <= 0) return depth - CELL * gap / (previous - gap);
+          previous = gap;
+        }
+        return z;
+      }
       let best = 0, crest = z;
       for (let row = Math.ceil(z / CELL) + this.halfZ; row <= last; row++) {
         const h = heights[row * this.cols + col];
@@ -136,7 +153,7 @@ class Meadow {
     const sunlight = this.sunlight = new Float32Array(target.length);
     const phase = (this.seed % 953) * .047;
     // Include every up-sun sample for the visible left and rear edges.
-    for (let j = 10; j < rows - 2; j++) {
+    for (let j = BACK; j < rows - 2; j++) {
       left[j] = Math.min(left[j], 2);
       right[j] = Math.max(right[j], cols - 10);
       this.shadeRow(j, 2, cols - 10);
@@ -154,10 +171,14 @@ class Meadow {
         if (hills) {
           // Keep rolling beyond the composed hills on wide or tall screens.
           const outer = smooth(76, 132, Math.max(.81 * Math.abs(x), Math.abs(z - 20)));
-          const rolls = 3.25 * outer * smooth(-.45, .92, swell);
-          target[p] = Math.max(m, .55 + .47 * (1 + swell) + rolls);
+          const rolls = (1.65 + 5.35 * outer) * smooth(-.28, .92, swell);
+          // Let the main summits stand clear of the new foothills.
+          const peak = m * (1 + .65 * smooth(3, 10, m));
+          target[p] = Math.max(peak, .55 + .47 * (1 + swell) + rolls);
         } else if (level > 0 && m < crest) {
-          const bed = floor + spread * .76 * swell;
+          const saddle = Math.cos(.072 * x - .036 * z + turn + .55 * wave + phase);
+          const ridge = .5 * bank + .25 * (ripple + saddle);
+          const bed = floor + spread * (1.95 * ridge + 3.25 * smooth(.25, 1, ridge));
           const raised = smooth(.5 + level * 1.04, crest, m);
           target[p] = Math.max(.5, bed + raised * (m - bed));
         } else target[p] = Math.max(.5, m);
@@ -179,13 +200,13 @@ class Meadow {
       for (let i = start; i <= end; i++) {
         const dx = i - halfX - cx, side = 1 - (dx / rx) ** 2;
         const mid = halfZ + cz + dx * tilt;
-        const back = Math.max(10, Math.ceil(mid - rz));
+        const back = Math.max(BACK, Math.ceil(mid - rz));
         const front = Math.min(rows - 3, Math.floor(mid + rz));
         for (let j = back; j <= front; j++) {
           const d = side - ((j - mid) / rz) ** 2;
           if (d <= 0) continue;
           const p = j * cols + i;
-          target[p] += lift * d * d * d * (1 - smooth(1, 6, mass[p]));
+          target[p] += lift * d * d * d * (1 - smooth(1, 8, mass[p]));
         }
       }
     }
@@ -329,11 +350,11 @@ class Meadow {
   // Use the same tuft everywhere in a landscape, including the original
   // painting. The camera, wind and stroke order never change its density.
   bladeCount(n, blades) {
-    return n * (Number.isFinite(this.fillFrom) ? Math.ceil(blades / 3) : blades);
+    return n * (Number.isFinite(this.fillFrom) ? Math.ceil(2 * blades / 3) : blades);
   }
 
-  makeRoots(from, blades) {
-    const { points, cols } = this;
+  makeRoots(from, blades, points = this.points) {
+    const { cols } = this;
     const full = Number.isFinite(this.fillFrom);
     const count = this.bladeCount(1, blades);
     const data = new Float32Array((points.length - from) * count * 8);
@@ -357,11 +378,11 @@ class Meadow {
         const angle = rand() * Math.PI * 2;
         const spread = Math.sqrt(rand());
         const px = Math.cos(angle) * spread, pz = Math.sin(angle) * spread;
-        const head = rand() < (full ? .00273 : .00091);
+        const head = rand() < (full ? .001365 : .00091);
         data[at++] = x + px * 4.4;
         data[at++] = z + pz * 4.4;
         data[at++] = length * (head ? 1.32 + rand() * .31 : .61 + .53 * rand());
-        data[at++] = head ? -1 : (.82 + rand() * 1.28) * (full ? 1.35 : 1);
+        data[at++] = head ? -1 : (.82 + rand() * 1.28) * (full ? 1.065 : 1);
         data[at++] = lean + .33 * px + .096 * (rand() - .5);
         data[at++] = away + .38 * pz + .094 * (rand() - .5);
         data[at++] = tint + (rand() - .5) * .22;

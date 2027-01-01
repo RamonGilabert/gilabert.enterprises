@@ -170,14 +170,15 @@ class PencilRenderer {
       this.prepare(m);
       dirty = true;
     }
-    if (dirty) this.shade(m);
+    const full = Number.isFinite(m.fillFrom);
+    if (dirty && !full) this.shade(m);
     if (!this.image || width !== this.W || height !== this.H) {
       this.W = width;
       this.H = height;
       this.image = c.createImageData(width, height);
       this.pixels32 = new Uint32Array(this.image.data.buffer);
     }
-    this.pixels32.fill(0);
+    this.pixels32.fill(full ? 0xff0e3020 : 0);
     const scaleX = width / w, scaleY = height / h;
     const r = this.blades;
     const widthScale = this.widthScale;
@@ -200,6 +201,7 @@ class PencilRenderer {
         const t = smooth(.006, .185, growth - .105 * variation);
         const len = t * r[a+2] * (.32 + .68 * growth) * (1 + fringe * (.88 * variation - .16));
         if (len < 1) continue;
+        if (full && (Math.abs(x) > w/2 + len + 7 || y - len > h/2 + 7 || y + len * DEPTH < -h/2 - 7)) continue;
         const u = clamp((x / w + .5) * wind.cols - .5, 0, wind.cols - 1.0001);
         const v = clamp(((y - .37 * len) / h + .5) * wind.rows - .5, 0, wind.rows - 1.0001);
         const n = Math.floor(v) * stride + 2 * Math.floor(u), b = n + stride;
@@ -257,6 +259,7 @@ class PencilRenderer {
       }
     }
     c.putImageData(this.image, 0, 0);
+    if (full) return;
     c.setTransform(scaleX, 0, 0, scaleY, width / 2, height / 2);
     c.globalCompositeOperation = 'destination-over';
     c.globalAlpha = .95 - .12 * sky;
