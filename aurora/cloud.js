@@ -1,6 +1,6 @@
 import {hardware, software} from './paint.js?v=dfa7a564e725';
 import {at, clamp, levels} from './forecast.js?v=a7fa1c914fba';
-import {projection} from './view.js?v=81710cf1f102';
+import {projection} from './view.js?v=668cef783be0';
 
 function randomStream(seed) {
   return () => {
@@ -44,7 +44,8 @@ export function drift(grains, output, w, h, dpr, t, transform = projection(w, h)
     // Share the map's zoom origin. Nearby flecks respond more strongly
     // than the distant field, with no change of seed during a gesture.
     const parallax = .29 + .54*p.depth;
-    const magnification = 1 + (zoom-1)*parallax;
+    // Below 1× let the flecks shrink without pulling the sky away from the edges.
+    const magnification = 1 + Math.max(0, zoom-1)*parallax;
     let px = w*.5 + (x-.5)*1.1*w*magnification + (dx-ox)*parallax;
     let py = pivotY + ((1-y)*h + skyTilt*parallax - pivotY)*magnification + skyShift*parallax;
     if (px < -.14*w) px += 1.17*w*magnification;
@@ -56,7 +57,7 @@ export function drift(grains, output, w, h, dpr, t, transform = projection(w, h)
     output[i++] = 198*k;
     output[i++] = 221*k;
     output[i++] = 226*k;
-    output[i++] = Math.max(.94, .5 + p.radius*dpr*Math.sqrt(magnification));
+    output[i++] = Math.max(.94, .5 + p.radius*dpr*Math.sqrt(1 + (zoom-1)*parallax));
   }
 }
 

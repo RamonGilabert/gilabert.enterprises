@@ -97,6 +97,8 @@ button, strong, small { font: inherit; }
   --base: clamp(48px, 7dvh, 72px);
   position: absolute;
   inset: auto 0 0;
+  width: min(100%, clamp(320px, 64%, 760px));
+  margin-inline: auto;
   height: clamp(72px, 12dvh, 116px);
   touch-action: none;
   cursor: ew-resize;
@@ -154,7 +156,11 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   border-block: 6px solid transparent;
   height: 1px;
   background: #e1efeb50 padding-box;
-  transition: background-color .18s;
+  opacity: 0;
+  transition: opacity .2s, background-color .18s;
+}
+@media (hover: hover) {
+  #controls:hover #scrubber { opacity: 1; }
 }
 #scrubber::before {
   content: "";
@@ -177,7 +183,8 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   box-shadow: 0 0 7px #cffff7a6;
   transform: translateX(-50%) scaleX(var(--stretch));
 }
-.scrubbing #scrubber { background-color: #e1efeb88; }
+#controls :focus-visible ~ #scrubber { opacity: 1; }
+.scrubbing #scrubber { opacity: 1; background-color: #e1efeb88; }
 @media (max-height: 540px) {
   #controls { --base: 32px; height: 56px; }
 }
@@ -221,12 +228,11 @@ input:focus-visible + #readout { outline: 1px solid currentColor; outline-offset
   position: relative;
   min-width: 44px;
   color: inherit;
-  text-decoration: underline 1px #e1efeb70;
-  text-underline-offset: .22em;
+  text-decoration: none;
   touch-action: none;
 }
 #probe:not([hidden]) #place[href] { pointer-events: auto; }
-#place:hover, #place:focus-visible, #place:active { text-decoration-color: currentColor; }
+#place:hover, #place:focus-visible, #place:active { color: white; text-shadow: 0 0 6px #dbfff8ac; }
 /* Enlarge the touch target without shifting the forecast lines or the pin. */
 #place::before { content: ""; position: absolute; inset: -19px -12px -6px; }
 #label span { animation-delay: .21s; }

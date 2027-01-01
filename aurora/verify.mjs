@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {at, bulletin, conditions, currentMinute, field, forecast, HOUR, HOURS, prepare, validForecast} from './forecast.js';
 import {advanceSweep, drift, particles, pickLight, sky, update} from './cloud.js';
-import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, overview, pan, pick, project, projection, tilt, zoomAt} from './view.js';
+import {anchor, appleMapsURL, clearerAbove, dragTilt, focus, interpolate, maxZoom, minZoom, overview, pan, pick, project, projection, tilt, zoomAt} from './view.js';
 import {afterglow} from './paint.js';
 
 const archive = JSON.parse(readFileSync(new URL('./archive.json', import.meta.url)));
@@ -209,12 +209,35 @@ test('pinch and wheel zoom preserve the pointer anchor even between animation fr
     assert.deepEqual(anchor(map, frame, overview, 0, clientHeight), {x, y});
     const goal = zoomAt(frame, overview, x, y, 100);
     assert.equal(goal.zoom, maxZoom);
-    assert.equal(zoomAt(frame, goal, x, y, .2), overview);
+    assert.deepEqual(zoomAt(frame, goal, x, y, 1), overview);
+    assert.deepEqual(zoomAt(frame, goal, x, y, .2), {...overview, zoom: minZoom});
     for (let i = 0; i <= 20; i++) {
       const camera = interpolate(overview, goal, i/20);
       const [u, v] = project(place, frame, camera);
       assert.ok(Math.hypot(u-x, v-y) < 1e-8);
       assert.equal(pick(map, frame, x, y, camera), place);
+    }
+  }
+});
+
+test('pulling back past the opening view preserves tilt and keeps the pin on the coast', () => {
+  const place = {x: -.155, y: .252};
+  const map = {points: [place]};
+  for (const [clientWidth, clientHeight] of [[1160, 744], [390, 844], [844, 390]]) {
+    const frame = {clientWidth, clientHeight};
+    for (const delta of [-Math.PI, 0, Math.PI]) {
+      const start = tilt(overview, delta);
+      const [x, y] = project(place, frame, start);
+      const close = focus(place, 2, start);
+      const wide = zoomAt(frame, close, x, y, .1);
+      assert.equal(wide.zoom, .5);
+      assert.equal(wide.pitch, start.pitch);
+      assert.equal(pan(frame, wide, 36, 60), wide);
+      const [cx, cy] = project(overview, frame, start);
+      const [u, v] = project(place, frame, wide);
+      assert.ok(Math.hypot(u - (x + cx)/2, v - (y + cy)/2) < 1e-8);
+      assert.equal(pick(map, frame, u, v, wide), place);
+      assert.deepEqual(zoomAt(frame, wide, u, v, 1), start);
     }
   }
 });
@@ -534,18 +557,23 @@ test('the background moves independently and fills both sides at different sizes
   for (const [width, height] of [[390, 844], [1280, 800], [3840, 2160]]) {
     const grains = sky(width, height);
     assert.ok(grains.length <= 12000);
-    function frame(t) {
+    function frame(t, camera) {
       const out = new Float32Array(6 * (1 + grains.length));
       out.fill(-1, 0, 6);
-      drift(grains, out, width, height, 1, t);
+      drift(grains, out, width, height, 1, t, projection(width, height, camera));
       assert.ok(out.subarray(0, 6).every(n => n === -1));
       assert.ok(out.every(Number.isFinite));
       return out;
     }
     const still = frame(0);
-    const xs = still.filter((x, i) => i > 0 && i % 6 === 0 && x >= 0 && x <= width);
-    assert.ok(xs.some(x => x < .05 * width));
-    assert.ok(xs.some(x => x > .95 * width));
+    for (const skyFrame of [still, frame(0, tilt({...overview, zoom: minZoom}, Math.PI))]) {
+      const xs = skyFrame.filter((x, i) => i > 0 && i % 6 === 0 && x >= 0 && x <= width);
+      assert.ok(xs.some(x => x < .05 * width));
+      assert.ok(xs.some(x => x > .95 * width));
+      const ys = skyFrame.filter((y, i) => i > 6 && i % 6 === 1 && y >= 0 && y <= height);
+      assert.ok(ys.some(y => y < .05 * height));
+      assert.ok(ys.some(y => y > .95 * height));
+    }
     assert.notDeepEqual(frame(1), still);
     assert.deepEqual(frame(0), still);
   }

@@ -7,7 +7,7 @@ const initialSlope = .655;
 const profileSlope = .4;
 const latitudeLimit = .31;
 export const overview = Object.freeze({zoom: 1, x: 0, y: 0, pitch: Math.asin(initialSlope), offsetY: 0, skyY: 0});
-export const maxZoom = 4;
+export const minZoom = .5, maxZoom = 4;
 const initialLift = Math.cos(overview.pitch);
 
 export function tilt(camera, delta) {
@@ -106,12 +106,12 @@ export function anchor(map, frame, camera, x, y) {
   return {x, y: camera.pitch < .1 ? v : y};
 }
 
-// Limit travel towards the ocean and ease back to the full island at 1×.
-const travel = zoom => Math.min(1, (zoom - 1) * 1.25);
+// Ease back to the full island at 1× and keep it centred farther out.
+const travel = zoom => clamp((zoom - 1) * 1.25);
 
 export function focus(point, zoom, camera = overview) {
-  if (zoom <= 1) return camera.pitch === overview.pitch ? overview : {...overview, pitch: camera.pitch};
-  zoom = clamp(zoom, 1, maxZoom);
+  zoom = clamp(zoom, minZoom, maxZoom);
+  if (zoom <= 1) return {...overview, zoom, pitch: camera.pitch};
   const range = travel(zoom);
   const x = clamp(point.x, -.44 * range, .44 * range);
   // Follow the two sloping stretches of the south coast. The corners of
@@ -151,8 +151,8 @@ export function pan(frame, camera, dx, dy) {
 
 // The ground beneath a wheel cursor or pinch midpoint stays under it.
 export function zoomAt(frame, camera, x, y, zoom) {
-  zoom = clamp(zoom, 1, maxZoom);
-  if (zoom === 1) return focus(camera, 1, camera);
+  zoom = clamp(zoom, minZoom, maxZoom);
+  if (zoom <= 1) return focus(camera, zoom, camera);
   if (zoom === camera.zoom) return camera;
   const m = projection(frame.clientWidth, frame.clientHeight, camera);
   const change = 1 - camera.zoom / zoom;

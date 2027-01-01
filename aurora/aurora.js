@@ -1,6 +1,6 @@
 import {field, at, clamp, conditions, currentMinute, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=a7fa1c914fba';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=2128a5607747';
-import {overview, tilt, dragTilt, pan, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=81710cf1f102';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=48e5a1885aa7';
+import {overview, tilt, dragTilt, pan, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=668cef783be0';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('#island'), view = $('main'), controls = $('#controls'), range = $('input');
@@ -403,7 +403,8 @@ function magnify(x, y, factor) {
   moveCamera(zoomAt(view, start, origin.x, origin.y, start.zoom * factor), 190);
 }
 
-canvas.addEventListener('wheel', e => {
+// Keep zoom working when the pointer is over the pin's link or the clock.
+view.addEventListener('wheel', e => {
   e.preventDefault();
   const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.clientHeight : 1;
   const amount = e.deltaY * unit * (e.ctrlKey ? .009 : .0023);
@@ -413,18 +414,18 @@ canvas.addEventListener('wheel', e => {
 // Safari reports trackpad magnification as gesture events. Touchscreen
 // pinches already have two captured pointers and are handled below.
 let trackpad;
-canvas.addEventListener('gesturestart', e => {
+view.addEventListener('gesturestart', e => {
   e.preventDefault();
   if (gesture) return;
   trackpad = {camera, ...anchor(map, view, camera, e.clientX, e.clientY)};
 });
-canvas.addEventListener('gesturechange', e => {
+view.addEventListener('gesturechange', e => {
   e.preventDefault();
   if (!trackpad || gesture) return;
   const {camera: start, x, y} = trackpad;
   moveCamera(zoomAt(view, start, x, y, start.zoom * e.scale), 105);
 });
-canvas.addEventListener('gestureend', () => { trackpad = null; });
+view.addEventListener('gestureend', () => { trackpad = null; });
 
 // Lock each drag to its starting region. Panning or tilting past the bottom
 // edge must never scrub time.
@@ -449,8 +450,13 @@ function revealScrubber() {
   gesture.held = true;
   controls.classList.add('scrubbing');
 }
-function seekPosition(position, length) {
-  scrub(Math.round(end * clamp((position - 12) / Math.max(1, length - 24))));
+function seekPointer(e) {
+  // Side drags use the full height. Horizontal drags follow the visible track.
+  const {left, width} = scrubber.getBoundingClientRect();
+  const fraction = gesture.kind === 'side'
+    ? (view.clientHeight - e.clientY - 12) / Math.max(1, view.clientHeight - 24)
+    : (e.clientX - left) / Math.max(1, width);
+  scrub(Math.round(end * clamp(fraction)));
 }
 
 function finger(e) {
@@ -488,8 +494,10 @@ view.addEventListener('pointerdown', e => {
   const kind = bottom ? 'time' : !onPlace && atSide(e.clientX) ? 'side' : 'map';
   gesture = {...finger(e), current: finger(e), kind, onDate, onPlace, second, moving: false};
   (onDate ? readout : onPlace ? placeLink : view).setPointerCapture(e.pointerId);
-  if (kind !== 'map') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
-  if (bottom && !onDate) seekPosition(e.clientX, view.clientWidth);
+  if (bottom && !onDate) {
+    revealScrubber();
+    seekPointer(e);
+  } else if (kind !== 'map') hold = setTimeout(revealScrubber, onDate ? 200 : 115);
 });
 function pinch(g, ending = false) {
   const center = midpoint(g.a, g.b);
@@ -551,10 +559,8 @@ function follow(e) {
       }
     } else revealScrubber();
   }
-  if (gesture.kind === 'side') {
-    seekPosition(view.clientHeight - e.clientY, view.clientHeight);
-  } else if (gesture.kind === 'time') {
-    seekPosition(e.clientX, view.clientWidth);
+  if (gesture.kind === 'side' || gesture.kind === 'time') {
+    seekPointer(e);
   } else if (gesture.kind === 'pan') {
     gesture.camera = pan(view, gesture.camera, e.clientX - previous.x, e.clientY - previous.y);
     moveCamera(gesture.camera, 85);
@@ -639,7 +645,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-// Start the visible clock and scrubber at the current UTC hour even on a
+// Start the clock and scrubber at the current UTC hour even on a
 // cold load. Only use an older archive if the live feeds fail.
 apply(backup.start === Math.floor(Date.now() / HOUR) * HOUR ? backup : undefined);
 canvas.parentElement.removeAttribute('data-poster');
