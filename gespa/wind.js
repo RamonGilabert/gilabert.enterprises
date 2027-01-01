@@ -22,6 +22,7 @@ class GespaWind {
     this.data = new Float32Array(n);
     this.velocity = new Float32Array(n);
     this.air = new Float32Array(n);
+    this.wake = new Float32Array(n);
     this.planted = new Uint32Array(n / 2);
     this.cover = new Float32Array(n / 2);
     this.count = 0;
@@ -130,7 +131,7 @@ class GespaWind {
       const t = (i + .5) / count;
       this.parcels.push({
         x: p.x + t * dx, y: p.y + t * dy, u: dx / length, v: dy / length,
-        speed: s * speed * drag, radius, strength, age: 0
+        speed: s * speed * drag, radius, strength, hover, age: 0
       });
     }
     if (this.parcels.length > 200) this.parcels.splice(0, this.parcels.length - 200);
@@ -186,10 +187,13 @@ class GespaWind {
   advect(dt) {
     const { cols, rows, dx, dy, air, parcels } = this;
     let kept = 0;
+    let wake;
     for (const p of parcels) {
       p.age += dt;
       if (p.age > 1.25) continue;
       parcels[kept++] = p;
+      if (p.hover && !wake) wake = this.wake.fill(0);
+      const flow = p.hover ? wake : air;
       const travel = p.speed * (1 - Math.exp(-1.6 * p.age)) / 1.6;
       const x = p.x + travel * p.u, y = p.y + travel * p.v;
       const r = p.radius * (1 + .63 * p.age);
@@ -208,12 +212,22 @@ class GespaWind {
           const k = strength * w * w * w;
           // Slight outward shear at the flanks of the wake.
           const shear = .4 * (p.u * ry - p.v * rx);
-          air[i] += k * (p.u - shear * p.v);
-          air[i+1] += k * (p.v + shear * p.u);
+          flow[i] += k * (p.u - shear * p.v);
+          flow[i+1] += k * (p.v + shear * p.u);
         }
       }
     }
     parcels.length = kept;
+    // Limit the combined hover wind so overlapping sweeps keep a wide,
+    // soft edge without pinning stems down in the middle. The vector
+    // keeps its direction and approaches a maximum magnitude of .42.
+    if (wake) for (let i = 0; i < wake.length; i += 2) {
+      const x = wake[i], y = wake[i+1];
+      if (!x && !y) continue;
+      const gain = .84 / Math.sqrt(1 + 4 * (x*x + y*y));
+      air[i] += x * gain;
+      air[i+1] += y * gain;
+    }
   }
 
   step(dt) {

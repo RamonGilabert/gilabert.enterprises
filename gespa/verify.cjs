@@ -418,6 +418,27 @@ test('hover widens the wake while drawing and touch retain their original reach'
   assert.equal(hover.strength,brush.strength);
 });
 
+test('overlapping hover sweeps move the flanks without flattening the centre', () => {
+  const Wind = vm.runInNewContext(read('wind.js') + '\nGespaWind');
+  for (const hz of [30,60,120]) {
+    const w = new Wind(960,720,true);
+    const flank = 2 * (Math.floor(440/w.dy) * w.cols + Math.floor(480/w.dx));
+    let edge = 0, peak = 0;
+    for (let i=0; i<=hz; i++) {
+      w.move(480 + 230*Math.sin(12*i/hz), 360, 1000*i/hz, true);
+      w.step(1/hz);
+      edge = Math.max(edge, Math.abs(w.data[flank]));
+      for (let k=0; k<w.data.length; k+=2) {
+        peak = Math.max(peak, Math.hypot(w.data[k],w.data[k+1]));
+      }
+    }
+    assert(edge > .15, 'the wake still reaches 80 pixels from the pointer path');
+    assert(peak < .5, 'crossing the same patch must not pin the blades down');
+    for (let i=0; i<2*hz; i++) w.step(1/hz);
+    assert(w.data.every(v => Math.abs(v) < .001));
+  }
+});
+
 test('mouse hover produces wind without planting; reduced motion settles', () => {
   const a = launch();
   a.tap();
