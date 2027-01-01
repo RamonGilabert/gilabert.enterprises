@@ -24,18 +24,26 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   }
   const window = new Target(), document = new Target();
   const origin = { hidden:false }, output = { textContent:'' };
+  const theme = { content:'' }, classes = new Set();
   const media = Object.assign(new Target(), { matches:reduced });
   const canvas = Object.assign(new Target(), {
     ownerDocument:document, clientWidth:900, clientHeight:740,
     getBoundingClientRect: () => ({left:0,top:0,width:900,height:740}),
-    getContext: kind => kind === 'webgl2' ? { viewport(){} } : null,
+    getContext(kind,options) {
+      if (kind !== 'webgl2') return null;
+      this.contextOptions = options;
+      return { viewport(){} };
+    },
     setPointerCapture() {},
     animate(frames, options) { animations.push({frames,options}); }
   });
-  document.querySelector = sel => ({canvas, output, '#origin':origin})[sel];
+  document.documentElement = { classList: {
+    toggle(name,force) { if (force) classes.add(name); else classes.delete(name); }
+  } };
+  document.querySelector = sel => ({canvas, output, '#origin':origin, 'meta[name="theme-color"]':theme})[sel];
   document.hidden = false;
   class GrassRenderer {
-    draw(field,wind,w,h,dirty) { view = { field, wind, w, h, dirty }; }
+    draw(field,wind,w,h,dirty,sky) { view = { field, wind, w, h, dirty, sky }; }
   }
   const sandbox = vm.createContext({
     document, window, GrassRenderer, console, devicePixelRatio:2,
@@ -74,12 +82,91 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   function key(key,extra) { window.send('keydown',{key,...extra}); tick(); }
   tick();
   return { store, tick, pointer, tap, key, mouse, origin, output, canvas, window, document, animations,
-    get view(){return view;}, get saved(){return JSON.parse([...store.values()][0] || '[]');},
+    get view(){return view;}, get saved(){return JSON.parse(store.get('gespa.v1.creacions') || '[]');},
+    get white(){return classes.has('white');}, get theme(){return theme.content;},
     get count(){return view.field.points.length;}, get pending(){return raf.size;},
     get height(){return Math.max(0,...view.field.points.map(i => view.field.map[4*i]));},
     get profile(){const f=view.field; return [f.seed,f.points.length,+this.height.toFixed(3)];},
   };
 }
+
+function checkBackground(page,sky) {
+  assert.equal(page.view.sky,Number(sky));
+  assert.equal(page.white,!sky);
+  assert.equal(page.theme,sky ? '#93beea' : '#ffffff');
+}
+
+test('B switches the idle canvas and persists independently of the album', () => {
+  const a = launch();
+  checkBackground(a,true);
+  assert.equal(a.store.size,0);
+  assert.equal(a.canvas.contextOptions.alpha,true);
+  assert.equal(a.canvas.contextOptions.premultipliedAlpha,true);
+  a.key('b');
+  checkBackground(a,false);
+  assert.equal(a.pending,0);
+  assert(!a.store.has('gespa.v1.creacions'));
+  const b = launch({store:a.store});
+  checkBackground(b,false);
+  for (const modifier of ['repeat','metaKey','ctrlKey','altKey','isComposing']) {
+    b.key('b',{[modifier]:true});
+    checkBackground(b,false);
+  }
+  b.key('B',{shiftKey:true});
+  checkBackground(b,true);
+  checkBackground(launch({store:a.store}),true);
+});
+
+test('old and new creations use the current view without changing saved contents', () => {
+  const key = 'gespa.v1.creacions';
+  const album = JSON.stringify([{seed:87,strokes:[[[0,40,1]]]}]);
+  const a = launch({store:new Map([[key,album]])});
+  a.tap(2);
+  checkBackground(a,true);
+  const {field,wind} = a.view;
+  const original = a.profile;
+  a.key('b');
+  checkBackground(a,false);
+  assert.equal(a.view.field,field);
+  assert.equal(a.view.wind,wind);
+  assert.equal(a.store.get(key),album);
+  a.tap(3);
+  assert.equal(a.store.get(key),album);
+  a.tap(4);
+  assert.equal(a.count,0);
+  checkBackground(a,false);
+  a.tap();
+  a.key('s');
+  assert.equal(a.saved.length,2);
+  assert.deepEqual(Object.keys(a.saved[0]).sort(),['seed','strokes']);
+  const b = launch({store:a.store});
+  checkBackground(b,false);
+  b.tap(2); checkBackground(b,false);
+  b.tap(2); checkBackground(b,false);
+  assert.deepEqual(b.profile,original);
+  b.tap(2); checkBackground(b,false);
+  b.window.send('resize'); b.tick();
+  checkBackground(b,false);
+  b.key('b');
+  b.key('ArrowLeft');
+  checkBackground(b,true);
+  assert.deepEqual(b.profile,original);
+});
+
+test('background works during a stroke even with storage disabled', () => {
+  const a = launch({blocked:true,reduced:false});
+  checkBackground(a,true);
+  a.mouse('down',250,380);
+  a.key('B'); checkBackground(a,false);
+  a.mouse('move',650,380);
+  a.mouse('up',650,380);
+  a.tick(800);
+  assert(a.count>1200);
+  assert.equal(a.store.size,0);
+  a.key('z',{metaKey:true});
+  assert.equal(a.count,0);
+  checkBackground(a,false);
+});
 
 test('blank canvas, tap to grow a patch, plant again to raise it', () => {
   const a = launch();

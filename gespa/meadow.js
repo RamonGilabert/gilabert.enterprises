@@ -103,12 +103,16 @@ class Meadow {
       const ix = index % cols - this.halfX, iz = Math.floor(index / cols) - this.halfZ;
       const rand = randomSequence(Math.imul(ix, 73856093) ^ Math.imul(iz, 19349663) ^ this.seed);
       const x = ix * CELL, z = iz * CELL;
-      const wave = Math.sin(ix * .39 + iz * .19 + Math.sin(iz * .45)) * .55
-                 + Math.sin(iz * .50 + Math.cos(ix * .56)) * .45;
-      const lean = .19 * wave + (rand() - .5) * .22 + .10;
-      const away = .18 * Math.sin(iz * .31 - ix * .24 + wave * 1.85);
-      const length = (84 + 14 * wave) * (.90 + .2 * rand());
-      const tint = .5 + .36 * wave + (rand() - .5) * .13;
+      // Adjacent tufts share growing conditions, with finer differences
+      // inside each tuft. Keep the phase stable as deposits accumulate.
+      const phase = (this.seed % 331) * .019;
+      const sweep = Math.sin(ix * .165 - iz * .235 + phase + Math.sin(.24 * iz));
+      const wave = Math.sin(ix * .39 + iz * .19 + Math.sin(iz * .45) + sweep) * .47
+                 + Math.sin(iz * .50 + Math.cos(ix * .56) + phase) * .33 + sweep * .20;
+      const lean = .25 * wave + .095 * sweep + (rand() - .5) * .16 + .12;
+      const away = .245 * Math.sin(iz * .31 - ix * .24 + wave * 1.85);
+      const length = (86 + 18 * wave) * (.88 + .24 * rand());
+      const tint = .5 + .32 * wave + (rand() - .5) * .12;
       for (let j = 0; j < blades; j++) {
         const angle = rand() * Math.PI * 2;
         const spread = Math.sqrt(rand());
@@ -116,10 +120,10 @@ class Meadow {
         const head = rand() < .00091;
         data[at++] = x + px * 4.4;
         data[at++] = z + pz * 4.4;
-        data[at++] = length * (head ? 1.35 + rand() * .31 : .61 + .53 * rand());
-        data[at++] = head ? -1 : .76 + rand() * 1.12;
-        data[at++] = lean + .37 * px + .12 * (rand() - .5);
-        data[at++] = away + .41 * pz + .12 * (rand() - .5);
+        data[at++] = length * (head ? 1.32 + rand() * .31 : .61 + .53 * rand());
+        data[at++] = head ? -1 : .82 + rand() * 1.28;
+        data[at++] = lean + .33 * px + .096 * (rand() - .5);
+        data[at++] = away + .38 * pz + .094 * (rand() - .5);
         data[at++] = tint + (rand() - .5) * .22;
         data[at++] = rand();
       }

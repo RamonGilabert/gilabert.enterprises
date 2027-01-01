@@ -4,8 +4,10 @@
   let canvas = document.querySelector('canvas');
   const status = document.querySelector('output');
   const origin = document.querySelector('#origin');
+  const theme = document.querySelector('meta[name="theme-color"]');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const storageKey = 'gespa.v1.creacions';
+  const backgroundKey = 'gespa.v1.background';
   const empty = () => ({ seed: (Math.random() * 2147483647) | 0, strokes: [] });
 
   // A few plantings to visit even before the first save. They use exactly
@@ -54,8 +56,30 @@
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry;
 
+  // The background belongs to the view, so saved plantings work against either one.
+  let sky = true;
+  try { sky = localStorage.getItem(backgroundKey) !== 'white'; }
+  catch { /* Storage may be disabled. */ }
+
+  function applyBackground() {
+    document.documentElement.classList.toggle('white', !sky);
+    theme.content = sky ? '#93beea' : '#ffffff';
+  }
+
+  function toggleBackground() {
+    sky = !sky;
+    applyBackground();
+    status.textContent = sky ? 'Fons de cel.' : 'Fons blanc.';
+    try { localStorage.setItem(backgroundKey, sky ? 'sky' : 'white'); }
+    catch { /* Keep the selection for this tab. */ }
+    schedule();
+  }
+  applyBackground();
+
   function initRenderer() {
-    gl = canvas.getContext('webgl2', { antialias:true, alpha:false, depth:true, stencil:false });
+    gl = canvas.getContext('webgl2', {
+      antialias:true, alpha:true, premultipliedAlpha:true, depth:true, stencil:false
+    });
     if (gl) {
       try {
         renderer = new GrassRenderer(gl);
@@ -139,7 +163,7 @@
     }
     const dirty = field.step(dt, reduced.matches);
     if (field.points.length) wind.step(dt);
-    renderer.draw(field, wind, width / scale, height / scale, dirty);
+    renderer.draw(field, wind, width / scale, height / scale, dirty, Number(sky));
     if (stroke || field.changing || (field.points.length && (!reduced.matches || now < wakeUntil))) schedule();
     else lastFrame = 0;
   }
@@ -271,7 +295,7 @@
   for (const name of ['pointercancel', 'pointerleave', 'pointerup']) {
     canvas.addEventListener(name, e => { if (name !== 'pointerup' || e.pointerType !== 'mouse') wind.leave(); });
   }
-  window.bindGespaInput(canvas, { start, move, end, cycle, save, clear, undo });
+  window.bindGespaInput(canvas, { start, move, end, cycle, save, clear, undo, toggleBackground });
   window.addEventListener('blur', () => wind.leave());
   window.addEventListener('resize', resize);
   reduced.addEventListener('change', resize);

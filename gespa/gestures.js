@@ -122,10 +122,12 @@ window.bindGespaInput = function (canvas, actions) {
   }, { passive: false });
 
   window.addEventListener('keydown', e => {
-    if (active.size || e.defaultPrevented || e.altKey || e.shiftKey || e.isComposing) return;
+    if (e.defaultPrevented || e.altKey || e.isComposing) return;
     const key = e.key.toLowerCase();
     let action;
-    if (e.ctrlKey || e.metaKey) {
+    if (key === 'b' && !e.ctrlKey && !e.metaKey) action = actions.toggleBackground;
+    else if (active.size || e.shiftKey) return;
+    else if (e.ctrlKey || e.metaKey) {
       if (key === 'z') action = actions.undo;
     } else if (key === 'arrowleft') action = () => actions.cycle(-1);
     else if (key === 'arrowright' || key === '2') action = () => actions.cycle(1);
