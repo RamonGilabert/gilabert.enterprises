@@ -1,3 +1,13 @@
+// The three travelling waves reuse this tiny sine table. Interpolation
+// keeps the error below 4e-7 without three trig calls per cell per frame.
+const windSines = Float32Array.from({length: 4097}, (_, i) => Math.sin(i * Math.PI / 2048));
+const waveSin = radians => {
+  const phase = radians * (2048 / Math.PI);
+  const floor = Math.floor(phase);
+  const i = floor & 4095;
+  return windSines[i] + (phase - floor) * (windSines[i+1] - windSines[i]);
+};
+
 // Wind and blade deflection are separate fields. Moving the pointer sheds
 // parcels of air. Their momentum carries on after the pointer has stopped.
 class GespaWind {
@@ -12,6 +22,9 @@ class GespaWind {
     this.data = new Float32Array(n);
     this.velocity = new Float32Array(n);
     this.air = new Float32Array(n);
+    this.planted = new Uint32Array(n / 2);
+    this.cover = new Float32Array(n / 2);
+    this.count = 0;
     this.parcels = [];
     this.reduced = reduced;
     this.clock = Math.random() * 500;
@@ -24,6 +37,72 @@ class GespaWind {
 
   leave() {
     this.last = null;
+  }
+
+  // Project the middle of each tuft onto the same wind grid sampled by
+  // the blades. Only rebuild this sparse list as the planting changes.
+  setMeadow(m, worldWidth, worldHeight) {
+    const { cols, rows, cover, planted } = this;
+    cover.fill(0);
+    let count = 0;
+    const sx = cols / worldWidth, sy = rows / worldHeight;
+    this.clearance = .003 / sx;
+    for (let n = 0; n < m.points.length; n++) {
+      const i = m.points[n], growth = m.map[4*i + 1];
+      if (growth < .1) continue;
+      const x = (i % m.cols - m.halfX) * CELL;
+      const z = (Math.floor(i / m.cols) - m.halfZ) * CELL;
+      const center = m.map[4*i] + 35 * (.32 + .68 * growth);
+      const col = Math.floor(cols * .5 + x * sx);
+      const row = Math.floor(rows * .5 + (z * DEPTH - center * UP) * sy);
+      if (col < 0 || col >= cols || row < 0 || row >= rows) continue;
+      const p = row * cols + col;
+      if (!cover[p]) planted[count++] = p;
+      cover[p] = Math.max(cover[p], growth);
+    }
+    this.count = count;
+  }
+
+  // Tips can slide past one another until the canopy compresses. Exchange
+  // equal and opposite impulses along the contact normal. The spring below
+  // carries that motion onward with a small delay, then damps the rebound.
+  touch(dt) {
+    const { cols, planted, cover, data, velocity, clearance } = this;
+    const gain = 300 * Math.min(dt, .032);
+    // A diagonal component uses the sum or difference of the two bends.
+    // Include both diagonals so contact has no preferred sweep direction.
+    const gap = 2 * clearance;
+    for (let k = 0; k < this.count; k++) {
+      const p = planted[k], i = p*2, col = p % cols;
+      const q = p+cols, j = q*2, u = data[i], v = data[i+1];
+      const right = col < cols - 1 ? u - data[i+2] - clearance : 0;
+      if (right > 0 && cover[p+1]) {
+        const impulse = gain * Math.min(cover[p], cover[p+1]) * right / (1 + 2 * right);
+        velocity[i] -= impulse;
+        velocity[i+2] += impulse;
+      }
+      if (q >= cover.length) continue;
+      const front = v - data[j+1] - clearance;
+      if (front > 0 && cover[q]) {
+        const impulse = gain * Math.min(cover[p], cover[q]) * front / (1 + 2 * front);
+        velocity[i+1] -= impulse;
+        velocity[j+1] += impulse;
+      }
+      for (let sign = -1; sign <= 1; sign += 2) {
+        if (col + sign < 0 || col + sign >= cols) continue;
+        const target = j + 2 * sign;
+        const depth = (u - data[target]) * sign + v - data[target+1] - gap;
+        if (depth <= 0 || !cover[q + sign]) continue;
+        // Diagonal contacts are softer. Halve their force to project
+        // both the compression and the response onto a unit diagonal.
+        const impulse = .275 * gain * Math.min(cover[p], cover[q+sign]) * depth
+                      / (1 + Math.SQRT2 * depth);
+        velocity[i] -= sign * impulse;
+        velocity[i+1] -= impulse;
+        velocity[target] += sign * impulse;
+        velocity[target+1] += impulse;
+      }
+    }
   }
 
   move(x, y, time = performance.now()) {
@@ -74,17 +153,21 @@ class GespaWind {
       this.gust = null;
       this.delay = Math.random() * 2.5;
     }
+    const sx = dx / scale, sy = dy / scale;
+    const start = (.5 - cols * .5) * sx;
+    const inverse = g ? 1 / g.radius : 0;
     let i = 0;
     for (let row = 0; row < rows; ++row) {
-      const y = (row + .5 - rows * .5) * dy / scale;
-      for (let col = 0; col < cols; ++col) {
-        const x = (col + .5 - cols * .5) * dx / scale;
-        const wave = Math.sin(.019 * x + .011 * y - 2.2 * t);
-        const ripple = Math.sin(.036 * x - .043 * y - 4.45 * t + wave);
-        const eddy = Math.sin(.013 * x + .029 * y - 1.61 * t + .42 * ripple);
+      const y = (row + .5 - rows * .5) * sy;
+      const a = .011 * y - 2.2 * t, b = -.043 * y - 4.45 * t, c = .029 * y - 1.61 * t;
+      const front = g ? g.v * y - g.front : 0;
+      for (let col = 0, x = start; col < cols; ++col, x += sx) {
+        const wave = waveSin(.019 * x + a);
+        const ripple = waveSin(.036 * x + b + wave);
+        const eddy = waveSin(.013 * x + c + .42 * ripple);
         let u = .24 + .104 * wave + .054 * ripple, v = -.035 + .1 * eddy + .044 * ripple;
         if (g) {
-          const d = (g.u * x + g.v * y - g.front + 19 * eddy) / g.radius;
+          const d = (g.u * x + front + 19 * eddy) * inverse;
           if (Math.abs(d) < 1) {
             const k = g.strength * (1 - d*d) * (1 - d*d) * (.91 + .1 * wave + .14 * ripple);
             u += k * g.u;
@@ -107,15 +190,16 @@ class GespaWind {
       const travel = p.speed * (1 - Math.exp(-1.6 * p.age)) / 1.6;
       const x = p.x + travel * p.u, y = p.y + travel * p.v;
       const r = p.radius * (1 + .63 * p.age);
+      const inverse = 1 / r;
       const strength = p.strength * Math.exp(-3.1 * p.age);
       const left = Math.max(0, Math.floor((x-r) / dx));
       const right = Math.min(cols, Math.ceil((x+r) / dx));
       const bottom = Math.min(rows, Math.ceil((y+r) / dy));
       for (let row = Math.max(0, Math.floor((y-r) / dy)); row < bottom; ++row) {
-        const ry = ((row + .5) * dy - y) / r;
+        const ry = ((row + .5) * dy - y) * inverse;
         let i = 2 * (row * cols + left);
         for (let col = left; col < right; ++col, i += 2) {
-          const rx = ((col + .5) * dx - x) / r;
+          const rx = ((col + .5) * dx - x) * inverse;
           const w = 1 - rx * rx - ry * ry;
           if (w <= 0) continue;
           const k = strength * w * w * w;
@@ -134,22 +218,23 @@ class GespaWind {
     const { data, air, velocity } = this;
     if (this.reduced) air.fill(0);
     else this.breeze(dt);
-    this.advect(dt);
+    if (this.parcels.length) this.advect(dt);
+    if (this.count) this.touch(dt);
 
     // Exact damped spring integration keeps the same lag and settling at
     // different refresh rates. Air speed saturates as the blades bend over.
     const decay = Math.exp(-11 * dt);
     const c = decay * Math.cos(15 * dt), s = decay * Math.sin(15 * dt) / 15;
-    const a = c + 11 * s, b = c - 11 * s;
+    const a = c + 11 * s, b = c - 11 * s, spring = 346 * s;
     for (let i = 0; i < data.length; i += 2) {
       const u = air[i], v = air[i+1];
       const scale = 1 / Math.sqrt(1 + .29 * (u*u + v*v));
-      for (let j = i; j <= i+1; ++j) {
-        const target = air[j] * scale;
-        const offset = data[j] - target;
-        data[j] = target + a * offset + s * velocity[j];
-        velocity[j] = b * velocity[j] - 346 * s * offset;
-      }
+      const x = u * scale, y = v * scale;
+      const dx = data[i] - x, dy = data[i+1] - y;
+      data[i] = x + a * dx + s * velocity[i];
+      data[i+1] = y + a * dy + s * velocity[i+1];
+      velocity[i] = b * velocity[i] - spring * dx;
+      velocity[i+1] = b * velocity[i+1] - spring * dy;
     }
   }
 }

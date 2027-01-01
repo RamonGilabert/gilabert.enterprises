@@ -5,18 +5,82 @@
 class PencilRenderer {
   constructor(ctx) {
     this.ctx = ctx;
-    const ramp = (a, b) => Array.from({ length:64 }, (_, i) =>
-      'rgb(' + a.map((v, j) => Math.round(v + (b[j] - v) * i / 63)).join(',') + ')');
-    const roots = ramp([15, 30, 9], [78, 99, 21]);
-    const leaves = ramp([33, 65, 11], [203, 217, 65]);
-    const tips = ramp([80, 114, 37], [255, 252, 167]);
-    this.colors = roots.map((root, i) => {
-      const g = ctx.createLinearGradient(0, 0, 0, 1);
-      g.addColorStop(0, root);
-      g.addColorStop(.6, leaves[i]);
-      g.addColorStop(1, tips[i]);
-      return g;
-    });
+    // A fixed palette replaces thousands of Canvas gradient fills per frame.
+    const mix = (a, b, t) => a + (b - a) * t;
+    this.colors = new Uint32Array(64 * 64 + 3);
+    this.colors.set([0xff57a5c1, 0xff83d6f3, 0xff60aacf], 4096); // Seed stem and grains, RGBA bytes.
+    for (let i = 0; i < 64; ++i) {
+      const sun = i / 63;
+      for (let j = 0; j < 64; ++j) {
+        const t = j / 63;
+        const ramp = (root, leaf, tip) => Math.round(t < .6 ? mix(root, leaf, t / .6) : mix(leaf, tip, (t - .6) / .4));
+        const r = ramp(mix(15, 78, sun), mix(33, 203, sun), mix(80, 255, sun));
+        const g = ramp(mix(30, 99, sun), mix(65, 217, sun), mix(114, 252, sun));
+        const b = ramp(mix(9, 21, sun), mix(11, 65, sun), mix(37, 167, sun));
+        this.colors[i * 64 + j] = 0xff000000 | b << 16 | g << 8 | r;
+      }
+    }
+  }
+
+  // Blend only the two antialiased edge pixels. Interior runs are opaque.
+  edge(i, color, coverage) {
+    const dst = this.pixels32[i], a = (coverage * 255 + .5) | 0;
+    if (!dst) {
+      this.pixels32[i] = (a << 24) | (color & 0xffffff);
+      return;
+    }
+    const rb = (((color & 0xff00ff) * a + (dst & 0xff00ff) * (256 - a)) >>> 8) & 0xff00ff;
+    const ga = ((((color >>> 8) & 0xff00ff) * a + ((dst >>> 8) & 0xff00ff) * (256 - a))) & 0xff00ff00;
+    this.pixels32[i] = rb | ga;
+  }
+
+  // Draw a tapered projected ribbon in short spans along its dominant axis.
+  // The centres follow the same quadratic arc as the seed heads.
+  segment(x0, y0, x1, y1, r0, r1, tone, t0, t1, prev = null) {
+    const steep = Math.abs(y1-y0) > Math.abs(x1-x0);
+    let a = steep ? y0 : x0, b = steep ? y1 : x1;
+    let u = steep ? x0 : y0, v = steep ? x1 : y1;
+    // A change of scan direction leaves a small wedge at the joint.
+    // Extend only that joint so neighbouring spans meet on the outside.
+    if (prev !== null && prev !== steep && b !== a) {
+      const overlap = Math.min(.85 * r0 / Math.abs(b - a), 1);
+      a += (a - b) * overlap;
+      u += (u - v) * overlap;
+    }
+    if (a > b) {
+      let swap = a; a = b; b = swap;
+      swap = u; u = v; v = swap;
+      swap = r0; r0 = r1; r1 = swap;
+      swap = t0; t0 = t1; t1 = swap;
+    }
+    const first = Math.max(0, Math.ceil(a - .5));
+    const end = Math.min(steep ? this.H : this.W, Math.ceil(b - .5));
+    if (first >= end) return steep;
+    const limit = steep ? this.W : this.H, step = steep ? 1 : this.W;
+    const slope = (v - u) / (b - a);
+    const scale = Math.sqrt(1 + slope * slope);
+    const dr = (r1 - r0) * scale / (b - a), dt = (t1 - t0) / (b - a);
+    const data = this.pixels32;
+    const rowStep = steep ? this.W : 1;
+    for (let i = first, base = first * rowStep; i < end; i++, base += rowStep) {
+      const d = i + .5 - a;
+      const center = u + slope * d, radius = r0 * scale + d * dr;
+      const lo = Math.max(0, center - radius), hi = Math.min(limit, center + radius);
+      if (lo >= hi) continue;
+      // Bounds are already clipped. Convert to positive integer pixel and palette indices.
+      const left = lo | 0, right = hi | 0;
+      const color = this.colors[tone + ((t0 + dt * d + .5) | 0)];
+      let idx = base + left * step;
+      if (left === right) {
+        this.edge(idx, color, hi - lo);
+      } else {
+        this.edge(idx, color, left + 1 - lo);
+        idx += step;
+        for (let j = left + 1; j < right; j++, idx += step) data[idx] = color;
+        if (hi > right) this.edge(idx, color, hi - right);
+      }
+    }
+    return steep;
   }
 
   prepare(m) {
@@ -85,19 +149,23 @@ class PencilRenderer {
   draw(m, wind, w, h, dirty, sky = 1) {
     const c = this.ctx, { width, height } = c.canvas;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, width, height);
-    if (!m.points.length) return;
+    if (!m.points.length) {
+      c.clearRect(0, 0, width, height);
+      return;
+    }
     const { map, points, cols, rows } = m;
     if (this.field !== m || this.size !== points.length) {
       this.prepare(m);
       dirty = true;
     }
     if (dirty) this.shade(m);
-    c.setTransform(width / w, 0, 0, height / h, width / 2, height / 2);
-    c.globalAlpha = .95 - .12 * sky;
-    c.drawImage(this.ground, -cols * CELL * .5, -rows * CELL * DEPTH * .5, cols * CELL, rows * CELL * DEPTH);
-    c.globalAlpha = 1;
-
+    if (!this.image || width !== this.W || height !== this.H) {
+      this.W = width;
+      this.H = height;
+      this.image = c.createImageData(width, height);
+      this.pixels32 = new Uint32Array(this.image.data.buffer);
+    }
+    this.pixels32.fill(0);
     const scaleX = width / w, scaleY = height / h;
     const r = this.blades;
     const widthScale = Math.pow(8 * points.length / (this.order.length * this.count), .59);
@@ -144,42 +212,43 @@ class PencilRenderer {
         const tone = map[k+2] + (r[a+6] - .5) * .62 + (variation - .5) * .26
           - .20 * dx / force * Math.sin(angle) + .21 * wx + .12 * Math.sin(x * .04 + r[a+1] * .047 + r[a+6] * 3);
         const light = clamp(Math.floor(63 * tone), 0, 63);
-        // In local blade space the root is at (0,0), the tip at (0,1).
-        // Reuse one gradient per tone across every blade and every frame.
-        const tx = tipX - x, ty = tipY - y, dist = Math.max(.1, Math.sqrt(tx*tx + ty*ty));
-        const nx = -ty / dist, ny = tx / dist;
-        const cx = (ctrlX-x) * nx + (ctrlY-y) * ny;
-        const cy = ((ctrlX-x) * ny - (ctrlY-y) * nx) / dist;
-        const size = ear ? .41 : .49 * t * widthScale * r[a+3];
-        c.setTransform(nx * scaleX, ny * scaleY, tx * scaleX, ty * scaleY,
-          width * .5 + x * scaleX, height * .5 + y * scaleY);
-        c.fillStyle = this.colors[light];
-        c.beginPath();
-        c.moveTo(-size, 0);
-        c.quadraticCurveTo(cx - size, cy, 0, 1);
-        c.quadraticCurveTo(cx + size, cy, size, 0);
-        c.fill();
-        if (ear && len > 54) {
-          c.setTransform(scaleX, 0, 0, scaleY, width / 2, height / 2);
-          c.beginPath();
-          c.moveTo(x, y);
-          c.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
-          c.strokeStyle = '#c1a557';
-          c.lineWidth = .57;
-          c.stroke();
+        const size = scaleX * (ear ? .41 : .49 * t * widthScale * r[a+3]);
+        const tx = tipX - x, ty = tipY - y;
+        const curveX = 2 * (ctrlX - x) - tx, curveY = 2 * (ctrlY - y) - ty;
+        const cx = x * scaleX + width / 2, cy = y * scaleY + height / 2;
+        const segments = clamp(Math.ceil(Math.sqrt((Math.abs(curveX) + Math.abs(curveY)) * scaleX * .8)), 2, 10);
+        const head = ear && len > 54;
+        let ax = cx, ay = cy, radius = size, prior = null;
+        const shade = head ? 0 : 63 / segments;
+        for (let j = 1; j <= segments; j++) {
+          const f = j / segments, bend = f * (1 - f);
+          const bx = cx + scaleX * (tx * f + curveX * bend);
+          const by = cy + scaleY * (ty * f + curveY * bend);
+          const thickness = head ? .29 * scaleX : size * (1 - f*f);
+          prior = this.segment(ax, ay, bx, by, radius, thickness, head ? 4096 : light * 64,
+            (j - 1) * shade, j * shade, prior);
+          ax = bx; ay = by; radius = thickness;
+        }
+        if (head) {
+          // Draw the seeds now so nearer blades can hide the stalk.
           for (let q = 1; q <= 16; q++) {
             const f = q * .017, g = 1 - f;
-            const a = Math.atan2((tipY-ctrlY)*g + (ctrlY-y)*f, (tipX-ctrlX)*g + (ctrlX-x)*f) + (q % 2 ? .65 : -.65);
-            const s = 1 + 1.25 * Math.sin(q * .19);
-            c.beginPath();
-            c.ellipse(tipX*g*g + ctrlX*2*f*g + x*f*f + Math.cos(a)*s,
-              tipY*g*g + ctrlY*2*f*g + y*f*f + Math.sin(a)*s, s, .48, a, 0, Math.PI * 2);
-            c.fillStyle = q % 2 ? '#f3d683' : '#cfaa60';
-            c.fill();
+            const angle = Math.atan2(ty + curveY * (2*f - 1), tx + curveX * (2*f - 1)) + (q % 2 ? .65 : -.65);
+            const length = (2 + 2.5 * Math.sin(q * .19)) * scaleX;
+            const ox = cx + scaleX * (tx * g + curveX * f * g);
+            const oy = cy + scaleY * (ty * g + curveY * f * g);
+            this.segment(ox, oy, ox + length * Math.cos(angle), oy + length * Math.sin(angle),
+              .53 * scaleX, .22 * scaleX, q % 2 ? 4097 : 4098, 0, 0);
           }
         }
       }
     }
+    c.putImageData(this.image, 0, 0);
     c.setTransform(scaleX, 0, 0, scaleY, width / 2, height / 2);
+    c.globalCompositeOperation = 'destination-over';
+    c.globalAlpha = .95 - .12 * sky;
+    c.drawImage(this.ground, -cols * CELL * .5, -rows * CELL * DEPTH * .5, cols * CELL, rows * CELL * DEPTH);
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
   }
 }

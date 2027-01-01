@@ -12,22 +12,40 @@
   // A few plantings to visit even before the first save. They use exactly
   // the same terrain, wind, and drawing tools as a hand-grown creation.
   function examples() {
-    const square = [], dunes = [], loop = [];
+    const square = [], ridge = [], loop = [], valley = [];
     for (let i = -5; i <= 5; i++) {
       for (let j = -5; j <= 5; j++) {
         square.push([21 * (i + j), 61 + 19 * (i - j), .22]);
       }
     }
+    // A carpet of grass on a low saddle connects the two summits.
     for (let i = -9; i <= 9; i++) {
-      const x = i * 21, h = (i + 3) / 2;
-      dunes.push([x, 75 + 39 * Math.sin(i * .4),
-        .55 + 4.1 * Math.exp(-h * h) + 1.75 * Math.exp(-Math.pow((i - 5) / 2.4, 2))]);
+      const x = i * 36, mid = 106 + 42 * Math.sin(i * .49);
+      const span = Math.sqrt(1 - (i / 9.5) ** 2) * (181 + 29 * Math.sin(.95 * i));
+      for (let z = -span; z <= span; z += 37) ridge.push([x, mid + z, .28]);
     }
-    for (let i = 0; i < 39; i++) {
-      const a = 2 * Math.PI * i / 39;
-      loop.push([155 * Math.cos(a), 42 + 160 * Math.sin(a), .66 + .32 * Math.cos(3 * a)]);
+    ridge.push([-268,56,2.5], [-207,51,5.5], [-133,39,16], [-45,58,3.2],
+      [92,136,2.4], [165,112,8.3], [235,99,3.1], [-90,213,2.7], [12,248,1.3]);
+
+    for (let i = 0; i < 46; i++) {
+      const a = 2 * Math.PI * i / 46;
+      loop.push([184 * Math.cos(a), 77 + 189 * Math.sin(a), .73 + .27 * Math.cos(3 * a)]);
     }
-    return [square, dunes, loop].map((stroke, i) => ({ seed: 435 + i, strokes: [stroke] }));
+    loop.push([-143,-47,3.4], [-48,-98,5.3], [108,-71,1.8], [183,66,1.4]);
+
+    // Two long rolling banks with a winding, lower meadow between them.
+    for (let i = -12; i <= 12; i++) {
+      const x = 38 * i, mid = 82 + 33 * Math.sin(i * .51);
+      const span = 244 * Math.sqrt(1 - (i / 12.3) ** 2);
+      for (let j = -span; j <= span; j += 40) {
+        const d = (j - 90 * Math.sin(i * .55)) / span;
+        valley.push([x, mid + j, .23 + .23 * Math.min(1, d * d)]);
+      }
+    }
+    valley.push([-382,62,3.5], [-282,5,9.2], [-208,9,4.2], [-104,-44,2.4],
+      [54,-67,5.4], [126,-55,12], [211,-32,5.4], [327,25,2.1],
+      [360,100,4.1], [-176,217,3.4], [-110,233,4.5], [-38,247,3.1], [169,225,3.2]);
+    return [square, ridge, loop, valley].map((stroke, i) => ({ seed: 435 + i, strokes: [stroke] }));
   }
 
   function readSaved() {
@@ -54,6 +72,7 @@
   let field, wind, renderer, gl, width, height, scale, dpr, stroke;
   let raf = 0, lastFrame = 0, wakeUntil = 0, lost = false;
   let lastDeposit, holdUntil, carry, brushDepth;
+  let level = 0, late = 0, lastContact = -Infinity;
 
   // The background belongs to the view, so saved plantings work against either one.
   let sky = true;
@@ -105,17 +124,29 @@
       for (const p of row) field.stamp(...p);
     }
     field.step(0, true);
+    lastContact = -Infinity;
     lastFrame = 0;
     schedule();
+  }
+
+  // Changing the drawing buffer doesn't disturb world coordinates, the
+  // active stroke, or the accumulated wind. Only resize after sustained load.
+  function resolution() {
+    const budget = gl ? [3100000, 1950000, 1150000][level] : 1500000;
+    const limit = gl ? [2.35, 1.75, 1.25][level] : 1.5;
+    dpr = Math.min(Math.max(devicePixelRatio || 1, 1.25), limit, Math.sqrt(budget / (width * height)));
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+    renderer.quality = level;
+    late = 0;
   }
 
   function resize() {
     width = Math.max(1, canvas.clientWidth);
     height = Math.max(1, canvas.clientHeight);
-    dpr = Math.min(Math.max(devicePixelRatio || 1, 1.5), 2.7, Math.sqrt(4300000 / (width * height)));
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+    level = 0;
+    resolution();
     wind = new GespaWind(width, height, reduced.matches);
     stroke = null;
     fit();
@@ -158,7 +189,15 @@
     raf = 0;
     if (lost || document.hidden) return;
     if (!gl && lastFrame && now - lastFrame < 32) return schedule();
-    const dt = lastFrame ? clamp((now - lastFrame) * .001, .001, .065) : 1 / 60;
+    const elapsed = lastFrame ? now - lastFrame : 1000 / 60;
+    if (gl && level < 2 && !reduced.matches && field.points.length) {
+      late = Math.max(0, late + (elapsed > 23 ? 2 : -1));
+      if (late >= 28) {
+        level++;
+        resolution();
+      }
+    }
+    const dt = clamp(elapsed * .001, .001, .065);
     lastFrame = now;
     if (stroke && now >= holdUntil + 10) {
       // Integrate the time held so a slow display and a fast one grow alike.
@@ -167,8 +206,14 @@
       holdUntil += ticks * 10;
     }
     const dirty = field.step(dt, reduced.matches);
-    if (field.points.length) wind.step(dt);
-    renderer.draw(field, wind, width / scale, height / scale, dirty, Number(sky));
+    if (field.points.length) {
+      if (!Number.isFinite(lastContact) || (dirty && (!field.changing || now - lastContact >= 80))) {
+        wind.setMeadow(field, width / scale, height / scale);
+        lastContact = now;
+      }
+      wind.step(dt);
+    }
+    renderer.draw(field, wind, width / scale, height / scale, dirty, Number(sky), now);
     if (stroke || field.changing || (field.points.length && (!reduced.matches || now < wakeUntil))) schedule();
     else lastFrame = 0;
   }
@@ -222,9 +267,11 @@
   function end() {
     if (stroke && carry > RADIUS * .22) plant(lastDeposit.x, lastDeposit.z, .32);
     stroke = null;
+    brushDepth = null;
   }
 
   function reveal() {
+    if (level) { level = 0; resolution(); }
     fit();
     if (!reduced.matches) canvas.animate([{ opacity:.08 }, { opacity:1 }], {duration:260, easing:'ease-out'});
   }
@@ -269,6 +316,7 @@
     beforeClear = current;
     current = draft = empty();
     wind = new GespaWind(width, height, reduced.matches);
+    if (level) { level = 0; resolution(); }
     status.textContent = 'Prat buit.';
     fit();
   }

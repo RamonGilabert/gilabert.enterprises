@@ -59,10 +59,10 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
     }
   });
   for (const script of scripts) script.runInContext(sandbox);
-  function tick(ms=16) {
+  function tick(ms=16, frameTime=16) {
     const end = now + ms;
     while (now < end) {
-      now = Math.min(end, now + 16);
+      now = Math.min(end, now + frameTime);
       for (const [n,t] of timers) if (now >= t.at) { timers.delete(n); t.fn(); }
       const callbacks = [...raf.values()];
       raf.clear();
@@ -272,15 +272,16 @@ function hillShape(a) {
   return {width, slope, height:a.height};
 }
 
-test('layering widens the foot of a hill and keeps its slopes rounded', () => {
+test('a low tuft grows into a mountain with a wider base and steeper sides', () => {
   const a = launch();
   a.tap();
   const tuft = hillShape(a);
   for (let i = 1; i < 16; i++) a.tap();
   const hill = hillShape(a);
-  assert(hill.height > 110);
+  assert(tuft.height < 10);
+  assert(hill.height > 175);
   assert(hill.width > 1.7 * tuft.width);
-  assert(hill.slope < 1.6);
+  assert(hill.slope > 2 && hill.slope < 3);
   a.key('s');
   const centers = a.saved[0].strokes.map(row => row[0][1]);
   assert(centers.every(z => z === centers[0]), 'the footprint should stay anchored');
@@ -290,7 +291,12 @@ test('tapping or holding the visible crest raises it without planting behind it'
   const a = launch();
   for (let i = 0; i < 14; i++) a.tap();
   const initial = a.height;
-  const y = 370 - initial * .768 - 24;
+  // The summit follows a ridge and can be offset from the brush centre.
+  const f = a.view.field;
+  const column = f.points.filter(i => i % f.cols === f.halfX);
+  const peak = column.reduce((a,b) => f.map[4*a] > f.map[4*b] ? a : b);
+  const crest = (Math.floor(peak / f.cols) - f.halfZ) * 6;
+  const y = 370 + crest * .64 - f.map[4*peak] * .768 - 46;
   a.mouse('down',450,y);
   a.tick(1000);
   a.mouse('up',450,y);
@@ -299,7 +305,7 @@ test('tapping or holding the visible crest raises it without planting behind it'
   a.key('s');
   const rows = a.saved[0].strokes;
   assert.equal(rows.at(-1).length,1);
-  assert(Math.abs(rows.at(-1)[0][1] - rows[0][0][1]) <= 6);
+  assert(Math.abs(rows.at(-1)[0][1] - crest) <= 6);
   a.key('z',{metaKey:true});
   assert.equal(a.height,initial);
 });
@@ -428,6 +434,53 @@ test('a sweep sends air ahead of the cursor in either direction, then settles', 
   }
 });
 
+test('the larger examples have connected foothills and distinct high points', () => {
+  const a=launch();
+  a.key('ArrowRight');
+  const square = a.count;
+  a.key('ArrowRight');
+  assert(a.count > 1.65 * square && a.height > 180);
+  a.key('ArrowRight');
+  assert(a.height > 85);
+  a.key('ArrowRight');
+  assert(a.count > 2.5 * square && a.height > 160);
+  a.key('ArrowRight');
+  assert.equal(a.count,0);
+});
+
+test('slow frames lower rendering resolution without changing the stroke or the wind', () => {
+  const a=launch({reduced:false});
+  a.mouse('down',450,370);
+  a.tick(300);
+  const {field,wind} = a.view, original=a.canvas.width;
+  a.tick(1200,40);
+  assert(a.canvas.width < original);
+  assert.equal(a.view.field,field);
+  assert.equal(a.view.wind,wind);
+  a.mouse('up',450,370);
+  a.key('s');
+  assert.equal(a.saved[0].strokes[0].length,1);
+  a.key('4');
+  assert.equal(a.canvas.width,original);
+});
+
+test('neighbouring grass transfers pressure and gaps do not', () => {
+  const a = launch();
+  a.tap();
+  const w = a.view.wind;
+  const p = w.planted.find(i => w.cover[i] > .7 && w.cover[i+1] > .7 && i % w.cols !== w.cols-1);
+  assert(p !== undefined);
+  w.data[2*p] = .8;
+  w.step(1/60);
+  assert(w.data[2*p+2] > 0);
+  w.data.fill(0);
+  w.velocity.fill(0);
+  w.cover[p+1] = 0;
+  w.data[2*p] = .8;
+  w.step(1/60);
+  assert.equal(w.data[2*p+2],0);
+});
+
 test('narrow phones frame the bending edges of examples and saved strokes', () => {
   const a = launch();
   a.mouse('down',95,370);
@@ -439,7 +492,7 @@ test('narrow phones frame the bending edges of examples and saved strokes', () =
   a.canvas.clientHeight = 690;
   a.window.send('resize');
   a.tick();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     a.key('2');
     const {field, w} = a.view;
     assert(field.points.length);

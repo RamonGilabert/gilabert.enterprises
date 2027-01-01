@@ -21,6 +21,18 @@ function footprint(q) {
   return q < 2 ? Math.exp(-2.08 * q) * (1 - smooth(.85, 2, q)) : 0;
 }
 
+// Lift the centre more than the shoulders on repeated passes. Two low
+// ridges stay fixed in world space while the mound grows through them.
+function elevation(m, x, z) {
+  const hill = 56 * Math.log1p(.66 * m * m / (4 + m));
+  const rise = hill - 18;
+  if (rise <= 0) return hill;
+  const fold = Math.abs(Math.sin(x * .166 + z * .098 + .54 * Math.sin(z * .23)));
+  const spur = Math.sin(z * .19 - x * .085 + .85 * Math.cos(x * .18 + z * .09));
+  const peak = hill + (rise * rise / (rise + 27)) * (.87 - .30 * fold + .11 * spur);
+  return peak < 285 ? peak : 285 + 100 * Math.tanh((peak - 285) / 100);
+}
+
 function randomSequence(seed) {
   return () => {
     seed = (seed + 0x6D2B79F5) | 0;
@@ -40,7 +52,17 @@ class Meadow {
     this.target = new Float32Array(this.cols * this.rows);
     this.mass = new Float32Array(this.target.length);
     this.map = new Float32Array(this.target.length * 4);
+    this.normals = new Uint8Array(this.map.length).fill(127);
     this.points = [];
+    // Each row tracks only the unsettled part of the brush trail.
+    this.left = new Int32Array(this.rows).fill(this.cols);
+    this.right = new Int32Array(this.rows);
+    this.shadeLeft = new Int32Array(this.rows).fill(this.cols);
+    this.shadeRight = new Int32Array(this.rows);
+    this.dirtyBounds = null;
+    this.firstChanged = this.target.length;
+    this.lastChanged = -1;
+    this.tallest = 0;
     this.changing = false;
   }
 
@@ -50,11 +72,20 @@ class Meadow {
   brushSurface() {
     if (!this.points.length) return (x, z) => z;
     const heights = this.surface ??= new Float32Array(this.target.length);
-    let tallest = 0;
-    for (const i of this.points) {
-      heights[i] = this.map[4 * i];
+    // Only refresh heights touched since the previous snapshot. Terrain
+    // rises monotonically within a Meadow (undo creates a new one).
+    const { firstChanged, lastChanged, map, points } = this;
+    const span = Math.max(0, lastChanged - firstChanged + 1);
+    const count = Math.min(span, points.length);
+    let tallest = this.tallest;
+    for (let n = 0; n < count; n++) {
+      const i = span > points.length ? points[n] : firstChanged + n;
+      heights[i] = map[4 * i];
       tallest = Math.max(tallest, heights[i]);
     }
+    this.tallest = tallest;
+    this.firstChanged = this.target.length;
+    this.lastChanged = -1;
     const reach = (tallest * UP + 48) / DEPTH;
     return (x, z) => {
       const col = Math.round(x / CELL) + this.halfX;
@@ -89,6 +120,8 @@ class Meadow {
     const x0 = Math.max(1, Math.ceil(u - extent)), x1 = Math.min(this.cols - 2, u + extent);
     const z0 = Math.max(1, Math.ceil(v - extent)), z1 = Math.min(this.rows - 2, v + extent);
     for (let j = z0; j <= z1; j++) {
+      this.left[j] = Math.min(this.left[j], x0);
+      this.right[j] = Math.max(this.right[j], x1);
       const dz = j - v;
       for (let i = x0; i <= x1; i++) {
         const dx = i - u, distance = dx * dx + dz * dz;
@@ -105,38 +138,101 @@ class Meadow {
     this.changing = true;
   }
 
+  // Track the cells that sample a changed row, including sun occlusion.
+  // Flat array shadow offsets can carry across the right edge.
+  shadeRow(z, lo, hi) {
+    if (z < 1 || z >= this.rows - 1) return;
+    if (hi >= this.cols) this.shadeRow(z + 1, lo - this.cols, hi - this.cols);
+    if (lo >= this.cols - 1 || hi < 1) return;
+    this.shadeLeft[z] = Math.min(this.shadeLeft[z], Math.max(1, lo));
+    this.shadeRight[z] = Math.max(this.shadeRight[z], Math.min(this.cols - 2, hi));
+  }
+
   step(dt, instant) {
+    this.dirtyBounds = null;
     if (!this.changing) return false;
-    const { points, map, target, mass, cols } = this;
+    const { map, normals, target, mass, cols, rows, left, right } = this;
     const blend = instant ? 1 : 1 - Math.exp(-dt * 10);
     this.changing = false;
-    for (let j = 0; j < points.length; j++) {
-      const i = points[j], d = target[i] - mass[i];
-      if (!d) continue;
-      if (d < .001 || instant) mass[i] = target[i];
-      else {
-        mass[i] += blend * d;
-        this.changing = true;
+    for (let z = 1; z < rows - 1; z++) {
+      const a = left[z], b = right[z];
+      if (a > b) continue;
+      const row = z * cols;
+      let nextLeft = cols, nextRight = 0, lo = cols, hi = 0;
+      let leafLo = cols, leafHi = 0;
+      for (let x = a; x <= b; x++) {
+        const i = row + x, d = target[i] - mass[i];
+        if (!d || target[i] < .027) continue;
+        if (d < .001 || instant) mass[i] = target[i];
+        else {
+          mass[i] += blend * d;
+          nextLeft = Math.min(nextLeft, x);
+          nextRight = x;
+        }
+        lo = Math.min(lo, x);
+        hi = x;
+        const m = mass[i], k = 4 * i;
+        map[k] = elevation(m, x - this.halfX, z - this.halfZ);
+        if (map[k + 1] < 1) {
+          map[k + 1] = m >= .5 ? 1 : Math.pow(smooth(.028, .50, m), .52);
+          leafLo = Math.min(leafLo, x);
+          leafHi = x;
+        }
+        map[k + 3] = smooth(.01, .17, m);
       }
-      const m = mass[i];
-      map[4 * i] = 56 * Math.log1p(.66 * m * m / (4 + m));
-      map[4 * i + 1] = Math.pow(smooth(.028, .50, m), .52);
-      map[4 * i + 3] = smooth(.01, .17, m);
+      left[z] = nextLeft;
+      right[z] = nextRight;
+      if (nextRight) this.changing = true;
+      if (!hi) continue;
+      this.firstChanged = Math.min(this.firstChanged, row + lo);
+      this.lastChanged = Math.max(this.lastChanged, row + hi);
+      this.shadeRow(z - 1, lo, hi);
+      this.shadeRow(z, lo - 1, hi + 1);
+      this.shadeRow(z + 1, lo, hi);
+      // Only canopy coverage casts a shadow. Mature leaves stop changing.
+      if (leafHi) {
+        this.shadeRow(z + 3, leafLo + 4, leafHi + 4);
+        this.shadeRow(z + 5, leafLo + 9, leafHi + 9);
+        this.shadeRow(z + 9, leafLo + 17, leafHi + 17);
+      }
     }
-    // Estimate the sun exposure from the surface gradient and from the
-    // canopy uphill to the left. The far side of a mound lies in its shadow.
+
+    let x0 = cols, x1 = 0, z0 = rows, z1 = 0;
     const stride = 4 * cols;
-    for (let j = 0; j < points.length; j++) {
-      const k = 4 * points[j];
-      const dx = (map[k + 4] - map[k - 4]) / (2 * CELL);
-      const dz = (map[k + stride] - map[k - stride]) / (2 * CELL);
-      const front = (.81 * dx + .59 * dz) / Math.sqrt(1 + dx * dx + dz * dz);
-      const upSun = map[k - 3 * stride - 16 + 1] || 0;
-      const middle = map[k - 5 * stride - 36 + 1] || 0;
-      const far = map[k - 9 * stride - 68 + 1] || 0;
-      const light = .18 * (1 - upSun) + .13 * (1 - middle) + .17 * (1 - far);
-      map[k + 2] = clamp(.40 + .52 * front + light, 0, 1);
+    for (let z = 1; z < rows - 1; z++) {
+      const a = this.shadeLeft[z], b = this.shadeRight[z];
+      this.shadeLeft[z] = cols;
+      this.shadeRight[z] = 0;
+      if (a > b) continue;
+      x0 = Math.min(x0, a);
+      x1 = Math.max(x1, b);
+      z0 = Math.min(z0, z);
+      z1 = z;
+      const last = z * cols + b;
+      for (let i = z * cols + a; i <= last; i++) {
+        if (target[i] < .027) continue;
+        const k = 4 * i;
+        const dx = (map[k + 4] - map[k - 4]) / (2 * CELL);
+        const dz = (map[k + stride] - map[k - stride]) / (2 * CELL);
+        const slope = Math.sqrt(1 + dx * dx + dz * dz);
+        const front = (.81 * dx + .59 * dz) / slope;
+        const upSun = map[k - 3 * stride - 16 + 1] || 0;
+        const middle = map[k - 5 * stride - 36 + 1] || 0;
+        const far = map[k - 9 * stride - 68 + 1] || 0;
+        const light = .18 * (1 - upSun) + .13 * (1 - middle) + .17 * (1 - far);
+        map[k + 2] = clamp(.40 + .52 * front + light, 0, 1);
+
+        // Cache downhill and fringe directions once per cell for all blades.
+        const u = map[k - 3] - map[k + 5], v = map[k - stride + 1] - map[k + stride + 1];
+        const fringe = Math.sqrt(u*u + v*v + .003);
+        normals[k] = Math.round(127 - 127 * dx / slope);
+        normals[k + 1] = Math.round(127 - 127 * dz / slope);
+        normals[k + 2] = Math.round(127 + 127 * u / fringe);
+        normals[k + 3] = Math.round(127 + 127 * v / fringe);
+      }
     }
+    if (z1 < z0) return false;
+    this.dirtyBounds = { x:x0, y:z0, width:x1 - x0 + 1, height:z1 - z0 + 1 };
     return true;
   }
 

@@ -91,10 +91,12 @@ void main() {
 // pass uses fewer segments. The height of its highest occluder is kept
 // alongside coverage, letting one clump cast light and shade onto the next.
 const bladeBody = `
-uniform highp sampler2D wind;
+uniform highp sampler2D wind, normals;
+uniform float interval;
 uniform float widthScale;
 layout(location=1) in vec4 blade;
 layout(location=2) in vec4 trait;
+layout(location=3) in vec4 contact;
 
 #ifdef FROM_SUN
 out vec2 blocker;
@@ -113,10 +115,10 @@ void main() {
   vec4 earth = texture(field, uv);
   float side = float(int(vertex) % 2) * 2. - 1.;
 #ifdef FROM_SUN
-  float t = float(int(vertex) / 2) * .25;
+  float t = float(int(vertex) / 2) * .5;
   float ear = float(blade.w < 0.);
 #else
-  float t = float(int(vertex) / 2) * .125;
+  float t = float(int(vertex) / 2) * interval;
   ear = float(blade.w < 0.);
   grainShape = trait.w;
   local = vec2(side, t);
@@ -129,22 +131,19 @@ void main() {
   float len = blade.z * sprout * (.32 + .68 * growth);
   vec2 center = project(p, earth.r + .47 * len);
   vec2 air = texture(wind, .5 + center / view).rg;
-  vec2 curl = trait.xy + air * (1.28 + .34 * r);
+  // Neighbouring blades can catch one another. Project their relative
+  // bending onto the line between the roots. Only compression pushes back.
+  float flex = 1.22 + .39 * r + .0035 * (blade.z - 68.);
+  vec2 curl = trait.xy + air * flex;
+  float gap = contact.z + dot(air, contact.xy) * contact.w;
+  curl += contact.xy * (clamp(-gap, 0., .27) * .44 * growth);
 
-  // Near the perimeter the shorter outside leaves splay and drape over
-  // the ground. In the centre they stand up against their neighbours.
-  if (fringe > 0. || earth.r > 5.) {
-    vec2 du = 1. / vec2(textureSize(field, 0));
-    vec2 dx = texture(field, uv-vec2(du.x,0.)).rg - texture(field, uv+vec2(du.x,0.)).rg;
-    vec2 dz = texture(field, uv-vec2(0.,du.y)).rg - texture(field, uv+vec2(0.,du.y)).rg;
-    // On the slope roots tilt slightly downhill before the wind takes over.
-    vec2 slope = vec2(dx.r, dz.r) / 12.;
-    curl += .18 * smoothstep(5., 25., earth.r) * slope * inversesqrt(1. + dot(slope,slope));
-    vec2 outer = vec2(dx.g,dz.g);
-    outer *= inversesqrt(dot(outer,outer) + .003);
-    curl += fringe * (outer * (.29 + 1.72 * r + .53 * (vigor - .5)) + (trait.xy - vec2(.1,0.)) * 1.94);
-    len *= 1. + fringe * (.82 * r + .64 * (vigor - .54) - .1);
-  }
+  // These directions are properties of the terrain. Reuse the cached slope
+  // and edge normals along the whole arc, in both camera and sun passes.
+  vec4 tilt = texture(normals, uv) * (255. / 127.) - 1.;
+  curl += .18 * smoothstep(5., 25., earth.r) * tilt.rg;
+  curl += fringe * (tilt.ba * (.29 + 1.72 * r + .53 * (vigor - .5)) + (trait.xy - vec2(.1,0.)) * 1.94);
+  len *= 1. + fringe * (.82 * r + .64 * (vigor - .54) - .1);
   float force = max(.0001, length(curl));
   vec2 dir = curl / force;
   float bend = (1. - exp(-1.02 * force)) * (2.71 - .77 * ear);
@@ -166,19 +165,19 @@ void main() {
   float width = (ear > .5 ? .66 : blade.w * widthScale) * (1. - t*t);
   vec2 pos = lightUV(ground + across * (side * .58 * width * sprout), height);
   gl_Position = vec4(pos * 2. - 1., 0., 1.);
-  blocker = vec2(sprout * (1. - .58 * t * t), height / 384.);
+  blocker = vec2(sprout * (1. - .58 * t * t), height / 512.);
 #else
   vec2 tangent = project(horizontal, vertical);
   vec2 normal = normalize(vec2(-tangent.y, tangent.x) + vec2(.00001));
   float twist = r * 9. + t * (3.9 + 3. * trait.z) + .35 * bend;
   float fold = .72 + .28 * cos(twist);
-  float width = blade.w * widthScale * fold * (1. - pow(t, 1.73));
-  if (ear > .5) width = t < .625 ? .64 : 6.1 + r * 4.1;
+  float width = blade.w * widthScale * fold * (1. - t * (.185 + .815 * t));
+  if (ear > .5) width = t < .585 ? .64 : 6.1 + r * 4.1;
   gl_Position = position(ground, height, normal * (.5 * side * width * sprout));
 
   // Occlusion from sun-facing leaves and translucent rims in the light.
   vec2 mask = textureLod(canopy, lightUV(ground, height), 2.25).rg;
-  float sheltered = mask.r * smoothstep(2., 39., mask.g * 384. - height);
+  float sheltered = mask.r * smoothstep(2., 39., mask.g * 512. - height);
   float sheen = max(0., cos(twist - .62) * (.60 - .4 * horizontal.x));
   float hue = trait.z - .5;
   float sun = clamp(earth.b * .83 + .54 * hue + (r - .5) * .157 - .15 * horizontal.x
@@ -261,11 +260,14 @@ class GrassRenderer {
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
       const uniforms = {};
       gl.useProgram(p);
-      for (const name of ['view', 'field', 'wind', 'widthScale', 'canopy', 'lightOrigin', 'lightSpan', 'sky']) {
+      for (const name of ['view', 'field', 'wind', 'widthScale', 'canopy', 'lightOrigin', 'lightSpan', 'sky', 'interval', 'normals']) {
         uniforms[name] = gl.getUniformLocation(p, name);
       }
       gl.uniform1i(uniforms.field, 0);
-      if (vs === grassVertex || vs === lightVertex) gl.uniform1i(uniforms.wind, 1);
+      if (vs === grassVertex || vs === lightVertex) {
+        gl.uniform1i(uniforms.wind, 1);
+        gl.uniform1i(uniforms.normals, 3);
+      }
       if (vs === grassVertex || vs === shadowVertex) gl.uniform1i(uniforms.canopy, 2);
       return { p, ...uniforms };
     };
@@ -275,6 +277,8 @@ class GrassRenderer {
     this.grass = program(grassVertex, grassFragment);
     this.cells = gl.createBuffer();
     this.blades = gl.createBuffer();
+    this.contacts = gl.createBuffer();
+    this.quality = 0;
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -283,7 +287,7 @@ class GrassRenderer {
     gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 0, 0);
     this.target = gl.createFramebuffer();
     this.map = gl.createTexture();
-    for (let i = 0; i <= 2; i++) {
+    for (let i = 0; i <= 3; i++) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, i === 2 ? this.map : gl.createTexture());
       for (const key of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
@@ -291,6 +295,7 @@ class GrassRenderer {
       for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
         gl.texParameteri(gl.TEXTURE_2D, key, gl.LINEAR);
     }
+    gl.activeTexture(gl.TEXTURE2);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.clearColor(0, 0, 0, 0);
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
@@ -299,7 +304,7 @@ class GrassRenderer {
 
   upload(m) {
     const gl = this.gl, total = m.points.length;
-    const density = clamp(Math.floor(112000 / total), 2, 8);
+    const density = 6;
     if (density !== this.density || this.field !== m) {
       this.density = density;
       this.field = m;
@@ -335,7 +340,26 @@ class GrassRenderer {
       }
     };
     append(this.cells, 'centers', added, 2);
-    append(this.blades, 'roots', m.makeRoots(this.count, density), 8 * density);
+    const roots = m.makeRoots(this.count, density);
+    append(this.blades, 'roots', roots, 8 * density);
+
+    // Pair each blade with another in its tuft once, when it sprouts.
+    // Store their separation and difference in compliance, never search
+    // for partners during animation.
+    const contacts = new Float32Array(roots.length / 2);
+    for (let i = 0; i < roots.length; i += 16) {
+      const dx = roots[i] - roots[i+8], dz = roots[i+1] - roots[i+9];
+      const d = Math.sqrt(dx*dx + dz*dz) || 1;
+      const nx = dx / d, nz = dz / d;
+      const gap = (d - 1.2) / 65 + (roots[i+4] - roots[i+12]) * nx + (roots[i+5] - roots[i+13]) * nz;
+      const delta = .39 * (roots[i+7] - roots[i+15]) + .0035 * (roots[i+2] - roots[i+10]);
+      const k = i / 2;
+      contacts[k] = nx; contacts[k+1] = nz;
+      contacts[k+4] = -nx; contacts[k+5] = -nz;
+      contacts[k+2] = contacts[k+6] = gap;
+      contacts[k+3] = delta; contacts[k+7] = -delta;
+    }
+    append(this.contacts, 'pairs', contacts, 4 * density);
     this.count = total;
   }
 
@@ -349,7 +373,7 @@ class GrassRenderer {
     const h = Math.ceil((this.front + 320 - back) / 128) * 128;
     this.lightOrigin = [left, back];
     this.lightSpan = [w, h];
-    const ratio = Math.min(1.25, 1536 / Math.max(w, h), Math.sqrt(1380000 / (w * h)));
+    const ratio = Math.min(.85, 1088 / Math.max(w, h), Math.sqrt(660000 / (w * h)));
     const width = Math.round(w * ratio), height = Math.round(h * ratio);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
@@ -363,18 +387,32 @@ class GrassRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  draw(m, wind, w, h, dirty, sky = 1) {
+  draw(m, wind, w, h, dirty, sky = 1, now = 0) {
     const gl = this.gl;
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (!m.points.length) return;
-    if (this.field !== m || dirty) {
+    const fresh = this.field !== m;
+    if (fresh || dirty) {
       this.upload(m);
-      gl.activeTexture(gl.TEXTURE0);
-      if (this.cols !== m.cols || this.rows !== m.rows) {
-        this.cols = m.cols;
-        this.rows = m.rows;
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, m.cols, m.rows, 0, gl.RGBA, gl.FLOAT, m.map);
-      } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, m.cols, m.rows, gl.RGBA, gl.FLOAT, m.map);
+      const resize = this.cols !== m.cols || this.rows !== m.rows;
+      this.cols = m.cols;
+      this.rows = m.rows;
+      const rect = !fresh && m.dirtyBounds;
+      // WebGL2 can read a rectangle directly from the existing typed arrays.
+      if (rect) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, m.cols);
+      const update = (unit, format, type, data) => {
+        gl.activeTexture(unit);
+        if (resize) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, format, m.cols, m.rows, 0, gl.RGBA, type, data);
+        } else if (rect) {
+          const {x,y,width,height} = rect;
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, type,
+            data.subarray((x + y * m.cols) * 4));
+        } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, m.cols, m.rows, gl.RGBA, type, data);
+      };
+      update(gl.TEXTURE0, gl.RGBA16F, gl.FLOAT, m.map);
+      update(gl.TEXTURE3, gl.RGBA8, gl.UNSIGNED_BYTE, m.normals);
+      if (rect) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
     }
     gl.activeTexture(gl.TEXTURE1);
     if (this.wind !== wind) {
@@ -395,24 +433,41 @@ class GrassRenderer {
       gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride * 4, offset * 4);
       gl.vertexAttribDivisor(slot, 1);
     };
-    const blades = (program, steps) => {
+    // Select a stable subset from the same roots as the sketch fills up.
+    // Changing detail does not rebuild a meadow or allocate new geometry.
+    const pixels = gl.canvas.width / w;
+    const budget = [40500, 24000, 15000][this.quality];
+    const skip = clamp(Math.max(this.quality + 1, pixels < 1 ? 2 : 1,
+      Math.ceil(this.count * this.density / budget)), 1, 6);
+    const segments = this.quality === 2 || pixels < .98 ? 4 : (skip > 1 ? 5 : 6);
+    const blades = (program, stride, steps, width) => {
       use(program);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.blades);
-      attr(1, 4, 8, 0);
-      attr(2, 4, 8, 4);
-      gl.uniform1f(program.widthScale, Math.pow(8 / this.density, .58));
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, steps, this.count * this.density);
+      attr(1, 4, 8 * stride, 0);
+      attr(2, 4, 8 * stride, 4);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.contacts);
+      attr(3, 4, 4 * stride, 0);
+      gl.uniform1f(program.widthScale, width);
+      if (program === this.grass) gl.uniform1f(program.interval, 1 / steps);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, steps * 2 + 2,
+        Math.ceil(this.count * this.density / stride));
     };
     gl.disable(gl.DEPTH_TEST);
-    this.prepareLight();
     gl.enable(gl.BLEND);
-    gl.blendEquation(gl.MAX);
-    blades(this.light, 10);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.blendEquation(gl.FUNC_ADD);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    // Penumbrae move more slowly than individual tips. Keep a filtered
+    // shadow between updates, always refreshing new or changing terrain.
+    if (fresh || dirty || !now || now - this.lastLight >= (this.quality ? 47 : 30)) {
+      this.lastLight = now;
+      this.prepareLight();
+      gl.blendEquation(gl.MAX);
+      const stride = Math.min(6, Math.max(3, skip * 2));
+      blades(this.light, stride, 2, Math.pow(stride * 8 / this.density, .75));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
     use(this.shadow);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.enable(gl.DEPTH_TEST);
@@ -421,6 +476,6 @@ class GrassRenderer {
     attr(1, 2, 2, 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     gl.disable(gl.BLEND);
-    blades(this.grass, 18);
+    blades(this.grass, skip, segments, Math.pow(8 * skip / this.density, .58));
   }
 }
