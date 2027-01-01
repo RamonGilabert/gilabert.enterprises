@@ -25,14 +25,21 @@ export function sky(width, height) {
   });
 }
 
-export function drift(grains, output, w, h, dpr, t, transform = projection(w, h), padY = 0) {
+export function drift(grains, output, w, h, dpr, t, transform = projection(w, h), padY = 0, start = 0) {
   const {zoom, dx, ox, skyOrigin, skyTilt, skyShift} = transform;
   const pivotY = skyOrigin + padY;
-  let i = output.length - 6 * grains.length;
+  let i = start, tail = start + 6 * grains.length;
+  function neighbour(x, y) {
+    output[tail++] = x;
+    output[tail++] = y;
+    output[tail++] = output[i-4];
+    output[tail++] = output[i-3];
+    output[tail++] = output[i-2];
+    output[tail++] = output[i-1];
+  }
   for (const p of grains) {
     const age = p.y + p.speed*t;
     const progress = age - Math.floor(age);
-    const y = progress * 1.04 - .02;
     // Close the drift cycle so a grain crossing a wrap stays on its path,
     // including when a tilt has moved that boundary into the visible sky.
     const phase = progress * Math.PI * 2;
@@ -44,21 +51,34 @@ export function drift(grains, output, w, h, dpr, t, transform = projection(w, h)
     // Share the map's zoom origin. Nearby flecks respond more strongly
     // than the distant field, with no change of seed during a gesture.
     const parallax = .29 + .54*p.depth;
-    // Below 1× let the flecks shrink without pulling the sky away from the edges.
-    const magnification = 1 + Math.max(0, zoom-1)*parallax;
-    let px = w*.5 + (x-.5)*1.1*w*magnification + (dx-ox)*parallax;
-    let py = pivotY + ((1-y)*h + skyTilt*parallax - pivotY)*magnification + skyShift*parallax;
-    if (px < -.14*w) px += 1.17*w*magnification;
-    else if (px > 1.14*w) px -= 1.17*w*magnification;
-    if (py < -.035*h) py += 1.04*h*magnification;
-    else if (py > 1.035*h) py -= 1.04*h*magnification;
+    const magnification = 1 + (zoom-1)*parallax;
+    const spanX = 1.1*w*magnification, spanY = 1.04*h*magnification;
+    // Wrap in sky coordinates, before projection, so a point crossing the
+    // boundary lines up with its neighbour even when both are on screen.
+    const u = x + (dx-ox)*parallax/spanX;
+    const v = progress - (skyTilt*magnification + skyShift)*parallax/spanY;
+    const px = w*.5 + (u - Math.floor(u) - .5)*spanX;
+    const py = pivotY + (h*.5 - pivotY)*magnification + (.5 - (v - Math.floor(v)))*spanY;
     output[i++] = px;
     output[i++] = py;
     output[i++] = 198*k;
     output[i++] = 221*k;
     output[i++] = 226*k;
-    output[i++] = Math.max(.94, .5 + p.radius*dpr*Math.sqrt(1 + (zoom-1)*parallax));
+    output[i++] = Math.max(.94, .5 + p.radius*dpr*Math.sqrt(magnification));
+
+    // When the field contracts, its neighbouring edges enter the frame.
+    // Wrap each depth separately so the wider view has no common seam.
+    if (zoom < 1) {
+      const nx = px + (px < w*.5 ? spanX : -spanX);
+      const ny = py + (py < h*.5 ? spanY : -spanY);
+      const across = nx >= -3 && nx <= w+3;
+      const along = ny >= -3 && ny <= h+3;
+      if (across) neighbour(nx, py);
+      if (along) neighbour(px, ny);
+      if (across && along) neighbour(nx, ny);
+    }
   }
+  return tail;
 }
 
 // Use only the land mask. Elevation comes from the forecast.
@@ -324,7 +344,8 @@ export function renderer(canvas, map, redraw) {
     layer.width = w;
     layer.height = h;
     grains = sky(width, height);
-    output = new Float32Array(6 * (map.points.length + map.mist.length + grains.length));
+    // At 0.5× up to two periods per axis can be visible. Allocate once per resize.
+    output = new Float32Array(6 * (map.points.length + map.mist.length + 4*grains.length));
     try { paint.resize(w, h); }
     catch (error) {
       if (layer === canvas) throw error;
@@ -338,9 +359,8 @@ export function renderer(canvas, map, redraw) {
     const length = particles(map, output, viewWidth, viewHeight, t, rise, {
       transform, sweep, padX, padY, sources
     });
-    const visible = output.subarray(0, length + 6*grains.length);
-    drift(grains, visible, w, h, dpr, t, transform, padY);
-    paint.draw(visible, transform.vertical, length);
+    const end = drift(grains, output, w, h, dpr, t, transform, padY, length);
+    paint.draw(output.subarray(0, end), transform.vertical, length);
   }
   function lightAt(x, y) {
     const sx = viewWidth / canvas.parentElement.clientWidth, sy = viewHeight / canvas.parentElement.clientHeight;

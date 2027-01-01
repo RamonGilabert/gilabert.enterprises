@@ -558,12 +558,13 @@ test('the background moves independently and fills both sides at different sizes
     const grains = sky(width, height);
     assert.ok(grains.length <= 12000);
     function frame(t, camera) {
-      const out = new Float32Array(6 * (1 + grains.length));
+      const out = new Float32Array(6 * (1 + 4*grains.length));
       out.fill(-1, 0, 6);
-      drift(grains, out, width, height, 1, t, projection(width, height, camera));
+      const end = drift(grains, out, width, height, 1, t, projection(width, height, camera), 0, 6);
+      assert.ok(end <= out.length);
       assert.ok(out.subarray(0, 6).every(n => n === -1));
-      assert.ok(out.every(Number.isFinite));
-      return out;
+      assert.ok(out.subarray(6, end).every(Number.isFinite));
+      return out.subarray(0, end);
     }
     const still = frame(0);
     for (const skyFrame of [still, frame(0, tilt({...overview, zoom: minZoom}, Math.PI))]) {
@@ -576,6 +577,26 @@ test('the background moves independently and fills both sides at different sizes
     }
     assert.notDeepEqual(frame(1), still);
     assert.deepEqual(frame(0), still);
+  }
+});
+
+test('the sky contracts continuously through 1×, with more movement in the foreground', () => {
+  const grains = [0, 1].map(depth => ({x:.67, y:.36, speed:0, phase:0, depth, radius:2, power:1}));
+  for (const [w, h, pad] of [[1280, 720, 0], [390, 844, 112], [844, 390, 112]]) {
+    for (const pitch of [0, overview.pitch, Math.PI/2]) {
+      function sample(zoom) {
+        const m = projection(w, h, {...overview, pitch, zoom});
+        const out = new Float32Array(4 * 6 * grains.length);
+        drift(grains, out, w, h + 2*pad, 1, 0, m, pad);
+        return [0, 6].map(i => Math.hypot(out[i]-w/2, out[i+1]-pad-m.skyOrigin));
+      }
+      const [wide, before, base, after] = [minZoom, .99, 1, 1.01].map(sample);
+      assert.ok(wide[1]/base[1] < wide[0]/base[0]);
+      for (const i of [0, 1]) {
+        assert.ok(wide[i] < before[i] && before[i] < base[i] && base[i] < after[i]);
+        assert.ok(Math.abs((base[i]-before[i]) - (after[i]-base[i])) < .001);
+      }
+    }
   }
 });
 

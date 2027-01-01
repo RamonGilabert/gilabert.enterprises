@@ -1,5 +1,5 @@
 import {field, at, clamp, conditions, currentMinute, forecast, validForecast, HOUR, HOURS} from './forecast.js?v=a7fa1c914fba';
-import {landscape, renderer, update, advanceSweep} from './cloud.js?v=48e5a1885aa7';
+import {landscape, renderer, update, advanceSweep} from './cloud.js?v=54eb4eb7c9fb';
 import {overview, tilt, dragTilt, pan, focus, anchor, zoomAt, interpolate, project, pick, clearerAbove, appleMapsURL} from './view.js?v=668cef783be0';
 
 const $ = selector => document.querySelector(selector);
