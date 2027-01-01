@@ -58,3 +58,5 @@ nav,#tray,#notice{background:rgba(254,254,245,.78);border:1px solid #ffffffb8;bo
 @media(max-height:550px){:root{--base:4px}#controls{row-gap:2px}#palette img{height:34px}#palette button{gap:2px;padding:2px 0 5px}#tray{padding:5px}#actions button,nav button{height:32px}#actions{padding-top:2px}}
 @media(prefers-reduced-motion:reduce){*,#land,#controls,#palette img{transition:none!important;animation:none!important}}
 #palette strong{font-weight:inherit}
+
+.layered #lanes,.layered #map{opacity:0}

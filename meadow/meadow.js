@@ -84,6 +84,7 @@ function tools(show){
 }
 function reveal(){
  if(reduced.matches)return;
+ if(breeze?.renderer.gl)return;
  map.getAnimations?.().forEach(a=>a.cancel());
  map.animate?.([{opacity:.09},{opacity:1}],{duration:315,easing:'ease-out'});
 }
@@ -491,17 +492,17 @@ class Verge {
     const dx=r*Math.cos(a),dy=r*Math.sin(a);
     const u=x+rx*dx,v=y+ry*dy;
     const len=height*(1-.55*r*r)*(.36+.78*rng());
-    const hue=rng()+.21*dx-.17*r;
-    const root=.0027+rng()*.004;
-    const lean=.54*(rng()-.48)+.21*dx,roll=.66*(rng()-.5)+.16*dy;
-    if(k%skip===0)this.blades.push({u,v,len,root:root*Math.min(2,Math.sqrt(skip)),hue,lean,roll});
+    const openness=rng()+.16*dx-.14*r;
+    const root=.0039+rng()*.005;
+    const lean=.095+.54*(rng()-.48)+.21*dx,roll=.66*(rng()-.5)+.16*dy;
+    if(k%skip===0)this.blades.push({u,v,len,root:root*Math.min(2,Math.sqrt(skip)),openness,lean,roll});
    }
   };
   if(id==='tree'){
-   mound(-.086,-.001,.102,.042,.122,87);
-   mound(.093,.003,.122,.044,.118,97);
-   mound(.006,.052,.161,.043,.116,158);
-   mound(-.035,.031,.066,.023,.100,69);
+   mound(-.086,.015,.102,.042,.133,79);
+   mound(.093,.013,.122,.044,.119,87);
+   mound(.006,.054,.161,.043,.115,145);
+   mound(-.035,.026,.077,.022,.113,61);
   }else if(id==='rock'){
    mound(-.012,.087,.18,.046,.095,75);
   }else if(id==='house'){
@@ -517,13 +518,18 @@ class Verge {
   this.blades.sort((a,b)=>a.v-b.v);
   this.bands=[[],[],[],[],[],[]];
   for(const blade of this.blades){
-   this.bands[Math.max(0,Math.min(5,Math.floor(blade.hue*6)))].push(blade);
+   this.bands[Math.max(0,Math.min(5,Math.floor(blade.openness*6)))].push(blade);
   }
  }
  draw(ctx,x,y,size,wind){
   const [wx,wz]=windAt(wind,x,y-.029*size);
-  const colors=['#39451a','#4c5d1a','#687729','#7e902e','#9fa742','#c9bf65'];
-  ctx.save();ctx.translate(x,y);ctx.scale(size,size);
+  // Occlude the near edge of the prop with the meadow itself. This
+  // keeps the blades in the same light and wind as their neighbours.
+  const alpha=ctx.globalAlpha;
+  ctx.save();
+  ctx.globalCompositeOperation='destination-out';
+  ctx.fillStyle='#000';
+  ctx.translate(x,y);ctx.scale(size,size);
   for(let i=0;i<this.bands.length;i++){
    const group=this.bands[i];
    ctx.beginPath();
@@ -541,7 +547,7 @@ class Verge {
     ctx.quadraticCurveTo(mx+root*.51,my,u+root*.5,v);
     ctx.closePath();
    }
-   ctx.fillStyle=colors[i];ctx.fill();
+   ctx.globalAlpha=alpha*(.28+.124*i);ctx.fill();
   }
   ctx.restore();
  }
@@ -567,7 +573,12 @@ class PondSurface {
     const ctx=surface.getContext('2d');
     const image=ctx.createImageData(w,h);
     const data=image.data;
-    const size=Math.ceil(.55*w*h);
+    const size=Math.ceil(.40*w*h);
+    // Bilinear coordinates of each visible water sample on the air grid.
+    // At distance, use fewer nodes and retain the same travelling waves.
+    const cols=w<95?5:w<150?9:15,rows=w<95?3:w<150?5:9;
+    const node=new Uint16Array(size),weights=new Float32Array(4*size);
+    const wake=new Float32Array(2*size);
     const ix=new Uint32Array(size),light=new Float32Array(4*size),phase=new Int16Array(8*size);
     // Hand traced bank in the asset's local coordinates. Let the sunken
     // shore show through in the shallows and beneath the three lily pads.
@@ -615,24 +626,77 @@ class PondSurface {
           const wave=this.waves[m];
           phase[8*n+m]=Math.round(wave.k*(wave.x*X+wave.z*Z));
         }
+        const col=x*(cols-1)/845,row=y*(rows-1)/398;
+        const u=col%1,v=row%1;
+        node[n]=4*(Math.floor(row)*cols+Math.floor(col));
+        weights[4*n]=(1-u)*(1-v);
+        weights[4*n+1]=u*(1-v);
+        weights[4*n+2]=(1-u)*v;
+        weights[4*n+3]=u*v;
+        // The two choppy wave families run across one another. A little
+        // refraction breaks up the crests without changing the shoreline.
+        wake[2*n]=23*(X-.12*Z+6*Math.sin(Z*.042+X*.018));
+        wake[2*n+1]=23*(Z+.17*X+5*Math.sin(X*.055-Z*.019));
         n++;
       }
     }
-    this.grid={surface,ctx,image,ix,light,phase,w,n};
+    this.grid={surface,ctx,image,ix,light,phase,w,n,cols,rows,node,weights,wake};
   }
-  draw(ctx,width,height,t,wx,wz,seed,dpr){
+  // Short waves form in local patches of moving air. A gust excites them
+  // quickly and leaves a short wake that dies down more slowly. Integrate
+  // the drift separately from the slope so a reversing gust stays smooth.
+  stress(state,dt,wx,wz,sample){
+    const {cols,rows}=this.grid,count=cols*rows*4;
+    const init=state.flow?.length!==count;
+    if(init){
+      state.flow=new Float32Array(count);
+      state.nodes=new Float32Array(count);
+    }
+    const flow=state.flow,nodes=state.nodes;
+    const follow=init?1:1-Math.exp(-13*dt);
+    const decay=init?1:1-Math.exp(-4.2*dt);
+    const relax=Math.exp(-4*dt), travel=dt*284;
+    let sx=0,sz=0;
+    for(let j=0,p=0;j<rows;j++)for(let i=0;i<cols;i++,p+=4){
+      const wind=sample?sample(i/(cols-1),j/(rows-1)):null;
+      const x=wind?wind[0]:wx,z=wind?wind[1]:wz;
+      const vx=flow[p]+=(x-flow[p])*follow;
+      const vz=flow[p+1]+=(z-flow[p+1])*follow;
+      sx+=vx;sz+=vz;
+      const speed=Math.sqrt(vx*vx+vz*vz);
+      const impulse=Math.abs(x-vx)+Math.abs(z-vz);
+      const drive=Math.min(1,Math.max(0,(speed-.16)*1.79+impulse*.96));
+      const wake=nodes[p+2]+nodes[p+3];
+      const energy=wake+(drive-wake)*(drive>wake?follow:decay);
+      const along=.11+.78*(vx*vx+.001)/(speed*speed+.002);
+      nodes[p+2]+=((along*energy)-nodes[p+2])*(init?1:Math.min(1,follow*1.6));
+      nodes[p+3]=energy-nodes[p+2];
+    }
+    sx*=4/count;sz*=4/count;
+    state.u+=sx*travel;state.v+=sz*travel;
+    for(let p=0;p<count;p+=4){
+      // Bound shear by allowing short local deviations to fade back
+      // into the mean surface current, avoiding stagnant phase seams.
+      const x=flow[p+2]=relax*flow[p+2]+(flow[p]-sx)*travel;
+      const z=flow[p+3]=relax*flow[p+3]+(flow[p+1]-sz)*travel;
+      nodes[p]=23*(x-.12*z);
+      nodes[p+1]=23*(z+.17*x);
+    }
+  }
+  draw(ctx,width,height,t,wx,wz,seed,dpr,sample){
     const pixels=width*dpr;
-    const w=Math.min(this.limit||442,pixels<200?172:pixels<365?238:pixels<670?336:442);
+    const w=Math.min(this.limit||442,pixels<200?168:pixels<340?218:pixels<555?284:pixels<790?358:442);
     if(this.grid?.w!==w)this.mesh(w);
     const g=this.grid;
     if(g.t!==t||g.seed!==seed){
       let state=this.states.get(seed);
       if(!state||t<state.t||t-state.t>2){
 
-        state={t,dx:0,dz:0,x:wx,z:wz};
+        state={t,dx:0,dz:0,x:wx,z:wz,u:0,v:0};
         this.states.set(seed,state);
       }
-      const dt=t-state.t;
+      const dt=Math.min(.12,t-state.t);
+      this.stress(state,dt,wx,wz,sample);
       state.t=t;
       // The outer wave field responds after the wind arrives. A passing
       // gust changes both the drift and which headings gain the most energy.
@@ -652,7 +716,10 @@ class PondSurface {
         ax[m]=amp*wave.x;
         az[m]=amp*wave.z;
       }
-      const {phase,ix,light,n,image}=g;
+      const {phase,ix,light,n,image,node,weights,wake,cols}=g;
+      const row=cols*4,field=state.nodes;
+      const driftX=23*(state.u-.12*state.v)+seed%2048;
+      const driftZ=23*(state.v+.17*state.u)+seed%1537;
       const lut=this.cos,data=image.data;
       const [p0,p1,p2,p3,p4,p5,p6,p7]=phase0;
       const [x0,x1,x2,x3,x4,x5,x6,x7]=ax;
@@ -664,18 +731,31 @@ class PondSurface {
         const u=lut[(phase[j+6]+p6)&2047],v=lut[(phase[j+7]+p7)&2047];
         const sx=a*x0+b*x1+c*x2+d*x3+e*x4+f*x5+u*x6+v*x7;
         const sz=a*z0+b*z1+c*z2+d*z3+e*z4+f*z5+u*z6+v*z7;
-        // Fresnel lobe along the crests and a narrower reflection of
-        // the sun in the upper left, broken up by the cross-wave slopes.
         const p=ix[i],q=4*i;
-        const normal=Math.max(0,sz+.33*sx);
-        const edge=normal*normal/(4+.9*normal*normal);
-        const facing=.93*sz+.37*sx-1.43;
-        const sun=light[q+3]/(1+4*facing*facing+1.52*sx*sx);
-        const sparkle=76*edge*edge+220*sun;
-        const roll=sz*10/(1+.29*Math.abs(sz));
+        const r=node[i],s=r+4,m=r+row,o=m+4;
+        const A=weights[q],B=weights[q+1],C=weights[q+2],D=weights[q+3];
+        const X=wake[2*i]-driftX-(field[r]*A+field[s]*B+field[m]*C+field[o]*D);
+        const Z=wake[2*i+1]-driftZ-(field[r+1]*A+field[s+1]*B+field[m+1]*C+field[o+1]*D);
+        const ex=field[r+2]*A+field[s+2]*B+field[m+2]*C+field[o+2]*D;
+        const ez=field[r+3]*A+field[s+3]*B+field[m+3]*C+field[o+3]*D;
+        const rough=ex+ez;
+        const front=ex*lut[(.32*X+.071*Z)&2047]+ez*lut[(.37*Z-.053*X)&2047];
+        const wakeX=ex*(lut[X&2047]+.61*lut[(1.81*X-.23*Z)&2047]);
+        const wakeZ=ez*(lut[Z&2047]+.68*lut[(1.67*Z+.33*X)&2047]);
+        const streak=(wakeX+wakeZ)*(1.65+front*.7);
+        // Fresnel lobe on the moving crests, cool troughs and narrower
+        // warm reflections where small wavelets catch the sun.
+        const slope=sz+.38*sx+streak+.48*front;
+        const edge=Math.max(0,slope);
+        const crest=edge*edge/(3.8+.9*edge*edge);
+        const facing=.93*slope-1.43,across=sx+1.2*wakeX;
+        const sun=(light[q+3]+.13*rough)/(1+3*facing*facing+1.25*across*across);
+        const glitter=rough*Math.max(0,1-2.5*Math.abs(facing)-Math.abs(across))*(1+.45*u);
+        const sparkle=(82+42*rough)*crest*crest+236*sun+106*glitter;
+        const roll=slope*14/(1+.31*Math.abs(slope))+front*14-rough*22;
         data[p]=light[q]+sparkle+roll;
         data[p+1]=light[q+1]+sparkle*.94+roll;
-        data[p+2]=light[q+2]+sparkle*.78+roll*.93;
+        data[p+2]=light[q+2]+sparkle*.78+roll*.87;
       }
       g.ctx.putImageData(image,0,0);
       g.t=t;g.seed=seed;
@@ -685,6 +765,73 @@ class PondSurface {
     ctx.restore();
   }
 }
+
+// The village and the grass share a depth buffer. Red is height up the
+// nearest face, green is the amount of worn ground under a blade, and
+// blue identifies material that picks up reflected green light at its foot.
+class Contacts {
+ constructor(){
+  this.canvas=sheet(1,1);
+  this.c=this.canvas.getContext('2d');
+  this.tiles=new Map();
+ }
+ clear(){
+  this.d=Math.min(2.25,Math.max(1,dpr),225/tileSize(),2200/Math.max(width,height));
+  const w=Math.ceil(width*this.d),h=Math.ceil(height*this.d);
+  if(this.canvas.width!==w||this.canvas.height!==h){
+   this.canvas.width=w;this.canvas.height=h;
+  }
+  this.c.setTransform(this.d,0,0,this.d,0,0);
+  this.c.fillStyle='#ff0000';this.c.fillRect(0,0,w/this.d,h/this.d);
+ }
+ texture(style,size){
+  const a=art[style],road=style.startsWith('path')||style.startsWith('trail');
+  const wall=style.startsWith('wall'),house=style==='house',tree=style==='tree',pool=style==='pond';
+  const key=style+':'+size;
+  if(this.tiles.has(key))return this.tiles.get(key);
+  const n=road?160:256,h=Math.round(a.ratio*n);
+  const pic=sheet(n,h),c=pic.getContext('2d',{willReadFrequently:true});
+  c.drawImage(a.image,0,0,n,h);
+  const tex=c.getImageData(0,0,n,h),rgba=tex.data;
+  for(let i=0;i<n;i++){
+   let foot=h-1;
+   while(foot>0 && rgba[(n*foot+i)*4+3]<139)foot--;
+   const x=(i+.5)/n;
+   if(tree)foot=Math.floor(a.a*h);
+   // The left facade meets the path at the centre of its step.
+   const step=house?ramp((.125-Math.abs(x-.25))/.047):0;
+   for(let j=0;j<h;j++){
+    const p=(n*j+i)*4;
+    if(road){
+     const coverage=rgba[p+3]/255;
+     rgba[p]=Math.round(255*(.013+.103*coverage));
+     rgba[p+1]=Math.round(255*coverage);
+     rgba[p+2]=0;
+     rgba[p+3]=Math.round(255*ramp(coverage*5));
+    }else{
+     const rise=(foot-j)*a.w*size/(n*.8660254);
+     const offset=tree?.016:pool?.055:house?.035:wall?.028:.022;
+     const altitude=rise+offset+.072*step;
+     rgba[p]=Math.round(255*Math.max(.01,Math.min(1,altitude/.51)));
+     rgba[p+1]=0;
+     rgba[p+2]=house||wall?232:pool?78:194;
+     rgba[p+3]=Math.min(255,rgba[p+3]*2.4);
+    }
+   }
+  }
+  c.putImageData(tex,0,0);
+  this.tiles.set(key,pic);
+  return pic;
+ }
+ stamp(style,x,y,size,sign,extra=0){
+  const a=art[style],c=this.c,im=this.texture(style,size);
+  const w=tileSize()*size*a.w+extra,h=w*a.ratio;
+  c.save();c.translate(x,y);c.scale(sign,1);
+  c.drawImage(im,-a.x*w,-a.a*h,w,h);
+  c.restore();
+ }
+}
+const contacts=new Contacts();
 
 // Paths and contact shadows stay on the ground. The foreground follows
 // the air simulation and the original back-to-front drawing order.
@@ -702,6 +849,9 @@ function paint(){
  const focus=hover>=0 && !pointers.size;
  const state=gesture?.brush?.next||(focus?cells.slice():cells);
  if(focus && choice!=='erase') state[hover]=plotCell(cells[hover]);
+ const layered=!!breeze.renderer.gl;
+ root.classList.toggle("layered",layered);
+ if(layered)contacts.clear();
  const patches=[],alive=new Set();
  let pools=0;
  actors=[];flowing=false;
@@ -714,7 +864,11 @@ function paint(){
   if(x<-2.4*u||x>width+2.4*u||y<-u*1.15||y>height+2*u)continue;
   const a=state[t.k],id=a.id;
   const target=focus&&t.k===hover;
-  if(a.path)draw(pathID(t,state),x,y,u,false,1,art.path0?Math.max(1.4,2.2/dpr):2,base);
+  if(a.path){
+   const key=pathID(t,state),extra=art.path0?Math.max(1.4,2.2/dpr):2;
+   draw(key,x,y,u,false,1,extra,base);
+   if(layered)contacts.stamp(key,x,y,1,1,extra);
+  }
   if((!id||id==='grass')&&!target)continue;
   const size=u*variation(id,t),w=id?size*art[id].w:0;
   const style=styleID(id,t,state),sign=a.flip?-1:1;
@@ -737,11 +891,13 @@ function paint(){
  pond.limit=pools>155?44:pools>70?66:pools>30?94:pools>10?130:pools>4?174:442;
  for(const item of actors){
   const {x,y,id,size,sign,seed}=item;
-  if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
-  if(id==="pond"||item.verge)flowing=true;
+  if(layered){
+   if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,tiles[seed%(n*n)]),sign);
+  }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
+  if(id==="pond"||id==="tree"||item.verge)flowing=true;
   if(id&&id!=='grass')shadow(id,x,y,size,sign<0);
  }
- breeze.view({width,height,dpr,px,py,u,patches});
+ breeze.view({width,height,dpr,px,py,u,patches,village:layered?map:null,contacts:layered?contacts.canvas:null});
 }
 function renderVillage(wind,t,edit){
  if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/34:1/64)))return;
@@ -749,6 +905,7 @@ function renderVillage(wind,t,edit){
  ctx.setTransform(dpr,0,0,dpr,0,0);
  ctx.clearRect(0,0,width,height);
  ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='medium';
+ if(breeze.renderer.gl)ctx.drawImage(floor,0,0,map.width/dpr,map.height/dpr);
  const u=tileSize();
  for(const p of actors){
   if(p.id!=='tree')continue;
@@ -775,7 +932,10 @@ function renderVillage(wind,t,edit){
     const [wx,wz]=windAt(wind,x,y);
     ctx.save();ctx.translate(x,y);ctx.scale(sign,1);ctx.translate(-a.x*w,-a.a*h);
     ctx.globalAlpha=alpha;
-    pond.draw(ctx,w,h,t,wx*sign,wz,seed,poolDPR);
+    pond.draw(ctx,w,h,t,wx*sign,wz,seed,poolDPR,(s,r)=>{
+     const [vx,vz]=windAt(wind,x+sign*(s-a.x)*w,y+(r-a.a)*h);
+     return [vx*sign,vz];
+    });
     ctx.restore();
    }
   }
@@ -785,6 +945,7 @@ function renderVillage(wind,t,edit){
    ctx.globalAlpha=1;
   }
  }
+ return true;
 }
 
 function hit(x,y){

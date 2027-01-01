@@ -320,10 +320,12 @@ class Sward {
       const cx=(x-this.x)*step-.5,cy=(2*y-this.z)*step-.5;
       let r=1.04,calm=.20;
       if(id==='grass'){r=.67;}
-      if(id==='wall'){r=.91;calm=.20;}
+      if(id==='wall'){r=.76;calm=.21;}
+      if(id==='house'){r=1.04;calm=.68;}
+      if(id==='tree'){r=.65;calm=.15;}
       if(id==='pond'){r=1.35;calm=.53;}
       if(id==='path'||id==='trail'){r=.79;calm=.14;}
-      if(id==='rock'||id==='tree'){r=.60;calm=.09;}
+      if(id==='rock'){r=.64;calm=.26;}
       const span=Math.ceil(r*step);
       const x0=Math.max(0,Math.floor(cx-span)),x1=Math.min(w-1,Math.ceil(cx+span));
       const y0=Math.max(0,Math.floor(cy-span)),y1=Math.min(h-1,Math.ceil(cy+span));
@@ -335,6 +337,7 @@ class Sward {
           rough[k]=Math.max(rough[k],fall*fall);
         }else{
           if(id==='wall')d=Math.hypot(Math.max(0,Math.abs(dx+(flip?-dz:dz))*.707-.33),Math.abs(dx+(flip?dz:-dz))*.707);
+          if(id==='house')d=Math.abs(dx)+Math.abs(dz);
           const t=Math.min(1,Math.max(0,(d-calm)/(r-calm)));
           depth[k]=Math.min(depth[k],t*t*(3-2*t));
         }
@@ -342,15 +345,17 @@ class Sward {
     }
     for(let k=0;k<depth.length;k++){
       const b=4*k,d=depth[k],g=rough[k];
-      field[b]=base[b]*d+.067*g;
-      field[b+1]=base[b+1]*(.34+.66*d)+.23*g;
+      // Settle occupied terrain. Suppress high hummocks where two
+      // foundations meet and let the grass rise again beyond them.
+      field[b]=base[b]*d*d+.053*g*d;
+      field[b+1]=base[b+1]*(.465+.535*d)+.22*g*(.15+.85*d);
       field[b+3]=base[b+3]+.08*g;
     }
     for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k+=4){
       const a=(field[k+(i===w-1?0:4)]-field[k-(i===0?0:4)])*.5*step;
       const b=(field[k+(j===h-1?0:4*w)]-field[k-(j===0?0:4*w)])*.5*step;
       const normal=(.81*a+.59*b)/Math.sqrt(1+a*a+b*b);
-      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.42*normal+.064*rough[k>>2]));
+      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.40*normal+.064*rough[k>>2]-.066*(1-depth[k>>2])));
     }
     return true;
   }
@@ -392,6 +397,7 @@ void main(){
 // Each ribbon has a fixed root and arc length. The tip bends much farther
 // than the base. Use exactly the same arc for sunlight and the camera.
 const bladeBody=`
+uniform highp sampler2D contacts;
 uniform vec4 sow;
 uniform float stride;
 uniform float bladeScale;
@@ -419,6 +425,15 @@ void main(){
   vec3 rnd=vec3(bits>>16u)/65536.;
   vec2 p=(vec2(cell)+1.22*abc.xy-.11)*sow.w;
   vec4 s=sampleGround(p);
+  // Packed earth is bare at the centre. Only short, irregular stems
+  // survive on the shoulder, with longer blades just outside the track.
+  vec2 floorUV=screen(project(p,0.));
+  vec3 cover=textureLod(contacts,clamp(floorUV,0.,1.),0.).rgb;
+  float wear=cover.g;
+  float fringe=smoothstep(.01,.94,wear);
+  s.g*=1.-fringe;
+  s.r*=1.-smoothstep(0.,.62,wear);
+  s.b-=.07*fringe;
   float side=float(gl_VertexID%2)*2.-1.;
 #ifdef FROM_SUN
   float t=float(gl_VertexID/2)*.5;
@@ -447,7 +462,7 @@ void main(){
   float h=s.r+chord*cos(a);
   vec2 horizontal=dir*sin(a+halfArc);
   float vertical=cos(a+halfArc);
-  float width=bladeScale*(.67+.69*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
+  float width=smoothstep(.003,.038,len)*bladeScale*(.67+.69*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
 #ifdef FROM_SUN
   vec2 tangent=horizontal+vec2(.76,.62)*vertical;
   vec2 across=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
@@ -486,6 +501,29 @@ void main(){
   }
 #endif
 }`;
+// Each surface is tested against the individual ribbons already drawn
+// by the meadow. A taller tip can cross a stone while its root stays
+// behind the same stone. No extra halo or painted tufts are required.
+const villagePixel=turfCommon+`
+in vec2 st;
+uniform highp sampler2D village;
+uniform highp sampler2D contacts;
+out vec4 pixel;
+void main(){
+ vec4 ink=texture(village,st);
+ if(ink.a<.002)discard;
+ vec3 edge=texture(contacts,st).rgb;
+ float h=edge.r*.51;
+ float z=(st.y-.5)*camera.w;
+ float depth=(z*1.732+2.*h)/(camera.w+1.8);
+ gl_FragDepth=edge.r>.992?.001:clamp(.5-.5*depth,.001,.999);
+ float touch=(1.-smoothstep(.025,.159,h))*edge.b;
+ float margin=(1.-smoothstep(.42,.96,edge.g))*step(.005,edge.g);
+ ink.rgb*=1.-.35*touch-.19*margin;
+ ink.rgb=mix(ink.rgb,vec3(.267,.313,.069)*ink.a,.235*touch+.225*margin);
+ pixel=ink;
+}`;
+
 const lightFragment = `#version 300 es
 precision highp float;
 in vec2 blocker;
@@ -538,7 +576,7 @@ class PastureGL {
       gl.linkProgram(p);
       if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
       gl.useProgram(p);
-      for(const [i,name] of ['surface','air','canopy'].entries()){
+      for(const [i,name] of ['surface','air','canopy','contacts','village'].entries()){
         const loc=gl.getUniformLocation(p,name);
         if(loc!==null)gl.uniform1i(loc,i);
       }
@@ -549,6 +587,7 @@ class PastureGL {
     this.sun=link(turfCommon+'#define FROM_SUN\n'+bladeBody,lightFragment);
     this.plants=link(turfCommon+bladeBody,grassFragment);
     this.soil=link(turfVertex,turfPixel);
+    this.village=link(turfVertex,villagePixel);
     gl.bindVertexArray(gl.createVertexArray());
     this.target=gl.createFramebuffer();
     for(let i=0;i<3;i++){
@@ -565,8 +604,41 @@ class PastureGL {
     this.lightTime=-1000;
   }
 
-  render(view,wind,now){
+  prepareVillage(view,changed){
     const gl=this.gl;
+    if(!this.mapTextures){
+      this.mapTextures=[3,4].map(i=>{
+        const t=gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0+i);
+        gl.bindTexture(gl.TEXTURE_2D,t);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        return t;
+      });
+      if(!view.contacts){
+        gl.activeTexture(gl.TEXTURE0+3);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,0,0,255]));
+      }
+    }
+    if(!view.contacts)return;
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+    if(view!==this.coverage){
+      gl.activeTexture(gl.TEXTURE0+3);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.contacts);
+    }
+    if(view!==this.coverage||changed){
+      gl.activeTexture(gl.TEXTURE0+4);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
+    }
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+    this.coverage=view;
+  }
+
+  render(view,wind,now,changed){
+    const gl=this.gl;
+    this.prepareVillage(view,changed);
     const {u,width,height,px,py}=view;
     const span=Math.max(width/u+6,2*height/u+7);
     const detail=Math.max(1,Math.min(24,Math.floor(3940/span),Math.floor(Math.sqrt(480000/((width/u+6)*(2*height/u+7))))));
@@ -639,6 +711,13 @@ class PastureGL {
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     gl.enable(gl.DEPTH_TEST);
     use(this.plants,1);
+    if(view.village){
+      gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      use(this.village,0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      gl.disable(gl.BLEND);
+    }
   }
 }
 
@@ -896,7 +975,7 @@ window.MeadowBreeze = class MeadowBreeze {
       canvas.addEventListener('webglcontextlost',()=>{
         if(this.canvas!==canvas)return;
         this.software();
-        this.draw(performance.now());
+        this.draw(performance.now(),true);
       });
     } catch { this.software(); }
     this.budget=2550000;
@@ -906,6 +985,7 @@ window.MeadowBreeze = class MeadowBreeze {
     this.canvas.replaceWith(next);
     this.canvas=next;
     this.renderer=new Pasture2D(next);
+    document.documentElement.classList.remove("layered");
   }
   stop(){
     if(this.raf)cancelAnimationFrame(this.raf);
@@ -959,6 +1039,7 @@ window.MeadowBreeze = class MeadowBreeze {
     const dt=this.last?Math.max(0,now-this.last):0;
     this.last=now;
     if(dt&&!this.paused)this.wind.step(dt/1000);
+    const changed=this.onFrame?.(this.wind,this.wind.clock,edit);
     if(this.renderer.gl){
       // Retain the same plant locations on slower GPUs. Reduce only the
       // backing resolution after a sustained run of expensive frames.
@@ -968,11 +1049,10 @@ window.MeadowBreeze = class MeadowBreeze {
         this.slow=0;
         this.size();
       }
-      try { this.renderer.render(this.scene,this.wind,now); }
-      catch(error){ console.warn(error);this.software(); }
+      try { this.renderer.render(this.scene,this.wind,now,changed); }
+      catch(error){ console.warn(error);this.software();this.onFrame?.(this.wind,this.wind.clock,true); }
     }
     if(!this.renderer.gl)this.renderer.render(this.scene,this.wind,now);
-    this.onFrame?.(this.wind,this.wind.clock,edit);
     if(!this.raf&&!this.paused)this.raf=requestAnimationFrame(this.frame);
   }
 };
