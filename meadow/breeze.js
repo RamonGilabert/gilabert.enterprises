@@ -15,7 +15,7 @@ const waveSin = radians => {
 class GespaWind {
   constructor(width, height, reduced = false) {
     this.scale = Math.max(.64, Math.min(1.28, Math.min(width, height) / 720));
-    const cell = Math.max(13 * this.scale, Math.sqrt(width * height / 9400));
+    const cell = Math.max(16.5 * this.scale, Math.sqrt(width * height / 5600));
     this.cols = Math.max(2, Math.ceil(width / cell));
     this.rows = Math.max(2, Math.ceil(height / cell));
     this.dx = width / this.cols;
@@ -353,14 +353,29 @@ class Sward {
     const resized=this.fit(view);
     const patches=view.patches;
     if(!resized&&this.patches===patches&&view.hills===this.hills)return false;
+    // A freehand stroke leaves the rest of the terrain intact. Only use its
+    // bounds if the previous field belongs to this exact view.
+    const area=!resized&&view.hills===this.hills&&this.patches===view.prior&&view.dirt;
     this.patches=patches;
     this.hills=view.hills;
-    const key=String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)+','+(t.weight||0)).join('/');
-    if(!resized&&this.key===key)return false;
+    const key=area?null:String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)+','+(t.weight||0)).join('/');
+    if(!resized&&!area&&this.key===key)return false;
     this.key=key;
     this.revision++;
     const {base,field,depth,rough,understory,w,h,step}=this;
-    depth.fill(1);rough.fill(0);understory.fill(1);
+    let left=0,right=w-1,back=0,front=h-1;
+    if(area){
+      left=Math.max(0,Math.floor((area.x0-this.x)*step));
+      right=Math.min(w-1,Math.ceil((area.x1-this.x)*step));
+      back=Math.max(0,Math.floor((area.z0-this.z)*step));
+      front=Math.min(h-1,Math.ceil((area.z1-this.z)*step));
+      for(let j=back;j<=front;j++){
+        const i=j*w+left,end=j*w+right+1;
+        depth.fill(1,i,end);rough.fill(0,i,end);understory.fill(1,i,end);
+      }
+    }else{
+      depth.fill(1);rough.fill(0);understory.fill(1);
+    }
     // Trim blades in occupied areas, and let the surrounding vegetation
     // grow gradually back to full length. No diamond-shaped cutouts.
     for(const {id,x,y,flip,weight,links} of patches){
@@ -374,8 +389,9 @@ class Sward {
       if(id==='path'||id==='trail'){r=.86;calm=id==='trail'?.165:.197;}
       if(id==='rock'){r=.64;calm=.26;}
       const span=Math.ceil((r+(links?.26:0))*step);
-      const x0=Math.max(0,Math.floor(cx-span)),x1=Math.min(w-1,Math.ceil(cx+span));
-      const y0=Math.max(0,Math.floor(cy-span)),y1=Math.min(h-1,Math.ceil(cy+span));
+      const x0=Math.max(left,Math.floor(cx-span)),x1=Math.min(right,Math.ceil(cx+span));
+      const y0=Math.max(back,Math.floor(cy-span)),y1=Math.min(front,Math.ceil(cy+span));
+      if(x0>x1||y0>y1)continue;
       for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
         const k=j*w+i,dx=(i-cx)/step,dz=(j-cy)/step;
         let d=Math.sqrt(dx*dx+dz*dz);
@@ -403,16 +419,20 @@ class Sward {
         }
       }
     }
-    for(let k=0;k<depth.length;k++){
+    const roll=view.hills===false ? .08 : 1;
+    for(let j=back;j<=front;j++)for(let k=j*w+left;k<=j*w+right;k++){
       const b=4*k,d=depth[k],g=rough[k];
       // Grade just the built footprints. Leave the undulating surface
       // uninterrupted under a tree, even where a grove meets a slope.
-      const roll=view.hills===false ? .08 : 1;
       field[b]=roll*(base[b]+.103*g)*d*(.84+.16*d);
       field[b+1]=understory[k]*(base[b+1]*(.54+.46*d)+.205*g*(.12+.88*d));
       field[b+3]=base[b+3]+.08*g;
     }
-    for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k+=4){
+    // Surface normals need one extra row of neighbouring samples.
+    left=Math.max(0,left-1);right=Math.min(w-1,right+1);
+    back=Math.max(0,back-1);front=Math.min(h-1,front+1);
+    this.box=area?{x:left,y:back,w:right-left+1,h:front-back+1}:null;
+    for(let j=back;j<=front;j++)for(let i=left,k=(j*w+left)*4;i<=right;i++,k+=4){
       const a=(field[k+(i===w-1?0:4)]-field[k-(i===0?0:4)])*.5*step;
       const b=(field[k+(j===h-1?0:4*w)]-field[k-(j===0?0:4*w)])*.5*step;
       const normal=(.81*a+.59*b)/Math.sqrt(1+a*a+b*b);
@@ -463,6 +483,7 @@ uniform highp sampler2D contacts;
 uniform vec4 sow;
 uniform float stride;
 uniform float bladeScale;
+uniform float segmentStep;
 #ifdef FROM_SUN
 out vec2 blocker;
 #else
@@ -502,7 +523,7 @@ void main(){
   float t=float(gl_VertexID/2)*.5;
   float ear=0.;
 #else
-  float t=float(gl_VertexID/2)*.25;
+  float t=float(gl_VertexID/2)*segmentStep;
   ear=float(abc.z<.0023 && s.g>.145);
   grainShape=rnd.z;
   local=vec2(side,t);
@@ -650,7 +671,7 @@ class PastureGL {
         if(loc!==null)gl.uniform1i(loc,i);
       }
       const u={p};
-      for(const name of ['camera','terrain','solar','sow','stride','bladeScale'])u[name]=gl.getUniformLocation(p,name);
+      for(const name of ['camera','terrain','solar','sow','stride','bladeScale','segmentStep'])u[name]=gl.getUniformLocation(p,name);
       return u;
     };
     this.sun=link(turfCommon+'#define FROM_SUN\n'+bladeBody,lightFragment);
@@ -696,8 +717,10 @@ class PastureGL {
       }
     }
     if(!view.contacts)return;
+    const repaint=view!==this.coverage&&(!view.layer||view.layer!==this.coverage?.layer);
+    if(!repaint&&!changed)return;
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
-    if(view!==this.coverage){
+    if(repaint){
       gl.activeTexture(gl.TEXTURE0+3);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.contacts);
       if(view.shade){
@@ -705,9 +728,18 @@ class PastureGL {
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.shade);
       }
     }
-    if(view!==this.coverage||changed){
+    if(repaint||changed){
       gl.activeTexture(gl.TEXTURE0+4);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
+      if(!repaint&&Array.isArray(changed)){
+        for(const {x,y,canvas} of changed){
+          gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,gl.RGBA,gl.UNSIGNED_BYTE,canvas);
+        }
+      }else if(this.vw===view.village.width&&this.vh===view.village.height){
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
+      }else{
+        this.vw=view.village.width;this.vh=view.village.height;
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view.village);
+      }
     }
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
     this.coverage=view;
@@ -716,7 +748,10 @@ class PastureGL {
   ground(view){
     const {u,width,height}=view;
     const span=Math.max(width/u+6,2*height/u+7);
-    const detail=Math.max(1,Math.min(24,Math.floor(3940/span),Math.floor(Math.sqrt(480000/((width/u+6)*(2*height/u+7))))));
+    const limit=Math.min(3940/span,Math.sqrt(440000/((width/u+6)*(2*height/u+7))));
+    // Keep a stable lattice through a pinch instead of regenerating it
+    // with every change of a single sample per plot.
+    const detail=limit>=20?20:limit>=15?15:limit>=10?10:Math.max(1,Math.floor(limit));
     if(this.sward.step!==detail){
       this.sward=new Sward();
       this.sward.step=detail;
@@ -732,7 +767,17 @@ class PastureGL {
     const update=this.uploaded!==m || this.revision!==m.revision;
     if(update){
       gl.activeTexture(gl.TEXTURE0);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,m.field);
+      if(m.box&&m===this.uploaded&&m.revision===this.revision+1){
+        const {x,y,w,h}=m.box,need=4*w*h;
+        if(!this.cut||this.cut.length<need)this.cut=new Float32Array(Math.max(need,32768));
+        for(let row=0;row<h;row++){
+          const offset=4*((y+row)*m.w+x);
+          this.cut.set(m.field.subarray(offset,offset+4*w),4*row*w);
+        }
+        gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.FLOAT,this.cut.subarray(0,need));
+      }else{
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,m.field);
+      }
       this.uploaded=m;this.revision=m.revision;
     }
     gl.activeTexture(gl.TEXTURE1);
@@ -744,16 +789,19 @@ class PastureGL {
     const w=width/u,h=height/u,x=px/u,y=py/u;
     // A regular but jittered planting lattice in the ground plane. Thin
     // evenly at the far zoom levels and keep its seed fixed while panning.
-    const budget=width<610?163000:226000;
-    const levels=Math.max(0,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.023*.023*budget))));
-    const stride=.023*2**(levels*.5);
+    const budget=width<900?111000:148000;
+    const levels=Math.max(0,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.025*.025*budget))));
+    const stride=.025*2**(levels*.5);
+    // At a distance, two or three arcs already resolve the whole blade.
+    // Keep the higher tessellation for close inspection.
+    const segments=u<68?2:u<230?3:4;
     const left=Math.floor((-x-.61)/stride),back=Math.floor((-2*y-1.02)/stride);
     const front=Math.ceil((2*(h-y)+1.68)/stride);
     let cols=Math.ceil((w-x+.61)/stride)-left;
     if(cols%3===0)cols++;
     const total=cols*(front-back+1);
     const spanX=w+2,spanZ=h*2+3.4;
-    const step=Math.min(140,1600/Math.max(spanX,spanZ));
+    const step=Math.min(112,1100/Math.max(spanX,spanZ));
     const a=Math.floor((-x-.92)*step/8)*8,b=Math.floor((-2*y-1.22)*step/8)*8;
     const sw=Math.ceil(spanX*step/8)*8,sh=Math.ceil(spanZ*step/8)*8;
     const use=(pg,skip)=>{
@@ -764,12 +812,13 @@ class PastureGL {
       gl.uniform4f(pg.solar,a/step,b/step,sw/step,sh/step);
       gl.uniform4f(pg.sow,left,front,cols,stride);
       gl.uniform1f(pg.stride,skip);
-      gl.uniform1f(pg.bladeScale,Math.min(.034,.0106*Math.pow(stride/.023,1.19)));
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,skip===1?10:6,Math.ceil(total/skip));
+      gl.uniform1f(pg.bladeScale,Math.min(.064,.0106*Math.pow(stride/.023,1.21)));
+      if(skip===1)gl.uniform1f(pg.segmentStep,1/segments);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,skip===1?2*(segments+1):6,Math.ceil(total/skip));
     };
     gl.activeTexture(gl.TEXTURE2);
     const camera=x+' '+y+' '+w+' '+h;
-    if(update||camera!==this.camera||now-this.lightTime>=45){
+    if((update&&!m.box)||camera!==this.camera||now-this.lightTime>=76){
       this.camera=camera;this.lightTime=now;
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
       if(sw!==this.sw||sh!==this.sh){
@@ -1047,7 +1096,11 @@ window.MeadowBreeze = class MeadowBreeze {
     this.motion=matchMedia('(prefers-reduced-motion: reduce)');
     this.paused=this.motion.matches;
     this.motion.addEventListener('change',e=>this.pause(e.matches));
-    this.frame=time=>{this.raf=0;this.draw(time);};
+    this.frame=time=>{
+      this.raf=0;
+      // An incoming edit will present the new view on this same frame.
+      if(!this.editPending?.())this.draw(time);
+    };
     document.addEventListener('visibilitychange',()=>{
       this.leave();
       this.last=0;
@@ -1064,7 +1117,7 @@ window.MeadowBreeze = class MeadowBreeze {
         this.draw(performance.now(),true);
       });
     } catch { this.software(); }
-    this.budget=2550000;
+    this.budget=2190000;
   }
   software(){
     const next=this.canvas.cloneNode(false);
@@ -1125,12 +1178,12 @@ window.MeadowBreeze = class MeadowBreeze {
     const dt=this.last?Math.max(0,now-this.last):0;
     this.last=now;
     if(dt&&!this.paused)this.wind.step(dt/1000);
-    const changed=this.onFrame?.(this.wind,this.wind.clock,edit);
+    const changed=this.onFrame?.(this.wind,this.wind.clock,edit&&!this.scene.dirt);
     if(this.renderer.gl){
       // Retain the same plant locations on slower GPUs. Reduce only the
       // backing resolution after a sustained run of expensive frames.
-      this.slow=dt>36&&dt<220&&!edit?(this.slow||0)+1:0;
-      if(this.slow>=15 && this.budget>820000){
+      this.slow=dt>24&&dt<180?Math.min(14,(this.slow||0)+1):Math.max(0,(this.slow||0)-1);
+      if(this.slow>=12 && this.budget>820000){
         this.budget=Math.max(820000,Math.floor(this.canvas.width*this.canvas.height*.7));
         this.slow=0;
         this.size();

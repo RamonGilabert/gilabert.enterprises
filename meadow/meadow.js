@@ -146,7 +146,7 @@ function styleID(id,t,state=cells){
 function resize(){
  const rect=map.getBoundingClientRect(),oldUnit=unit;
  width=rect.width;height=rect.height;
- dpr=Math.min(3,window.devicePixelRatio||1,Math.sqrt(6700000/Math.max(1,width*height)));
+ dpr=Math.min(2,window.devicePixelRatio||1,Math.sqrt(2380000/Math.max(1,width*height)));
  const w=Math.round(width*dpr),h=Math.round(height*dpr);
  if(map.width!==w||map.height!==h){map.width=w;map.height=h;}
  let left=-2.7,right=2.7,above=1.85,below=1.6;
@@ -173,7 +173,8 @@ function constrain(){
  dx=Math.max(-mx,Math.min(mx,dx));dy=Math.max(-my,Math.min(my,dy));
 }
 function changeZoom(factor,x=centerX,y=centerY){
- const next=Math.max(.65,Math.min(5,zoom*factor)),scale=next/zoom;
+ const next=Math.max(.45,Math.min(5,zoom*factor)),scale=next/zoom;
+ if(next===zoom)return;
  dx+=(x-centerX-dx)*(1-scale);dy+=(y-centerY-dy)*(1-scale);
  zoom=next;hover=-1;constrain();invalidate();
 }
@@ -275,7 +276,7 @@ function pathID(t,state,mask=roadLinks(t,state)){
  const base=state[t.k].trail?'trail':'path';
  return art[base+mask]?base+mask:base;
 }
-function diamond(x,y,w){
+function diamond(x,y,w,ctx){
  ctx.beginPath(); ctx.moveTo(x,y-.25*w); ctx.lineTo(x+.5*w,y);
  ctx.lineTo(x,y+.25*w); ctx.lineTo(x-.5*w,y); ctx.closePath();
 }
@@ -283,7 +284,7 @@ function variation(id,{i,j}){
   const z=(((i*23+j*37+i*j*7+27)%101+101)%101)/100;
   if(id==='grass')return .72+.46*z;
   if(id==='rock')return .6+.51*z;
-  if(id==='tree')return .72+.53*z;
+  if(id==='tree')return .9+.425*z;
   return 1;
 }
 function draw(id,x,y,u,flip=false,alpha=1,extra=0,layer=ctx){
@@ -428,11 +429,16 @@ class Tree {
   const crown=light.getImageData(0,0,n,h),rgb=crown.data;
   for(let y=0,k=0;y<h;y++)for(let x=0;x<n;x++,k+=4){
    if(!rgb[k+3])continue;
-   const sun=ramp(1.22-1.64*y/h-.46*x/n);
-   const energy=.952+sun*.46;
-   rgb[k]=(rgb[k]*1.16-18)*energy;
-   rgb[k+1]=(rgb[k+1]*1.15-13)*energy;
-   rgb[k+2]=(rgb[k+2]*1.10-9)*(.96+sun*.30);
+   // Preserve fine leaf silhouettes as subpixel colours mix with the field.
+   // Sunlit edges take on meadow-gold, inner foliage receives cool skylight.
+   const sun=ramp(1.08-1.7*y/h-.47*x/n);
+   const leaf=ramp((rgb[k+1]-rgb[k]+10)/18)*ramp((.82-y/h)*6);
+   const energy=.73+.69*sun;
+   rgb[k]=(rgb[k]*1.16-15)*energy*(1-.20*leaf)+sun*10;
+   rgb[k+1]=(rgb[k+1]*1.14-16)*energy;
+   rgb[k+2]=(rgb[k+2]*1.06-8)*(.72+.23*sun)+leaf*5;
+   const a=rgb[k+3]/255;
+   rgb[k+3]=255*(1-(1-a)*(1-a)*(1-a));
   }
   light.putImageData(crown,0,0);
   const bark=this.bark=sheet(n,h),k=bark.getContext('2d');
@@ -457,6 +463,14 @@ class Tree {
   k.globalCompositeOperation='destination-out';
   // Build the cluster atlas once. Overlap the inner twig ends so that
   // the silhouettes stay full even as neighbouring boughs separate.
+  // Pre-filter the small canopy once. The same independently moving
+  // branches remain visible without resampling a 1300px tree each frame.
+  const small=source=>{
+   const pic=sheet(source.width*384/n,source.height*384/n),c=pic.getContext('2d');
+   c.imageSmoothingQuality='high';
+   c.drawImage(source,0,0,pic.width,pic.height);
+   return pic;
+  };
   const rng=randomStream(90);
   for(const [ax,ay,az,sprays] of this.boughs){
    const group=[];
@@ -469,14 +483,16 @@ class Tree {
     fade.addColorStop(0,'black');fade.addColorStop(.35,'#000e');fade.addColorStop(1,'#0000');
     c.fillStyle=fade;c.fillRect(0,0,2,2);
     k.save();k.translate(x*n,y*n);k.scale(r*n,s*n);
-    const inner=k.createRadialGradient(0,0,.24,0,0,.685);
+    const inner=k.createRadialGradient(0,0,.12,0,0,.49);
     inner.addColorStop(0,'black');inner.addColorStop(1,'#0000');
     k.fillStyle=inner;k.fillRect(-1,-1,2,2);k.restore();
-    group.push({x,y,z,r,s,leaf,phase:rng()*Math.PI*2,soft:.048+rng()*.036});
+    group.push({x,y,z,r,s,leaf,small:small(leaf),phase:rng()*Math.PI*2,soft:.048+rng()*.036});
    }
    this.clusters.push({ax,ay,az,group});
   }
   this.aspect=h/n;
+  this.smallBase=small(this.base);
+  this.smallBark=small(this.bark);
  }
  shadeMap(sign){
   const s=sheet(336,125),c=s.getContext('2d'),rng=randomStream(76);
@@ -529,15 +545,15 @@ class Tree {
   ctx.restore();
  }
  draw(ctx,o,w,t,seed){
-  const f=o.trunk;
+  const f=o.trunk,compact=w*dpr<365;
   ctx.save();
   ctx.scale(w,w);
   ctx.translate(-this.footX,-this.footY);
-  ctx.drawImage(this.base,0,this.aspect-this.base.height/this.bark.width,1,this.base.height/this.bark.width);
+  ctx.drawImage(compact?this.smallBase:this.base,0,this.aspect-this.base.height/this.bark.width,1,this.base.height/this.bark.width);
   ctx.translate(this.px,this.py);
   ctx.rotate(.053*f.x);
   ctx.translate(-this.px,-this.py);
-  ctx.drawImage(this.bark,0,0,1,this.aspect);
+  ctx.drawImage(compact?this.smallBark:this.bark,0,0,1,this.aspect);
   const phase=seed*1.919;
   for(let i=0;i<this.clusters.length;i++){
    const {ax,ay,az,group}=this.clusters[i],joint=o.joints[i];
@@ -551,7 +567,7 @@ class Tree {
     ctx.save();
     ctx.translate(x+drift[0]+a,y+drift[1]+b);
     ctx.rotate(.042*joint.x+.061*joint.z+flutter*1.35);
-    ctx.drawImage(leaf,-r,-s,r*2,s*2);
+    ctx.drawImage(compact?tip.small:leaf,-r,-s,r*2,s*2);
     ctx.restore();
    }
   }
@@ -765,7 +781,7 @@ class PondSurface {
   }
   draw(ctx,width,height,t,wx,wz,seed,dpr,sample){
     const pixels=width*dpr;
-    const w=Math.min(this.limit||442,pixels<200?168:pixels<340?218:pixels<555?284:pixels<790?358:442);
+    const w=Math.min(this.limit||354,pixels<120?90:pixels<200?124:pixels<340?160:pixels<555?212:pixels<790?274:354);
     if(this.grid?.w!==w)this.mesh(w);
     const g=this.grid;
     if(g.t!==t||g.seed!==seed){
@@ -856,7 +872,7 @@ class Contacts {
   this.tiles=new Map();
  }
  clear(){
-  this.d=Math.min(2.25,Math.max(1,dpr),225/tileSize(),2200/Math.max(width,height));
+  this.d=Math.min(1.55,Math.max(1,dpr),Math.sqrt(1260000/Math.max(1,width*height)),1600/Math.max(width,height));
   const w=Math.ceil(width*this.d),h=Math.ceil(height*this.d);
   if(this.canvas.width!==w||this.canvas.height!==h){
    this.canvas.width=w;this.canvas.height=h;
@@ -923,10 +939,37 @@ const shadeMat=sheet(1,1),occlusion=shadeMat.getContext("2d");
 
 // Paths and contact shadows stay on the ground. The foreground follows
 // the air simulation and the original back-to-front drawing order.
-let trees,pond,actors=[],flowing=false,lastPaint=-1;
+let trees,pond,actors=[],flowing=false,lastPaint=-1,lastBrush=null;
 const floor=$('lanes'),base=floor.getContext('2d');
+function terrainPatches(state){
+ const patches=[];
+ for(const t of order){
+  const c=state[t.k];
+  if(c.stamps)for(const [x,z,weight] of c.stamps)patches.push({x,y:z*.5,id:'grass',flip:false,weight});
+  if(c.path||c.id&&!(c.id==='grass'&&c.stamps))patches.push({x:t.x,y:t.y,id:c.id||(c.trail?'trail':'path'),flip:c.flip,links:c.path?roadLinks(t,state):0});
+  if(c.bend)patches.push({x:t.x,y:t.y,id:'wall',flip:true});
+ }
+ return patches;
+}
 function paint(){
  dirty=false;
+ const brush=gesture?.brush||(lastBrush?.next===cells?lastBrush:null);
+ lastBrush=null;
+ const state=brush?.next||cells,old=breeze.scene;
+ const patches=terrainPatches(state);
+ if(brush?.layer&&old?.layer===brush.layer&&breeze.renderer.gl&&
+    old.u===tileSize()&&old.px===centerX+dx&&old.py===centerY+dy&&
+    old.width===width&&old.height===height&&old.dpr===dpr&&old.hills===hills&&!keyboardCursor){
+  if(!brush.area){breeze.view(old);return;}
+  const next={...old,patches,dirt:brush.area,prior:old.patches};
+  brush.area=null;
+  const land=breeze.renderer.ground(next);
+  // Rebuild the sprite layer only if the brush moved a trunk. Keep the
+  // updated terrain either way, so a tree never forces a full field rebuild.
+  if(!actors.some(({id,t})=>id==='tree'&&Math.abs(.8660254*land.elevation(t.x,2*t.y)-elevations[t.k])>1e-5)){
+   breeze.view(next);return;
+  }
+ }
  if(floor.width!==map.width||floor.height!==map.height){
   floor.width=map.width;floor.height=map.height;
  }
@@ -935,7 +978,6 @@ function paint(){
  base.imageSmoothingEnabled=true;base.imageSmoothingQuality='high';
  const u=tileSize(),px=centerX+dx,py=centerY+dy;
  const focus=keyboardCursor&&hover>=0&&!pointers.size;
- const state=gesture?.brush?.next||cells;
  const layered=!!breeze.renderer.gl;
  root.classList.toggle("layered",layered);
  if(layered){
@@ -948,22 +990,18 @@ function paint(){
   occlusion.setTransform(w/width,0,0,h/height,0,0);
   occlusion.clearRect(0,0,width,height);
  }
- const patches=[],alive=new Set();
+ const alive=new Set();
  let pools=0;
  actors=[];flowing=false;
  for(const t of order){
   const c=state[t.k];
-  if(c.stamps)for(const [x,z,weight] of c.stamps)patches.push({x,y:z*.5,id:'grass',flip:false,weight});
-  const links=c.path?roadLinks(t,state):0;
-  if((c.id&&!(c.id==='grass'&&c.stamps))||c.path)patches.push({x:t.x,y:t.y,id:c.id||(c.trail?'trail':'path'),flip:c.flip,links});
-  if(c.bend)patches.push({x:t.x,y:t.y,id:'wall',flip:true});
   if(!c.id&&!c.path&&!(focus&&t.k===hover))continue;
   const x=px+t.x*u,y=py+t.y*u;
   if(x<-2.4*u||x>width+2.4*u||y<-u*1.15||y>height+2*u)continue;
   const a=state[t.k],id=a.id;
   const target=focus&&t.k===hover;
   if(a.path){
-   const key=pathID(t,state,links),extra=art.path0?Math.max(1.4,2.2/dpr):2;
+   const key=pathID(t,state),extra=art.path0?Math.max(1.4,2.2/dpr):2;
    draw(key,x,y,u,false,1,extra,base);
    if(layered)contacts.stamp(key,x,y,1,1,extra);
   }
@@ -983,7 +1021,8 @@ function paint(){
  }
  const skip=actors.length>140?12:actors.length>65?6:actors.length>30?3:1;
  pond.limit=pools>155?44:pools>70?66:pools>30?94:pools>10?130:pools>4?174:442;
- const view={width,height,dpr,px,py,u,patches,hills,shade:shadeMat,village:layered?map:null,contacts:layered?contacts.canvas:null};
+ const view={width,height,dpr,px,py,u,patches,hills,layer:{},shade:shadeMat,village:layered?map:null,contacts:layered?contacts.canvas:null};
+ if(brush?.tool==='grass'){brush.layer=view.layer;brush.area=null;}
  const ground=breeze.renderer.ground(view);
  elevations.fill(0);
  for(const item of actors){
@@ -994,7 +1033,7 @@ function paint(){
   const y=item.y=flatY-u*elevations[t.k];
   if(layered){
    if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,t),sign,0,lift);
-   if(id==='tree')trees[item.style].shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.355*item.alpha);
+   if(id==='tree')trees[item.style].shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.50*item.alpha);
   }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
   if(id==="pond"||id==="tree"||item.verge)flowing=true;
   if(id&&id!=='grass')shadow(id,x,layered?flatY:y,size,sign<0,layered?occlusion:base);
@@ -1005,26 +1044,78 @@ function paint(){
   base.drawImage(shadeMat,0,0,width,height);
   base.restore();
  }
+ updates=null;
  breeze.view(view);
 }
+// Keep the complete village on the GPU. Between edits, small canvases
+// replay just the areas where foliage and water can change. Replaying
+// nearby objects in depth order preserves walls in front of tree trunks.
+const buffers=[];
+let updates=null;
+function movingAreas(){
+ const list=[],W=map.width,H=map.height;
+ const intersects=(a,b)=>a.x<b.r&&b.x<a.r&&a.y<b.b&&b.y<a.b;
+ const bounds=actors.map(p=>{
+  const a=art[p.style];
+  if(!a||p.target)return {x:0,y:0,r:W,b:H};
+  const x=p.x-(p.sign>0?a.x:1-a.x)*p.w,h=p.w*a.ratio,y=p.y-a.a*h;
+  const pad=p.id==='tree'?p.w*.14+2:2;
+  return {x:Math.max(0,Math.floor((x-pad)*dpr)),r:Math.min(W,Math.ceil((x+p.w+pad)*dpr)),
+          y:Math.max(0,Math.floor((y-pad)*dpr)),b:Math.min(H,Math.ceil((y+h+pad)*dpr))};
+ });
+ for(let i=0;i<actors.length;i++){
+  const p=actors[i];
+  if(p.id!=='tree'&&p.id!=='pond')continue;
+  const box={...bounds[i]};
+  if(box.x>=box.r||box.y>=box.b)continue;
+  for(let j=0;j<list.length;){
+   const a=list[j];
+   if(!intersects(a,box)){j++;continue;}
+   box.x=Math.min(a.x,box.x);box.r=Math.max(a.r,box.r);
+   box.y=Math.min(a.y,box.y);box.b=Math.max(a.b,box.b);
+   list.splice(j,1);j=0;
+  }
+  list.push(box);
+  if(list.length>12)return false;
+ }
+ if(list.reduce((n,a)=>n+(a.r-a.x)*(a.b-a.y),0)>W*H*.64)return false;
+ for(let i=0;i<list.length;i++){
+  const box=list[i],w=box.r-box.x,h=box.b-box.y;
+  const canvas=box.canvas=buffers[i]??=sheet(w,h);
+  if(canvas.width!==w)canvas.width=w;
+  if(canvas.height!==h)canvas.height=h;
+  box.items=actors.filter((p,j)=>intersects(bounds[j],box));
+ }
+ return list;
+}
 function renderVillage(wind,t,edit){
- if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/34:1/64)))return;
+ if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/23:1/32)))return;
  lastPaint=t;
- ctx.setTransform(dpr,0,0,dpr,0,0);
- ctx.clearRect(0,0,width,height);
- ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='medium';
- if(breeze.renderer.gl)ctx.drawImage(floor,0,0,map.width/dpr,map.height/dpr);
- const u=tileSize();
  for(const p of actors){
   if(p.id!=='tree')continue;
   p.motion=trees[p.style].update(p.seed,p.x,p.y,p.w,p.sign,wind,t);
-  trees[p.style].shade(ctx,p.x,p.y,p.w,p.motion,p.alpha*(breeze.renderer.gl?.11:.44));
  }
- const poolDPR=Math.min(dpr,pond.limit<442 ? .9 : 1.6);
- for(const p of actors){
+ if(!edit&&breeze.renderer.gl){
+  updates??=movingAreas();
+  if(updates){
+   for(const box of updates)renderRegion(box.canvas.getContext('2d'),box.items,wind,t,box.x,box.y);
+   return updates;
+  }
+ }
+ renderRegion(ctx,actors,wind,t,0,0);
+ return true;
+}
+function renderRegion(ctx,items,wind,t,x0,y0){
+ ctx.setTransform(dpr,0,0,dpr,-x0,-y0);
+ ctx.clearRect(0,0,width,height);
+ ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='medium';
+ if(breeze.renderer.gl)ctx.drawImage(floor,0,0,map.width/dpr,map.height/dpr);
+ else for(const p of items)if(p.id==='tree')trees[p.style].shade(ctx,p.x,p.y,p.w,p.motion,p.alpha*.44);
+ const u=tileSize(),poolDPR=Math.min(dpr,pond.limit<442 ? .9 : 1.6);
+ for(const p of items){
   const {x,y,id,style,size,sign,seed,w,alpha,target,verge}=p;
   if(target){
-   diamond(x,y,u*.97);
+   diamond(x,y,u*.97,ctx);
    ctx.fillStyle=choice==='erase'?'rgba(181,70,34,.32)':'rgba(255,255,240,.24)';ctx.fill();
    ctx.strokeStyle=choice==='erase'?'#ffe9db':'#fffef3';ctx.lineWidth=Math.max(1.5,Math.min(3,u*.02));ctx.stroke();
   }
@@ -1034,7 +1125,7 @@ function renderVillage(wind,t,edit){
    trees[style].draw(ctx,p.motion,w,t,seed);
    ctx.restore();
   }else{
-   draw(style,x,y,size,sign<0,alpha);
+   draw(style,x,y,size,sign<0,alpha,0,ctx);
    if(id==='pond'){
     const a=art.pond,h=w*a.ratio;
     const [wx,wz]=windAt(wind,x,y);
@@ -1053,7 +1144,6 @@ function renderVillage(wind,t,edit){
    ctx.globalAlpha=1;
   }
  }
- return true;
 }
 
 function hit(x,y){
@@ -1083,6 +1173,7 @@ function startStroke(){
  map.classList.add('placing');
  if(choice==='grass'){
   const b=gesture.brush;
+  if(!dirty&&!actors.some(p=>p.target))b.layer=breeze.scene.layer;
   b.surface=breeze.renderer.ground(breeze.scene).brushSurface();
   b.carry=0;
  }
@@ -1097,6 +1188,12 @@ function paintGrass(b,p,end){
  function stamp(x,z,strength){
   const k=idx(Math.round(z+x+4),Math.round(z-x+4));
   if(k<0)return;
+  const t=tiles[k],z0=2*t.y;
+  // Include every stamp owned by this plot, the old tuft and the
+  // influence radius of the brush, even when the pointer moves fast.
+  const box=b.area??={x0:t.x,x1:t.x,z0,z1:z0};
+  box.x0=Math.min(box.x0,t.x-1);box.x1=Math.max(box.x1,t.x+1);
+  box.z0=Math.min(box.z0,z0-1);box.z1=Math.max(box.z1,z0+1);
   let c=b.next[k];
   if(!b.visited.has(k)){
    b.visited.add(k);
@@ -1270,7 +1367,10 @@ function release(e){
   if(up && gesture){
    if(gesture.brush){
     strokeTo(point(e),true);
-    if(gesture.brush.changed)commit(gesture.brush.next);
+    if(gesture.brush.changed){
+     if(gesture.brush.tool==='grass')lastBrush=gesture.brush;
+     commit(gesture.brush.next);
+    }
    }else if(!gesture.moved){
     const moved=Math.hypot(e.clientX-gesture.start.x,e.clientY-gesture.start.y);
     if(!gesture.sweep||moved<=5){
@@ -1356,6 +1456,7 @@ async function load(){
  trees={tree:new Tree(art.tree,boughs,.2434,.715),maple:new Tree(art.maple,mapleBoughs,.3369,.8054)};
  pond=new PondSurface();
  breeze.onFrame=renderVillage;
+ breeze.editPending=()=>dirty;
  breeze.onPause=windButton;
  windButton(breeze.paused);
  ready=true; $('loading').remove();root.classList.add('ready');
