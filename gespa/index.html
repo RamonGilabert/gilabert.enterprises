@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ca">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Gespa">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Gespa</title>
+  <meta name="description" content="Dibuixa amb herba alta. Fes créixer turons i mou el vent amb la mà.">
+  <link rel="canonical" href="https://gilabert.enterprises/gespa/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ca_ES">
+  <meta property="og:site_name" content="Gilabert Enterprises">
+  <meta property="og:title" content="Gespa">
+  <meta property="og:url" content="https://gilabert.enterprises/gespa/">
+  <meta property="og:image" content="https://gilabert.enterprises/gespa/gespa.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Un petit prat d’herba alta moguda pel vent.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="./cross.svg">
+  <style>
+    html, body { margin:0; width:100%; height:100%; overflow:hidden; overscroll-behavior:none; background:#fff }
+    body { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent }
+    canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none;
+      cursor:url("./cross.svg") 11 11, crosshair }
+    #origin { position:fixed; left:50%; top:50%; margin:-11px 0 0 -11px; pointer-events:none }
+    output { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+  </style>
+  <script defer src="./gestures.js"></script>
+  <script defer src="./wind.js"></script>
+  <script defer src="./meadow.js"></script>
+  <script defer src="./grass.js"></script>
+  <script defer src="./pencil.js"></script>
+  <script defer src="./gespa.js"></script>
+</head>
+<body>
+  <canvas role="application" aria-label="Gespa. Toca o arrossega per plantar herba. Torna a passar pel mateix lloc per fer un turó. Mou el cursor per fer vent. Amb dos dits o amb les fletxes canvia de creació. Amb tres dits o amb la tecla S desa-la. Amb quatre dits o amb la tecla Suprimeix neteja el prat."></canvas>
+  <img id="origin" width="23" height="23" src="./cross.svg" alt="">
+  <output aria-live="polite"></output>
+</body>
+</html>

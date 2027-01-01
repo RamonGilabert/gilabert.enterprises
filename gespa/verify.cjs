@@ -1,0 +1,274 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const vm = require('node:vm');
+
+const dir = __dirname;
+const read = name => readFileSync(resolve(dir, name), 'utf8');
+const scripts = [...read('index.html').matchAll(/<script defer src="\.\/([^"]+)"/g)]
+  .map(m => m[1]).filter(name => !['grass.js','pencil.js'].includes(name))
+  .map(name => new vm.Script(read(name), {filename:name}));
+
+// One simulated page per call, clock and persistence shared as in the browser.
+function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
+  let now = 1000, id = 0, view;
+  const raf = new Map(), timers = new Map(), animations = [];
+  class Target {
+    listeners = {};
+    addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
+    send(type, args = {}) {
+      const e = { type, target:this, timeStamp:now, preventDefault(){ this.defaultPrevented = true; }, ...args };
+      for (const callback of this.listeners[type] || []) callback(e);
+    }
+  }
+  const window = new Target(), document = new Target();
+  const origin = { hidden:false }, output = { textContent:'' };
+  const media = Object.assign(new Target(), { matches:reduced });
+  const canvas = Object.assign(new Target(), {
+    clientWidth:900, clientHeight:740,
+    getBoundingClientRect: () => ({left:0,top:0,width:900,height:740}),
+    getContext: kind => kind === 'webgl2' ? { viewport(){} } : null,
+    setPointerCapture() {},
+    animate(frames, options) { animations.push({frames,options}); }
+  });
+  document.querySelector = sel => ({canvas, output, '#origin':origin})[sel];
+  document.hidden = false;
+  class GrassRenderer {
+    draw(field,wind,w,h,dirty) { view = { field, wind, w, h, dirty }; }
+  }
+  const sandbox = vm.createContext({
+    document, window, GrassRenderer, console, devicePixelRatio:2,
+    matchMedia: () => media,
+    performance: {now:() => now},
+    requestAnimationFrame(cb) { raf.set(++id,cb); return id; },
+    cancelAnimationFrame(n) { raf.delete(n); },
+    setTimeout(fn, ms) { timers.set(++id, {fn, at:now+ms}); return id; },
+    clearTimeout(n) { timers.delete(n); },
+    localStorage: {
+      setItem(k,v) { if (blocked) throw Error('unavailable'); store.set(k,v); },
+      getItem(k) { if (blocked) throw Error('unavailable'); return store.get(k) ?? null; }
+    }
+  });
+  for (const script of scripts) script.runInContext(sandbox);
+  function tick(ms=16) {
+    const end = now + ms;
+    while (now < end) {
+      now = Math.min(end, now + 16);
+      for (const [n,t] of timers) if (now >= t.at) { timers.delete(n); t.fn(); }
+      const callbacks = [...raf.values()];
+      raf.clear();
+      for (const callback of callbacks) callback(now);
+    }
+  }
+  function pointer(phase, x=450, y=370, id=1, pointerType='touch') {
+    canvas.send('pointer'+phase,{pointerId:id,pointerType,clientX:x,clientY:y,button:0,
+      width:10,height:10,isPrimary:id===1,isTrusted:true});
+  }
+  function tap(count=1,x=450,y=370) {
+    for(let i=1;i<=count;i++) { pointer('down',x+(i-1)*38,y,i); tick(12); }
+    for(let i=count;i>0;i--) { pointer('up',x+(i-1)*38,y,i); tick(12); }
+    tick();
+  }
+  function mouse(phase,x,y) { pointer(phase,x,y,1,'mouse'); }
+  function key(key,extra) { window.send('keydown',{key,...extra}); tick(); }
+  tick();
+  return { store, tick, pointer, tap, key, mouse, origin, output, canvas, window, document, animations,
+    get view(){return view;}, get saved(){return JSON.parse([...store.values()][0] || '[]');},
+    get count(){return view.field.points.length;}, get pending(){return raf.size;},
+    get height(){return Math.max(0,...view.field.points.map(i => view.field.map[4*i]));},
+    get profile(){const f=view.field; return [f.seed,f.points.length,+this.height.toFixed(3)];},
+  };
+}
+
+test('blank canvas, tap to grow a patch, plant again to raise it', () => {
+  const a = launch();
+  assert.equal(a.count,0);
+  assert.equal(a.pending,0);
+  a.tap();
+  assert(a.count>100);
+  assert(a.origin.hidden);
+  const firstHeight = a.height;
+  assert(firstHeight>0);
+  a.tap();
+  assert(a.height>firstHeight);
+  a.key('z',{ctrlKey:true});
+  assert.equal(a.height,firstHeight);
+  a.key('z',{metaKey:true});
+  assert.equal(a.count,0);
+});
+
+test('touch 1, 3, 4, 2 and keyboard undo preserve saved work', () => {
+  const a = launch();
+  a.tap();
+  const drawing = a.profile;
+  a.tap(3);
+  assert.equal(a.saved.length,1);
+  assert.equal(a.saved[0].strokes.length,1);
+  assert.deepEqual(a.profile,drawing);
+  a.tap(4);
+  assert.equal(a.count,0);
+  a.key('z',{metaKey:true});
+  assert.deepEqual(a.profile,drawing);
+  a.tap(4); a.tap(2);
+  assert.deepEqual(a.profile,drawing);
+  assert.equal(a.saved[0].strokes.length,1);
+});
+
+test('desktop save then cycle immediately displays a different creation', () => {
+  const a = launch();
+  a.mouse('down',330,230); a.mouse('up',330,230); a.tick();
+  const original = a.profile;
+  a.key('s'); a.key('s');
+  assert.equal(a.saved.length,1);
+  a.key('ArrowRight');
+  assert.notDeepEqual(a.profile,original);
+  a.key('ArrowLeft');
+  assert.deepEqual(a.profile,original);
+});
+
+test('cycle between a draft, snapshot and example, then reload local album', () => {
+  const a = launch();
+  a.tap();
+  const saved = a.profile;
+  a.key('s');
+  a.tap(1,230,345);
+  const edited = a.profile;
+  assert.notDeepEqual(edited,saved);
+  a.tap(2); assert.deepEqual(a.profile,saved);
+  a.tap(2); assert.notDeepEqual(a.profile,saved);
+  a.key('ArrowLeft'); assert.deepEqual(a.profile,saved);
+  a.key('ArrowLeft'); assert.deepEqual(a.profile,edited);
+  a.key('3'); assert.equal(a.saved.length,2);
+  const b = launch({store:a.store});
+  assert.equal(b.count,0);
+  b.tap(2); assert.deepEqual(b.profile,edited);
+  b.tap(2); assert.deepEqual(b.profile,saved);
+  b.tap(1,696,345);
+  b.key('Delete');
+  assert.equal(b.count,0);
+  assert.equal(b.saved[1].strokes.length,1);
+  b.tap(2); b.tap(2); assert.deepEqual(b.profile,saved);
+});
+
+test('holding grows in place and stops after release', () => {
+  const a = launch();
+  a.pointer('down'); a.tick(235);
+  assert(a.count>0);
+  const before = a.height;
+  a.tick(1190);
+  assert(a.height>before*2);
+  a.pointer('up'); a.tick();
+  const after = a.height;
+  a.tick(700);
+  assert.equal(a.height,after);
+  a.key('s');
+  assert.equal(a.saved[0].strokes[0].length,1);
+  assert(a.saved[0].strokes[0][0][2]>1);
+});
+
+test('one fast drag paints a continuous stroke and can be undone in one step', () => {
+  const a = launch();
+  a.mouse('down',150,380);
+  a.mouse('move',750,380);
+  a.mouse('up',754,380);
+  a.tick();
+  a.key('s');
+  const [stroke] = a.saved[0].strokes;
+  assert(stroke.length>=22);
+  for(let i=1;i<stroke.length;i++) assert(stroke[i][0]-stroke[i-1][0]<=27);
+  assert(a.count>2000);
+  a.key('z',{metaKey:true});
+  assert.equal(a.count,0);
+});
+
+test('mouse hover produces wind without planting; reduced motion settles', () => {
+  const a = launch();
+  a.tap();
+  const original = a.profile;
+  assert(a.view.wind.data.every(v => v===0));
+  a.mouse('move',260,350); a.tick();
+  a.mouse('move',620,350); a.tick(140);
+  assert(a.view.wind.parcels.length>0);
+  assert(Math.max(...a.view.wind.data)>.1);
+  assert.deepEqual(a.profile,original);
+  a.tick(2350);
+  assert.equal(a.pending,0);
+  assert.equal(a.view.wind.parcels.length,0);
+  assert(Math.max(...a.view.wind.data)<.01);
+});
+
+test('normal animation, page visibility, resize and storage failure', () => {
+  const a = launch({reduced:false,blocked:true});
+  a.tap(); const first = a.height; a.tick(1100);
+  assert(a.height>first);
+  assert.equal(a.pending,1);
+  a.document.hidden=true; a.document.send('visibilitychange');
+  assert.equal(a.pending,0);
+  a.document.hidden=false; a.document.send('visibilitychange'); a.tick();
+  const initial = a.profile;
+  a.tap(3); assert.equal(a.saved.length,0);
+  a.tap(4); a.tap(2); assert.deepEqual(a.profile,initial);
+  a.canvas.clientWidth=390;
+  a.window.send('resize'); a.tick();
+  assert.deepEqual(a.profile,initial);
+  assert(a.animations.length>=2);
+});
+
+test('two tabs saving different drawings merge without overwriting', () => {
+  const store = new Map(), a=launch({store}), b=launch({store});
+  a.tap(1,225,300); a.key('s');
+  b.tap(1,665,300); b.key('s');
+  a.key('s');
+  assert.equal(a.saved.length,2);
+  const c = launch({store});
+  c.tap(2); const first=c.view.field.seed;
+  c.tap(2); const second=c.view.field.seed;
+  assert.deepEqual([first,second].sort(),[a.view.field.seed,b.view.field.seed].sort());
+});
+
+test('saving a preset does not duplicate it in the cycle; two-finger swipes go both ways', () => {
+  const a=launch();
+  function swipe(dx) {
+    a.pointer('down',300,270); a.pointer('down',365,270,2); a.tick(60);
+    a.pointer('move',300+dx,270); a.pointer('move',365+dx,270,2); a.tick(72);
+    a.pointer('up',300+dx,270); a.pointer('up',365+dx,270,2); a.tick(16);
+  }
+  swipe(-80); const first=a.profile; assert(a.count>0);
+  a.tap(3); assert.equal(a.saved.length,1);
+  swipe(-80); assert.notDeepEqual(a.profile,first);
+  swipe(80); assert.deepEqual(a.profile,first);
+  swipe(80); assert.equal(a.count,0);
+});
+
+test('starting a different planting keeps an unfinished sketch in this tab', () => {
+  const a = launch();
+  a.tap();
+  const draft = a.profile;
+  a.tap(2);
+  a.tap(1,160,180);
+  a.tap(2);
+  assert.deepEqual(a.profile, draft);
+  assert.equal(a.saved.length,0);
+});
+
+test('a sweep sends air ahead of the cursor in either direction, then settles', () => {
+  const Wind = vm.runInNewContext(read('wind.js') + '\nGespaWind');
+  for (const direction of [1,-1]) {
+    for (const hz of [30, 60, 120]) {
+      const w = new Wind(1280,800,true);
+      for(let i=0; i<=hz/3; ++i) {
+        w.move(640 + direction * 1200 * (i/hz - 1/3), 400, 1000*i/hz);
+        w.step(1/hz);
+      }
+      const cell = Math.floor(400 / w.dy) * w.cols + Math.floor((640 + direction*160) / w.dx);
+      let peak = 0;
+      for(let i=0; i<hz*2; ++i) {
+        w.step(1/hz);
+        peak = Math.max(peak, w.data[2*cell]*direction);
+      }
+      assert(peak > .18);
+      assert(w.data.every(v => Math.abs(v) < .001));
+    }
+  }
+});
