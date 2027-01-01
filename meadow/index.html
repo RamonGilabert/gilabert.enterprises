@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#93beea">
+<meta name="theme-color" content="#859642">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Meadow">
 <title>Meadow</title>
@@ -13,23 +13,21 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="Meadow">
 <meta property="og:url" content="https://gilabert.enterprises/meadow/">
-<meta property="og:image" content="https://gilabert.enterprises/meadow/meadow.jpg">
+<meta property="og:image" content="https://gilabert.enterprises/meadow/meadow.jpg?v=9">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Two terracotta cottages and a little pond in a windswept meadow.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="./cross.svg">
-<link rel="preload" href="./art/field.webp" as="image">
-<link rel="stylesheet" href="./meadow.css">
+<link rel="stylesheet" href="./meadow.css?v=9">
 <script defer src="./pieces.js"></script>
-<script defer src="./breeze.js"></script>
-<script defer src="./meadow.js"></script>
+<script defer src="./breeze.js?v=9"></script>
+<script defer src="./meadow.js?v=9"></script>
 </head>
 <body>
 <main id="land">
-  <canvas id="ground" aria-hidden="true"></canvas>
   <canvas id="wind" aria-hidden="true"></canvas>
-  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Click to build, drag to paint. Use T for tools, 1 through 6 to select, R to flip, E to erase, B for background, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
+  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Sweep to move the grass. Click to build, then drag to paint. Press Escape to stop building. Use T for tools, 1 through 6 to select, R to flip, E to erase, B to pause or resume wind, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
 </main>
 <section id="controls" aria-label="Meadow controls">
   <div id="tray" hidden>
@@ -42,7 +40,7 @@
       <i></i>
       <button id="fit" title="Fit to screen (F)" aria-label="Fit to screen"><svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4"/></svg></button>
       <button id="restore" aria-label="Restore this meadow" title="Restore this meadow"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.3 8.3 0 1 1 .8 6"/></svg></button>
-      <button id="background" title="Change background (B)" aria-label="Change background"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor" stroke="none"/></svg></button>
+      <button id="breeze" title="Pause wind (B)" aria-label="Pause wind" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M3 8h8a3 3 0 1 0-3-3M2 12h17a3 3 0 1 0-3-3M5 16h9a3 3 0 1 1-3 3"/></svg></button>
     </div>
   </div>
   <nav>

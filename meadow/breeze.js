@@ -1,245 +1,970 @@
-/* A thin living canopy above the still, sunlit meadow. All lengths are in
-   projected tile widths, so the same stems stay rooted as the camera moves. */
-window.MeadowBreeze = class MeadowBreeze {
-  constructor(canvas, fieldImage, {w, x, a}) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    this.time = 0;
-    this.tufts = [];
-    this.batches = [];
-    this.sow(fieldImage, w, x, a);
-    this.tick = time => {
-      this.frame = 0;
-      this.draw(time);
-    };
-    this.wake = () => {
-      this.stop();
-      this.last = 0;
-      if (this.motion?.matches) {
-        for (const t of this.tufts) t.bend = t.speed = 0;
-        this.leave();
-      }
-      this.schedule();
-    };
-    this.motion?.addEventListener?.('change', this.wake);
-    document.addEventListener('visibilitychange', this.wake);
+(() => {
+'use strict';
+// The three travelling waves reuse this tiny sine table. Interpolation
+// keeps the error below 4e-7 without three trig calls per cell per frame.
+const windSines = Float32Array.from({length: 4097}, (_, i) => Math.sin(i * Math.PI / 2048));
+const waveSin = radians => {
+  const phase = radians * (2048 / Math.PI);
+  const floor = Math.floor(phase);
+  const i = floor & 4095;
+  return windSines[i] + (phase - floor) * (windSines[i+1] - windSines[i]);
+};
+
+// Wind and blade deflection are separate fields. Moving the pointer sheds
+// parcels of air. Their momentum carries on after the pointer has stopped.
+class GespaWind {
+  constructor(width, height, reduced = false) {
+    this.scale = Math.max(.64, Math.min(1.28, Math.min(width, height) / 720));
+    const cell = Math.max(13 * this.scale, Math.sqrt(width * height / 9400));
+    this.cols = Math.max(2, Math.ceil(width / cell));
+    this.rows = Math.max(2, Math.ceil(height / cell));
+    this.dx = width / this.cols;
+    this.dy = height / this.rows;
+    const n = 2 * this.cols * this.rows;
+    this.data = new Float32Array(n);
+    this.velocity = new Float32Array(n);
+    this.air = new Float32Array(n);
+    this.wake = new Float32Array(n);
+    this.transient = new Float32Array(n);
+    this.bend = new Float32Array(n);
+    this.planted = new Uint32Array(n / 2);
+    this.cover = new Float32Array(n / 2);
+    this.count = 0;
+    this.parcels = [];
+    this.reduced = reduced;
+    this.clock = Math.random() * 500;
+    this.delay = 1 + Math.random() * 2;
+    if (!reduced) {
+      this.breeze(0);
+      this.data.set(this.air);
+    }
   }
 
-  sow(image, w, ax, ay) {
-    // Read the underlying light just once. The blade palette follows the
-    // field's hills, even at the bright, nearly translucent western rim.
-    const sample = document.createElement('canvas');
-    const W = sample.width = 360;
-    const H = sample.height = Math.round(W * image.naturalHeight / image.naturalWidth);
-    const light = sample.getContext('2d');
-    let rgba;
-    try {
-      light.drawImage(image, 0, 0, W, H);
-      rgba = light.getImageData(0, 0, W, H).data;
-    } catch { /* An opaque image source can still use the midtone palette. */ }
-    const paint = new Map();
-    const lerp = (x, y, t) => x + (y - x) * t;
-    let seed = 137;
-    const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    for (let n = 0; n < 7; n++) {
-      const l = n / 6;
-      const colors = [
-        [lerp(55, 138, l), lerp(68, 142, l), lerp(12, 43, l), .32],
-        [lerp(133, 236, l), lerp(148, 227, l), lerp(40, 120, l), .40],
-        [lerp(183, 255, l), lerp(182, 249, l), lerp(72, 187, l), .48]
-      ];
-      for (const [j, [r,g,b,opacity]] of colors.entries()) {
-        paint.set(n * 3 + j, {
-          color: 'rgba(' + [Math.round(r), Math.round(g), Math.round(b), opacity].join(',') + ')',
-          blades: []
-        });
+  leave() {
+    this.last = null;
+  }
+
+  // Every cell of this landscape carries grass. Contact is evaluated on
+  // the wind grid independently of the camera's blade level of detail.
+  fill() {
+    this.clearance=.006;
+    this.cover.fill(1);
+    this.count=this.planted.length;
+    for(let k=0;k<this.count;k++) this.planted[k]=k;
+  }
+
+  // Tips can slide past one another until the canopy compresses. Exchange
+  // equal and opposite impulses along the contact normal. The spring below
+  // carries that motion onward with a small delay, then damps the rebound.
+  touch(dt) {
+    const { cols, planted, cover, data, velocity, clearance } = this;
+    const gain = 300 * Math.min(dt, .032);
+    // A diagonal component uses the sum or difference of the two bends.
+    // Include both diagonals so contact has no preferred sweep direction.
+    const gap = 2 * clearance;
+    for (let k = 0; k < this.count; k++) {
+      const p = planted[k], i = p*2, col = p % cols;
+      const q = p+cols, j = q*2, u = data[i], v = data[i+1];
+      const right = col < cols - 1 ? u - data[i+2] - clearance : 0;
+      if (right > 0 && cover[p+1]) {
+        const impulse = gain * Math.min(cover[p], cover[p+1]) * right / (1 + 2 * right);
+        velocity[i] -= impulse;
+        velocity[i+2] += impulse;
       }
-    }
-    for (let n = 0; n < 1040; n++) {
-      // The denser hem softens the rim, especially against the open sky.
-      const hem = n >= 720;
-      let i = 8.94 * random() - .47, j = 8.94 * random() - .47;
-      if (hem) {
-        const v = n % 4 < 2 ? -.47 + .29 * random() : 8.47 - .21 * random();
-        if (n % 2) i = v; else j = v;
+      if (q >= cover.length) continue;
+      const front = v - data[j+1] - clearance;
+      if (front > 0 && cover[q]) {
+        const impulse = gain * Math.min(cover[p], cover[q]) * front / (1 + 2 * front);
+        velocity[i+1] -= impulse;
+        velocity[j+1] += impulse;
       }
-      const x = .5 * (i - j), y = .25 * (i + j - 8);
-      const sx = Math.floor(W * (ax + x / w)), sy = Math.floor(H * ay + W * y / w);
-      const p = 4 * (sx + W * sy);
-      if (rgba && rgba[p+3] < 130) continue;
-      const sun = rgba ? Math.max(0, Math.min(1, (rgba[p+1] - 74) / 138)) : .5;
-      const tint = Math.round(6 * sun);
-      const t = {
-        x, y, key: Math.round(i) + 9 * Math.round(j),
-        bend: 0, speed: 0, phase: 6.283 * random(), thin: random(),
-        visible: false
-      };
-      this.tufts.push(t);
-      const growth = .82 + .23 * Math.sin(5*x + 7*y) + .25 * random();
-      const length = (hem ? .162 : .098) * growth * (.84 + .43 * sun);
-      const direction = .55 * random() - .34;
-      const plume = (hem ? .023 : .038) > random();
-      for (let n = 0; n < 6; n++) {
-        const oat = n === 0 && plume;
-        const z = random();
-        const batch = paint.get(tint * 3 + (oat || z > .83 ? 2 : z > .40 ? 1 : 0));
-        const angle = direction + .95 * (random() - .5);
-        const root = -.14 + .61 * random();
-        const end = Math.min(1.43, root + .45 + .66 * random());
-        const h = oat ? .288 + .089 * random() : length * (.65 + .62 * random());
-        // Precompute the rest tangents of two equal sections. At each frame
-        // rotate them independently to bend the stem without stretching it.
-        const initial = (.75*root + .25*end);
-        const final = (.25*root + .75*end);
-        batch.blades.push({
-          tuft:t, dx:(random() - .5) * .054, dy:(random() - .5) * .021,
-          h:h * .5, thick:oat ? .0047 : .004 + .007 * random(), oat,
-          u:Math.cos(angle), v:.5 * Math.sin(angle),
-          x0:Math.sin(initial), z0:Math.cos(initial),
-          x1:Math.sin(final), z1:Math.cos(final)
-        });
+      for (let sign = -1; sign <= 1; sign += 2) {
+        if (col + sign < 0 || col + sign >= cols) continue;
+        const target = j + 2 * sign;
+        const depth = (u - data[target]) * sign + v - data[target+1] - gap;
+        if (depth <= 0 || !cover[q + sign]) continue;
+        // Diagonal contacts are softer. Halve their force to project
+        // both the compression and the response onto a unit diagonal.
+        const impulse = .275 * gain * Math.min(cover[p], cover[q+sign]) * depth
+                      / (1 + Math.SQRT2 * depth);
+        velocity[i] -= sign * impulse;
+        velocity[i+1] -= impulse;
+        velocity[target] += sign * impulse;
+        velocity[target+1] += impulse;
       }
     }
-    this.batches = [...paint.values()];
   }
 
-  view({width, height, dpr, px, py, u, cells}) {
-    const scale = Math.min(dpr || 1, 2, Math.sqrt(1800000 / Math.max(1, width * height)));
-    const w = Math.max(1, Math.round(width*scale)), h = Math.max(1, Math.round(height*scale));
-    if (this.canvas.width !== w) this.canvas.width = w;
-    if (this.canvas.height !== h) this.canvas.height = h;
-    const moved = px !== this.px || py !== this.py || u !== this.u ||
-      width !== this.width || height !== this.height || scale !== this.scale;
-    if (moved) this.leave();
-    Object.assign(this, {width, height, scale, px, py, u});
-    let count = 0;
-    for (const t of this.tufts) {
-      const c = cells[t.key], left = px + u*t.x, base = py + u*t.y;
-      t.visible = !c?.id && !c?.path &&
-        left > -.4*u && left < width+.17*u && base > -.05*u && base < height+.39*u &&
-        t.thin < Math.min(1, .37 + u/210);
-      if (t.visible) count++;
+  move(x, y, time = performance.now(), hover = false) {
+    const p = this.last;
+    if (!p) {
+      this.last = { x, y, time };
+      return;
     }
-    this.visible = count;
-    if (!count) {
-      this.stop();
-      this.ctx.clearRect(0,0,w,h);
-    } else if (moved && this.last) {
-      // Match this exact frame during a drag or pinch.
-      this.stop();
-      this.draw(performance.now());
-    } else {
-      this.schedule();
+    const s = this.scale;
+    const dx = x - p.x, dy = y - p.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 4 * s) return;
+    this.last = { x, y, time };
+    const seconds = Math.max(.003, Math.min(.08, (time - p.time) / 1000));
+    const speed = length / (s * seconds);
+    const drag = Math.min(.62, 430 / speed);
+    const width = s * (54 + 30 * Math.min(speed / 950, 1));
+    // Free cursor sweeps reach farther across the grass. Keep each impulse
+    // tied to the original width so short motions retain their strength.
+    const radius = hover ? width * 1.83 : width;
+    // Distribute the impulse by distance, independent of pointer event rate.
+    const count = Math.min(100, Math.ceil(length / (22 * s)));
+    const strength = (1 - Math.exp(-speed / 350)) * (2.55 - 1.72 * drag) * length / (count * width);
+    for (let i = 0; i < count; ++i) {
+      const t = (i + .5) / count;
+      this.parcels.push({
+        x: p.x + t * dx, y: p.y + t * dy, u: dx / length, v: dy / length,
+        speed: s * speed * drag, radius, strength, hover, age: 0
+      });
     }
+    if (this.parcels.length > 200) this.parcels.splice(0, this.parcels.length - 200);
   }
 
-  air(x,y) {
-    if (this.motion?.matches || !this.visible) return;
-    const a = (x - this.px)/this.u, b = (y - this.py)/this.u;
-    const last = this.cursor;
-    this.cursor = {a,b};
-    if (!last) return;
-    const dx = a - last.a, dy = b - last.b;
-    const distance2 = dx*dx + dy*dy;
-    if (distance2 < 1e-9 || distance2 > 4) return;
-    const radius = Math.max(.36, Math.min(.85, 60 / this.u));
-    const force = 12 * (dx + .32*dy);
-    let touched = false;
-    for (const t of this.tufts) {
-      if (!t.visible) continue;
-      const x = t.x - last.a, y = t.y - last.b;
-      const k = Math.max(0, Math.min(1, (x*dx + y*dy) / distance2));
-      const d = 1 - ((x - k*dx)**2 + 2*(y - k*dy)**2)/(radius*radius);
-      if (d <= 0) continue;
-      t.speed = Math.max(-6, Math.min(6, t.speed + force*d*d));
-      touched = true;
+  // A front travels right across the view at an oblique angle. Finer ripples
+  // drift through it at different rates, so nearby tufts don't move in lockstep.
+  breeze(dt) {
+    const { cols, rows, dx, dy, air, scale } = this;
+    this.clock += dt;
+    const t = this.clock;
+    this.delay -= dt;
+    if (this.delay <= 0 && !this.gust) {
+      const a = (Math.random() - .5) * 1.5 + (Math.random() < .2 ? Math.PI : 0);
+      const u = Math.cos(a), v = Math.sin(a);
+      const radius = 145 + Math.random() * 170;
+      const extent = (Math.abs(u) * cols * dx + Math.abs(v) * rows * dy) / (2 * scale) + radius;
+      this.gust = { u, v, radius, extent, front: -extent,
+        speed: 185 + 155 * Math.random(), strength: .38 + .61 * Math.random() };
     }
-    if (touched) {
-      this.activeUntil = performance.now() + 850;
-      this.schedule();
+    const g = this.gust;
+    if (g && (g.front += dt * g.speed) > g.extent) {
+      this.gust = null;
+      this.delay = Math.random() * 2.5;
     }
-  }
-
-  leave() { this.cursor = null; }
-  stop() {
-    clearTimeout(this.delay);
-    if (this.frame) cancelAnimationFrame(this.frame);
-    this.frame = 0;
-  }
-  schedule() {
-    clearTimeout(this.delay);
-    if (this.visible && !this.frame && !document.hidden)
-      this.frame = requestAnimationFrame(this.tick);
-  }
-  destroy() {
-    this.stop();
-    this.motion?.removeEventListener?.('change', this.wake);
-    document.removeEventListener('visibilitychange', this.wake);
-  }
-
-  draw(now) {
-    if (document.hidden || !this.visible) return;
-    const {canvas, ctx, scale, u, px, py} = this;
-    const dt = this.last ? Math.max(0, Math.min(.06, (now - this.last)*.001)) : 0;
-    this.last = now;
-    if (!this.motion?.matches) this.time += dt;
-    const time = this.time;
-    // Exact damped spring return, stable across low frame rates.
-    const decay = Math.exp(-6*dt), co = decay*Math.cos(8*dt), si = decay*Math.sin(8*dt)/8;
-    for (const t of this.tufts) {
-      if (!t.visible) { t.speed = t.bend = 0; continue; }
-      const {x,y,bend,speed} = t;
-      t.bend = (co+6*si)*bend + si*speed;
-      t.speed = (co-6*si)*speed - 100*si*bend;
-      const wave = Math.sin(2.7*x + 1.7*y - 1.55*time);
-      const ripple = Math.sin(5.8*x - 4.1*y - 2.23*time + .19*t.phase);
-      const gust = .062 * Math.sin(.79*x - .94*time + y);
-      const theta = .13*wave + .078*ripple + gust + t.bend;
-      t.c0 = Math.cos(.31*theta); t.s0 = Math.sin(.31*theta);
-      t.c1 = Math.cos(theta); t.s1 = Math.sin(theta);
-    }
-    ctx.setTransform(1,0,0,1,0,0);
-    ctx.clearRect(0,0,canvas.width,canvas.height);
-    ctx.setTransform(scale*u,0,0,scale*u,scale*px,scale*py);
-    const up = .8660254;
-    ctx.globalAlpha = Math.max(.62, Math.min(1, 1.27 - u*.0016));
-    for (const {color, blades} of this.batches) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      for (const blade of blades) {
-        const t = blade.tuft;
-        if (!t.visible) continue;
-        const {dx,dy,h,u,v,x0,z0,x1,z1,thick,oat} = blade;
-        const x = t.x + dx, y = t.y + dy;
-        const a = h*(x0*t.c0 + z0*t.s0), b = h*(x1*t.c1 + z1*t.s1);
-        const c = h*(z0*t.c0 - x0*t.s0), d = h*(z1*t.c1 - x1*t.s1);
-        // Orthographic projection at 30 degrees elevation. Both depth and
-        // vertical rise contribute to the apparent bend of a seed head.
-        const mx = x + 1.5*a*u - .5*b*u, my = y + (1.5*a-.5*b)*v - (1.5*c-.5*d)*up;
-        const ex = x + (a+b)*u, ey = y + (a+b)*v - (c+d)*up;
-        ctx.moveTo(x, y);
-        ctx.quadraticCurveTo(mx-thick*.7,my,ex,ey);
-        ctx.quadraticCurveTo(mx+thick*.7,my,x,y);
-        if (oat) {
-          const vx = ex-mx, vy = ey-my;
-          for (let k=0; k<7; k++) {
-            const f = k*.056, s = k%2 ? -.072 : .072;
-            const x0 = ex-vx*f, y0 = ey-vy*f;
-            ctx.moveTo(x0,y0);
-            ctx.quadraticCurveTo(x0+.026*vx-s*vy,y0+.026*vy+s*vx,
-              x0+.106*vx-.84*s*vy,y0+.106*vy+.84*s*vx);
-            ctx.lineTo(x0+.057*vx,y0+.057*vy);
+    const sx = dx / scale, sy = dy / scale;
+    const start = (.5 - cols * .5) * sx;
+    const inverse = g ? 1 / g.radius : 0;
+    let i = 0;
+    for (let row = 0; row < rows; ++row) {
+      const y = (row + .5 - rows * .5) * sy;
+      const a = .011 * y - 2.2 * t, b = -.043 * y - 4.45 * t, c = .029 * y - 1.61 * t;
+      const front = g ? g.v * y - g.front : 0;
+      for (let col = 0, x = start; col < cols; ++col, x += sx) {
+        const wave = waveSin(.019 * x + a);
+        const ripple = waveSin(.036 * x + b + wave);
+        const eddy = waveSin(.013 * x + c + .42 * ripple);
+        let u = .24 + .104 * wave + .054 * ripple, v = -.035 + .1 * eddy + .044 * ripple;
+        if (g) {
+          const d = (g.u * x + front + 19 * eddy) * inverse;
+          if (Math.abs(d) < 1) {
+            const k = g.strength * (1 - d*d) * (1 - d*d) * (.91 + .1 * wave + .14 * ripple);
+            this.transient[i] = k * g.u;
+            this.transient[i+1] = k * g.v;
           }
         }
+        air[i++] = u;
+        air[i++] = v;
       }
-      ctx.fill();
-    }
-    ctx.setTransform(1,0,0,1,0,0);
-    ctx.globalAlpha = 1;
-    if (!this.motion?.matches && !this.frame) {
-      if (now < this.activeUntil) this.schedule();
-      else this.delay = setTimeout(() => this.schedule(), 32);
     }
   }
+
+  advect(dt) {
+    const { cols, rows, dx, dy, air, parcels } = this;
+    let kept = 0;
+    let wake;
+    for (const p of parcels) {
+      p.age += dt;
+      if (p.age >= (p.hover ? 1 : 1.25)) continue;
+      parcels[kept++] = p;
+      if (p.hover && !wake) wake = this.wake.fill(0);
+      const flow = p.hover ? wake : air;
+      const travel = p.speed * (1 - Math.exp(-1.6 * p.age)) / 1.6;
+      const x = p.x + travel * p.u, y = p.y + travel * p.v;
+      const r = p.radius * (1 + .63 * p.age);
+      const inverse = 1 / r;
+      // Ease the moving air away before the parcel expires, even when
+      // a fast sweep leaves many overlapping parcels behind it.
+      const fade = p.hover ? Math.max(0, (p.age - .3) / .7) : 0;
+      const strength = p.strength * Math.exp(-3.1 * p.age) * (1 - fade*fade*(3 - 2*fade));
+      const left = Math.max(0, Math.floor((x-r) / dx));
+      const right = Math.min(cols, Math.ceil((x+r) / dx));
+      const bottom = Math.min(rows, Math.ceil((y+r) / dy));
+      for (let row = Math.max(0, Math.floor((y-r) / dy)); row < bottom; ++row) {
+        const ry = ((row + .5) * dy - y) * inverse;
+        let i = 2 * (row * cols + left);
+        for (let col = left; col < right; ++col, i += 2) {
+          const rx = ((col + .5) * dx - x) * inverse;
+          const w = 1 - rx * rx - ry * ry;
+          if (w <= 0) continue;
+          const k = strength * w * w * w;
+          // Slight outward shear at the flanks of the wake.
+          const shear = .4 * (p.u * ry - p.v * rx);
+          flow[i] += k * (p.u - shear * p.v);
+          flow[i+1] += k * (p.v + shear * p.u);
+        }
+      }
+    }
+    parcels.length = kept;
+    // Limit the combined hover wind so overlapping sweeps keep a wide,
+    // soft edge without pinning stems down in the middle. The vector
+    // keeps its direction and approaches a maximum magnitude of .42.
+    if (wake) for (let i = 0; i < wake.length; i += 2) {
+      const x = wake[i], y = wake[i+1];
+      if (!x && !y) continue;
+      const gain = .84 / Math.sqrt(1 + 4 * (x*x + y*y));
+      this.transient[i] += x * gain;
+      this.transient[i+1] += y * gain;
+    }
+  }
+
+  step(dt) {
+    dt = Math.min(.08, Math.max(0, dt));
+    const { data, air, velocity, transient, bend } = this;
+    transient.fill(0);
+    if (this.reduced) air.fill(0);
+    else this.breeze(dt);
+    if (this.parcels.length) this.advect(dt);
+    if (this.count) this.touch(dt);
+
+    // Exact damped spring integration keeps the same lag and settling at
+    // different refresh rates. Air speed saturates as the blades bend over.
+    const decay = Math.exp(-11 * dt);
+    const c = decay * Math.cos(15 * dt), s = decay * Math.sin(15 * dt) / 15;
+    const a = c + 11 * s, b = c - 11 * s, spring = 346 * s;
+    const follow = 1 - Math.exp(-5 * dt);
+    for (let i = 0; i < data.length; i += 2) {
+      // Remember the bend from a passing gust separately from the steady
+      // breeze. As the load eases, each tuft swings back in its own time.
+      const gx = transient[i], gy = transient[i+1];
+      const mx = bend[i], my = bend[i+1];
+      const load = mx*mx + my*my;
+      const force = gx*gx + gy*gy;
+      let release = 0;
+      if (load > 1e-6 || force > 0) {
+        if (force < load) release = .4 * (1 - Math.sqrt(force/load));
+        bend[i] = mx + follow * (gx - mx);
+        bend[i+1] = my + follow * (gy - my);
+      } else if (load) {
+        bend[i] = bend[i+1] = 0;
+      }
+      const u = air[i] + gx - release*mx, v = air[i+1] + gy - release*my;
+      const scale = 1 / Math.sqrt(1 + .29 * (u*u + v*v));
+      const x = u * scale, y = v * scale;
+      const dx = data[i] - x, dy = data[i+1] - y;
+      data[i] = x + a * dx + s * velocity[i];
+      data[i+1] = y + a * dy + s * velocity[i+1];
+      velocity[i] = b * velocity[i] - spring * dx;
+      velocity[i+1] = b * velocity[i+1] - spring * dy;
+    }
+  }
+}
+
+// World units are projected plot widths. The screen plane is x, z/2.
+// Samples stay fixed to the ground as the camera pans and zooms.
+class Sward {
+  constructor(){
+    this.step=24;
+    this.seed=31;
+  }
+  fit(view) {
+    const {px,py,u,width,height}=view, k=this.step;
+    const loX=Math.floor(-px/u)-1,hiX=Math.ceil((width-px)/u)+1;
+    const loZ=Math.floor(-2*py/u)-1,hiZ=Math.ceil(2*(height-py)/u)+2;
+    if(this.base && this.x<=loX && this.z<=loZ && this.x+this.w/k>=hiX && this.z+this.h/k>=hiZ &&
+       this.w*this.h<4*k*k*(hiX-loX+4)*(hiZ-loZ+4)) return false;
+    this.x=loX-1;this.z=loZ-1;
+    const nx=this.w=(hiX-loX+2)*k, nz=this.h=(hiZ-loZ+2)*k;
+    const a=this.base=new Float32Array(nx*nz*4);
+    const {sin,cos,tanh}=Math;
+    for(let j=0,p=0;j<nz;j++){
+      const z=(j+.5)/k+this.z;
+      const turn=sin(1.18*z+.8),rift=cos(2.79*z+.72),sag=sin(5.11*z-2.);
+      for(let i=0;i<nx;i++,p+=4){
+        const x=(i+.5)/k+this.x;
+        const a0=sin(1.73*x+2.51*z+.83*turn+.43*rift+1.2);
+        const a1=cos(2.39*x-1.07*z+1.24*turn+.46*a0);
+        const a2=sin(.78*x+1.39*z+.64*rift+1.43);
+        const ripple=sin(4.5*x+5.31*z+.8*a1+1.2*sag);
+        const swell=.44*a0+.28*a1+.28*a2;
+        const hill=.085+.065*a2+.135*swell+.025*ripple;
+        const small=.5+.5*sin(9.1*x+5.85*z+a1+2.42*sag);
+        a[p]=hill;
+        a[p+1]=.217+.057*swell+.028*ripple+.022*small;
+        a[p+2]=.49+.112*a1+.078*a2-.05*tanh(.23*(x+z))+.054*ripple;
+        a[p+3]=.5+.20*a0+.12*a1+.13*ripple+.06*small;
+      }
+    }
+    this.field=new Float32Array(a.length);
+    this.depth=new Float32Array(nx*nz);
+    this.rough=new Float32Array(nx*nz);
+    return true;
+  }
+  apply(view){
+    const resized=this.fit(view);
+    const patches=view.patches;
+    if(!resized&&this.patches===patches)return false;
+    this.patches=patches;
+    const key=patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)).join('/');
+    if(!resized&&this.key===key)return false;
+    this.key=key;
+    const {base,field,depth,rough,w,h,step}=this;
+    depth.fill(1);rough.fill(0);
+    // Trim blades in occupied areas, and let the surrounding vegetation
+    // grow gradually back to full length. No diamond-shaped cutouts.
+    for(const {id,x,y,flip} of patches){
+      const cx=(x-this.x)*step-.5,cy=(2*y-this.z)*step-.5;
+      let r=1.04,calm=.20;
+      if(id==='grass'){r=.67;}
+      if(id==='wall'){r=.91;calm=.20;}
+      if(id==='pond'){r=1.35;calm=.53;}
+      if(id==='path'||id==='trail'){r=.79;calm=.14;}
+      if(id==='rock'||id==='tree'){r=.60;calm=.09;}
+      const span=Math.ceil(r*step);
+      const x0=Math.max(0,Math.floor(cx-span)),x1=Math.min(w-1,Math.ceil(cx+span));
+      const y0=Math.max(0,Math.floor(cy-span)),y1=Math.min(h-1,Math.ceil(cy+span));
+      for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
+        const k=j*w+i,dx=(i-cx)/step,dz=(j-cy)/step;
+        let d=Math.sqrt(dx*dx+dz*dz);
+        if(id==='grass'){
+          const fall=Math.max(0,1-d*d/(r*r));
+          rough[k]=Math.max(rough[k],fall*fall);
+        }else{
+          if(id==='wall')d=Math.hypot(Math.max(0,Math.abs(dx+(flip?-dz:dz))*.707-.33),Math.abs(dx+(flip?dz:-dz))*.707);
+          const t=Math.min(1,Math.max(0,(d-calm)/(r-calm)));
+          depth[k]=Math.min(depth[k],t*t*(3-2*t));
+        }
+      }
+    }
+    for(let k=0;k<depth.length;k++){
+      const b=4*k,d=depth[k],g=rough[k];
+      field[b]=base[b]*d+.067*g;
+      field[b+1]=base[b+1]*(.34+.66*d)+.23*g;
+      field[b+3]=base[b+3]+.08*g;
+    }
+    for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k+=4){
+      const a=(field[k+(i===w-1?0:4)]-field[k-(i===0?0:4)])*.5*step;
+      const b=(field[k+(j===h-1?0:4*w)]-field[k-(j===0?0:4*w)])*.5*step;
+      const normal=(.81*a+.59*b)/Math.sqrt(1+a*a+b*b);
+      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.42*normal+.064*rough[k>>2]));
+    }
+    return true;
+  }
+}
+
+const turfCommon=`#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D surface;
+uniform highp sampler2D air;
+uniform vec4 camera;     // projection of origin and screen span, in world units
+uniform vec4 terrain;
+uniform vec4 solar;
+const float up=.8660254;
+vec4 sampleGround(vec2 xz){return texture(surface,(xz-terrain.xy)/terrain.zw);}
+vec2 project(vec2 p,float h){return vec2(p.x,p.y*.5-h*up);}
+vec2 screen(vec2 q){return (q+camera.xy)/camera.zw;}
+vec2 lightUV(vec2 p,float h){return (p+vec2(.76,.62)*h-solar.xy)/solar.zw;}
+`;
+const turfVertex=turfCommon+`
+out vec2 st;
+void main(){
+  st=vec2(gl_VertexID%2,gl_VertexID/2);
+  gl_Position=vec4(st*vec2(2.,-2.)+vec2(-1.,1.),.98,1.);
+}`;
+const turfPixel=turfCommon+`
+in vec2 st;
+out vec4 color;
+void main(){
+  vec2 q=st*camera.zw-camera.xy;
+  vec2 xz=vec2(q.x,2.*q.y);
+  vec4 s=sampleGround(xz);
+  s=sampleGround(xz+vec2(0.,1.732*s.x));
+  float light=clamp(s.b+.12*texture(air,st).x,0.,1.);
+  vec3 moss=mix(vec3(.135,.184,.05),vec3(.568,.615,.178),light);
+  color=vec4(moss,1.);
+}`;
+
+// Each ribbon has a fixed root and arc length. The tip bends much farther
+// than the base. Use exactly the same arc for sunlight and the camera.
+const bladeBody=`
+uniform vec4 sow;
+uniform float stride;
+uniform float bladeScale;
+#ifdef FROM_SUN
+out vec2 blocker;
+#else
+uniform highp sampler2D canopy;
+out vec3 color;
+out vec2 local;
+flat out float ear;
+flat out float grainShape;
+#endif
+uvec3 hash3(uvec3 v){
+  v=v*1664525u+1013904223u;
+  v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;
+  v^=v>>16u;
+  v.x+=v.y*v.z;v.y+=v.z*v.x;v.z+=v.x*v.y;
+  return v;
+}
+void main(){
+  int n=gl_InstanceID*int(stride), cols=int(sow.z);
+  ivec2 cell=ivec2(n%cols,-(n/cols))+ivec2(sow.xy);
+  uvec3 bits=hash3(uvec3(cell,39));
+  vec3 abc=vec3(bits&65535u)/65536.;
+  vec3 rnd=vec3(bits>>16u)/65536.;
+  vec2 p=(vec2(cell)+1.22*abc.xy-.11)*sow.w;
+  vec4 s=sampleGround(p);
+  float side=float(gl_VertexID%2)*2.-1.;
+#ifdef FROM_SUN
+  float t=float(gl_VertexID/2)*.5;
+  float ear=0.;
+#else
+  float t=float(gl_VertexID/2)*.25;
+  ear=float(abc.z<.0023 && s.g>.145);
+  grainShape=rnd.z;
+  local=vec2(side,t);
+#endif
+  float r=rnd.x;
+  float len=s.g*mix(.68+.58*rnd.y,1.34+.46*rnd.y,ear);
+  vec2 center=project(p,s.r+.47*len);
+  vec2 flow=texture(air,screen(center)).rg;
+  float flex=1.13+.43*r+.66*len;
+  vec2 curl=vec2(.09+(s.a-.5)*.48,.22*(s.b-.5))+
+            (rnd.zy-.5)*vec2(.52,.65)+flow*flex;
+  float force=max(.0001,length(curl));
+  vec2 dir=curl/force;
+  float bend=(1.-exp(-1.02*force))*(2.67-.75*ear);
+  float start=min(.087*bend+.127*max(force-.7,0.),1.49-bend*.5);
+  float halfArc=max(.0001,t*.5*bend);
+  float a=start+halfArc;
+  float chord=len*t*sin(halfArc)/halfArc;
+  vec2 ground=p+dir*(chord*sin(a));
+  float h=s.r+chord*cos(a);
+  vec2 horizontal=dir*sin(a+halfArc);
+  float vertical=cos(a+halfArc);
+  float width=bladeScale*(.67+.69*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
+#ifdef FROM_SUN
+  vec2 tangent=horizontal+vec2(.76,.62)*vertical;
+  vec2 across=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
+  vec2 pos=lightUV(ground+across*(side*width*(1.-t*t)*1.37),h);
+  gl_Position=vec4(pos*2.-1.,0.,1.);
+  blocker=vec2(1.-.58*t*t,clamp((h+.32)*.73,0.,1.));
+#else
+  vec2 tangent=project(horizontal,vertical);
+  vec2 normal=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
+  float twist=r*9.+t*(3.9+3.*rnd.z)+.35*bend;
+  float fold=.72+.28*cos(twist);
+  width*=fold*(1.-t*(.185+.815*t));
+  if(ear>.5)width=t<.585?.005:.042+r*.019;
+  vec2 pos=screen(project(ground,h)+normal*(.5*side*width));
+  float distanceToEye=((ground.y*.5+camera.y-camera.w*.5)*1.732+.5*h)/(camera.w+1.8);
+  gl_Position=vec4(pos*vec2(2.,-2.)+vec2(-1.,1.),-distanceToEye,1.);
+  vec2 mask=textureLod(canopy,lightUV(ground,h),1.75).rg;
+  float sheltered=mask.r*smoothstep(.015,.134,mask.g/.73-.32-h);
+  float sheen=max(0.,cos(twist-.62)*(.60-.4*horizontal.x));
+  float hue=.43*(s.a-.5)+.25*(rnd.z-.5);
+  float sun=clamp(s.b*.87+.49*hue+(r-.5)*.157-.14*horizontal.x+
+                  .135*flow.x+.165-.30*sheltered,0.,1.);
+  float warm=smoothstep(.33,.94,sun);
+  vec3 bottom=mix(vec3(.116,.162,.049),vec3(.365,.410,.113),sun);
+  vec3 middle=mix(vec3(.212,.335,.075),vec3(.716,.796,.226),sun);
+  vec3 top=mix(vec3(.36,.497,.149),vec3(.998,.958,.596),sun);
+  color=mix(bottom,middle,smoothstep(.0,.67,t));
+  color=mix(color,top,smoothstep(.51,1.03,t));
+  color+=vec3(.146,.041,.024)*hue*(.65+t);
+  color+=(r-.51)*vec3(.088,.063,.031);
+  color*=.945+.095*warm+.062*side*cos(twist);
+  color+=vec3(.117,.127,.115)*(t*sheen*sheen)*(.67+.54*sun);
+  if(ear>.5){
+    vec3 grain=mix(vec3(.546,.427,.168),vec3(1.,.930,.653),.18+.65*sun+r*.20);
+    color=mix(color+vec3(.17,.12,.03),grain,smoothstep(.41,.79,t));
+  }
+#endif
+}`;
+const lightFragment = `#version 300 es
+precision highp float;
+in vec2 blocker;
+out vec4 pixel;
+void main() { pixel = vec4(blocker, 0., 1.); }`;
+
+const grassFragment = `#version 300 es
+precision highp float;
+in vec3 color;
+in vec2 local;
+flat in float ear;
+flat in float grainShape;
+out vec4 pixel;
+void main() {
+  vec3 c = color;
+  float x = abs(local.x);
+  if (ear > .5 && local.y > .50) {
+    // A tapered stem, alternating spikelets and an awn on each grain.
+    float reach = (.081 - .041 * smoothstep(.74,1.,local.y)) /
+                  min(1., .072 + max(0., local.y - .5) * 7.43);
+    float w = smoothstep(.60,.71 + .08 * grainShape,local.y) * (1. - smoothstep(.86,1.,local.y));
+    float slope = .052 + .025 * grainShape;
+    float u = (local.y - slope * x) * (22. + 8. * grainShape) + step(0., local.x) * .5;
+    float variation = .5 + .5 * sin(floor(u) * 13.2 + 37. * grainShape);
+    float q = x / max(.001,w * (.73 + .26 * variation));
+    float d = abs(fract(u) - .47);
+    float grain = max(.036, .245 * sin(3.14159 * q));
+    if (x > reach && (q > 1.12 || d > grain)) discard;
+    c += vec3(.111,.087,.059) * (.83 * variation + .52 * min(q, 1.) - d);
+    c = min(c, vec3(1.,.939,.723));
+  } else {
+    c *= 1.03 - .077 * x + .036 * (1. - smoothstep(.0,.21,x));
+  }
+  pixel = vec4(c, 1.);
+}`;
+
+class PastureGL {
+  constructor(gl){
+    this.gl=gl;
+    this.sward=new Sward();
+    const link=(vs,fs)=>{
+      const p=gl.createProgram();
+      for(const [kind,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+        const shader=gl.createShader(kind);
+        gl.shaderSource(shader,source);
+        gl.compileShader(shader);
+        if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+        gl.attachShader(p,shader);gl.deleteShader(shader);
+      }
+      gl.linkProgram(p);
+      if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+      gl.useProgram(p);
+      for(const [i,name] of ['surface','air','canopy'].entries()){
+        const loc=gl.getUniformLocation(p,name);
+        if(loc!==null)gl.uniform1i(loc,i);
+      }
+      const u={p};
+      for(const name of ['camera','terrain','solar','sow','stride','bladeScale'])u[name]=gl.getUniformLocation(p,name);
+      return u;
+    };
+    this.sun=link(turfCommon+'#define FROM_SUN\n'+bladeBody,lightFragment);
+    this.plants=link(turfCommon+bladeBody,grassFragment);
+    this.soil=link(turfVertex,turfPixel);
+    gl.bindVertexArray(gl.createVertexArray());
+    this.target=gl.createFramebuffer();
+    for(let i=0;i<3;i++){
+      const t=gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0+i);
+      gl.bindTexture(gl.TEXTURE_2D,t);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,i===2?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR);
+      if(i===2)this.shadows=t;
+    }
+    gl.clearColor(0,0,0,0);
+    this.lightTime=-1000;
+  }
+
+  render(view,wind,now){
+    const gl=this.gl;
+    const {u,width,height,px,py}=view;
+    const span=Math.max(width/u+6,2*height/u+7);
+    const detail=Math.max(1,Math.min(24,Math.floor(3940/span),Math.floor(Math.sqrt(480000/((width/u+6)*(2*height/u+7))))));
+    if(this.sward.step!==detail){
+      this.sward=new Sward();
+      this.sward.step=detail;
+    }
+    const m=this.sward;
+    const update=m.apply(view);
+    if(update){
+      gl.activeTexture(gl.TEXTURE0);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,m.field);
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    if(wind!==this.wind){
+      this.wind=wind;
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RG16F,wind.cols,wind.rows,0,gl.RG,gl.FLOAT,wind.data);
+    }else gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,wind.cols,wind.rows,gl.RG,gl.FLOAT,wind.data);
+
+    const w=width/u,h=height/u,x=px/u,y=py/u;
+    // A regular but jittered planting lattice in the ground plane. Thin
+    // evenly at the far zoom levels and keep its seed fixed while panning.
+    const budget=width<610?163000:226000;
+    const levels=Math.max(0,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.023*.023*budget))));
+    const stride=.023*2**(levels*.5);
+    const left=Math.floor((-x-.61)/stride),back=Math.floor((-2*y-1.02)/stride);
+    const front=Math.ceil((2*(h-y)+1.68)/stride);
+    let cols=Math.ceil((w-x+.61)/stride)-left;
+    if(cols%3===0)cols++;
+    const total=cols*(front-back+1);
+    const spanX=w+2,spanZ=h*2+3.4;
+    const step=Math.min(140,1600/Math.max(spanX,spanZ));
+    const a=Math.floor((-x-.92)*step/8)*8,b=Math.floor((-2*y-1.22)*step/8)*8;
+    const sw=Math.ceil(spanX*step/8)*8,sh=Math.ceil(spanZ*step/8)*8;
+    const use=(pg,skip)=>{
+      gl.useProgram(pg.p);
+      gl.uniform4f(pg.camera,x,y,w,h);
+      gl.uniform4f(pg.terrain,m.x,m.z,m.w/m.step,m.h/m.step);
+      if(!skip)return;
+      gl.uniform4f(pg.solar,a/step,b/step,sw/step,sh/step);
+      gl.uniform4f(pg.sow,left,front,cols,stride);
+      gl.uniform1f(pg.stride,skip);
+      gl.uniform1f(pg.bladeScale,Math.min(.034,.0106*Math.pow(stride/.023,1.19)));
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,skip===1?10:6,Math.ceil(total/skip));
+    };
+    gl.activeTexture(gl.TEXTURE2);
+    const camera=x+' '+y+' '+w+' '+h;
+    if(update||camera!==this.camera||now-this.lightTime>=45){
+      this.camera=camera;this.lightTime=now;
+      gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
+      if(sw!==this.sw||sh!==this.sh){
+        this.sw=sw;this.sh=sh;
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,sw,sh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.shadows,0);
+        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Canopy buffer unavailable');
+      }
+      gl.viewport(0,0,sw,sh);
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);gl.blendEquation(gl.MAX);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      use(this.sun,3);
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    gl.viewport(0,0,gl.canvas.width,gl.canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.disable(gl.DEPTH_TEST);
+    use(this.soil,0);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    gl.enable(gl.DEPTH_TEST);
+    use(this.plants,1);
+  }
+}
+
+'use strict';
+
+// Canvas-only renderer. Reuse Gespa's antialiased blade rasterizer with a
+// world-space seed lattice so a newly exposed strip is already planted.
+class Pasture2D {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', {alpha: false});
+    this.pixelBudget = 640000;
+    this.slowFrames = 0;
+    // A fixed palette replaces thousands of Canvas gradient fills per frame.
+    const mix = (a, b, t) => a + (b - a) * t;
+    this.colors = new Uint32Array(64 * 64 + 3);
+    this.colors.set([0xff57a5c1, 0xff83d6f3, 0xff60aacf], 4096); // Seed stem and grains, RGBA bytes.
+    for (let i = 0; i < 64; ++i) {
+      const sun = i / 63;
+      for (let j = 0; j < 64; ++j) {
+        const t = j / 63;
+        const ramp = (root, leaf, tip) => Math.round(t < .6 ? mix(root, leaf, t / .6) : mix(leaf, tip, (t - .6) / .4));
+        const r = ramp(mix(30, 93, sun), mix(54, 183, sun), mix(92, 255, sun));
+        const g = ramp(mix(41, 105, sun), mix(85, 203, sun), mix(127, 244, sun));
+        const b = ramp(mix(12, 29, sun), mix(19, 58, sun), mix(38, 152, sun));
+        this.colors[i * 64 + j] = 0xff000000 | b << 16 | g << 8 | r;
+      }
+    }
+  }
+
+  // Blend only the two antialiased edge pixels. Interior runs are opaque.
+  edge(i, color, coverage) {
+    const dst = this.pixels32[i], a = (coverage * 255 + .5) | 0;
+    const rb = (((color & 0xff00ff) * a + (dst & 0xff00ff) * (256 - a)) >>> 8) & 0xff00ff;
+    const ga = ((((color >>> 8) & 0xff00ff) * a + ((dst >>> 8) & 0xff00ff) * (256 - a))) & 0xff00ff00;
+    this.pixels32[i] = rb | ga;
+  }
+
+  // Draw a tapered projected ribbon in short spans along its dominant axis.
+  segment(x0, y0, x1, y1, r0, r1, tone, t0, t1, prev = null) {
+    const steep = Math.abs(y1-y0) > Math.abs(x1-x0);
+    let a = steep ? y0 : x0, b = steep ? y1 : x1;
+    let u = steep ? x0 : y0, v = steep ? x1 : y1;
+    // A change of scan direction leaves a small wedge at the joint.
+    // Extend only that joint so neighbouring spans meet on the outside.
+    if (prev !== null && prev !== steep && b !== a) {
+      const overlap = Math.min(.85 * r0 / Math.abs(b - a), 1);
+      a += (a - b) * overlap;
+      u += (u - v) * overlap;
+    }
+    if (a > b) {
+      let swap = a; a = b; b = swap;
+      swap = u; u = v; v = swap;
+      swap = r0; r0 = r1; r1 = swap;
+      swap = t0; t0 = t1; t1 = swap;
+    }
+    const first = Math.max(0, Math.ceil(a - .5));
+    const end = Math.min(steep ? this.H : this.W, Math.ceil(b - .5));
+    if (first >= end) return steep;
+    const limit = steep ? this.W : this.H, step = steep ? 1 : this.W;
+    const slope = (v - u) / (b - a);
+    const scale = Math.sqrt(1 + slope * slope);
+    const dr = (r1 - r0) * scale / (b - a), dt = (t1 - t0) / (b - a);
+    const data = this.pixels32;
+    const rowStep = steep ? this.W : 1;
+    for (let i = first, base = first * rowStep; i < end; i++, base += rowStep) {
+      const d = i + .5 - a;
+      const center = u + slope * d, radius = r0 * scale + d * dr;
+      const lo = Math.max(0, center - radius), hi = Math.min(limit, center + radius);
+      if (lo >= hi) continue;
+      // Bounds are already clipped. Convert to positive integer pixel and palette indices.
+      const left = lo | 0, right = hi | 0;
+      const color = this.colors[tone + ((t0 + dt * d + .5) | 0)];
+      let idx = base + left * step;
+      if (left === right) {
+        this.edge(idx, color, hi - lo);
+      } else {
+        this.edge(idx, color, left + 1 - lo);
+        idx += step;
+        for (let j = left + 1; j < right; j++, idx += step) data[idx] = color;
+        if (hi > right) this.edge(idx, color, hi - right);
+      }
+    }
+    return steep;
+  }
+
+  plant(view) {
+    const {W, H} = this;
+    const px = view.px * W / view.width, py = view.py * H / view.height;
+    const U = view.u * W / view.width;
+    // Share the hills, sunlight, occupied footprints and planted tufts
+    // with the GPU renderer. Cap sampling density on distant views.
+    const step = Math.min(24, Math.max(1, Math.floor(Math.sqrt(240000 / ((W/U+6)*(2*H/U+6))))));
+    if (this.land?.step !== step) {
+      this.land = new Sward();
+      this.land.step = step;
+    }
+    const land = this.land;
+    land.apply(view);
+    const {field, w, h} = land;
+    const sample = (x,z) => Math.max(0, Math.min(w-1, Math.floor((x-land.x)*step))) +
+      w*Math.max(0, Math.min(h-1, Math.floor((z-land.z)*step)));
+
+    // At distant zoom levels thin the lattice and widen each seed's
+    // jitter to keep the remaining blades from falling into rows.
+    const lod = Math.max(0, Math.ceil(2 * Math.log2(72 / U)));
+    const stepX = 2 ** Math.floor(lod / 2), stepZ = 2 ** Math.ceil(lod / 2);
+    const pitch = U / 15, pad = Math.max(44, U * 1.12);
+    const left = Math.floor((-pad - px) / pitch / stepX) * stepX;
+    const right = (W + pad - px) / pitch;
+    const top = Math.floor(2 * (-pad - py) / pitch / stepZ) * stepZ;
+    const bottom = 2 * (H + pad - py) / pitch;
+    const count = Math.ceil((right-left)/stepX) * Math.ceil((bottom-top)/stepZ);
+    if (!this.roots || this.roots.length < count * 8) this.roots = new Float32Array(count * 9);
+    const roots = this.roots;
+    let k = 0;
+    const size = Math.max(64, U);
+    for (let j = top; j < bottom; j += stepZ) {
+      for (let i = left; i < right; i += stepX) {
+        let seed = Math.imul(i, 0x51e376c5) ^ Math.imul(j, 0x6f3d91c7);
+        seed = Math.imul(seed ^ seed >>> 16, 0x7feb352d);
+        seed = Math.imul(seed ^ seed >>> 15, 0x846ca68b);
+        const h = (seed ^ seed >>> 16) >>> 0;
+        const x = (i + stepX * ((h & 255) / 166 - .27)) / 15;
+        const z = (j + stepZ * (((h >>> 8) & 255) / 166 - .27)) / 15;
+        const variation = (h >>> 16 & 255) / 255, scatter = (h >>> 24) / 255;
+        const q = sample(x,z), m = q*4;
+        const growth = field[m+1], light = field[m+2], hue = field[m+3] - .5;
+        const ear = (h & 8191) < 43 && growth > .16;
+        roots[k++] = px + x * U;
+        roots[k++] = py + (.5*z - .866*field[m]) * U;
+        roots[k++] = size * growth * (ear ? 1.48 : .68 + .58*variation);
+        roots[k++] = ear ? -1 : Math.max(.94, .013 * U) * (.7 + .6*scatter);
+        roots[k++] = .54 * (scatter - .5) + .48 * hue + .09;
+        roots[k++] = .54 * (((h >>> 4) & 255) / 255 - .5);
+        roots[k++] = light*.88 + .1 + .35*(variation-.5) + .21*(scatter-.5) + .22*hue;
+        roots[k++] = (1.26 + variation*.39) * (.48 + .52*land.depth[q]);
+      }
+    }
+    this.end = k;
+
+    // Low grass beneath the moving leaves. Smooth lighting stays aligned
+    // with each fold, including when the wind exposes the roots.
+    const turf = this.turf, scanStart = Math.floor(px) % 8 - 8;
+    for (let j = 0; j < H; ++j) {
+      const z = 2*(j-py)/U;
+      let previous;
+      for (let i = scanStart; i < W + 8; i += 8) {
+        const x = (i-px)/U;
+        const level = field[4*sample(x,z)];
+        const light = 9 + 46*field[4*sample(x,z+1.732*level)+2];
+        for (let n = Math.max(0, i-8); n < Math.min(i,W); ++n) {
+          const tone = Math.round(light + (previous-light)*(i-n)/8);
+          turf[j*W+n] = this.colors[tone*64 + 21];
+        }
+        previous = light;
+      }
+    }
+  }
+
+  render(view, wind, now) {
+    const {canvas, ctx} = this;
+    if (!canvas.width || !canvas.height || !(view.u > 0)) return;
+    // Bound software fill cost independently of the device pixel ratio.
+    const scale = Math.min(1, Math.sqrt(this.pixelBudget / (canvas.width * canvas.height)));
+    const W = Math.max(1, Math.round(canvas.width * scale));
+    const H = Math.max(1, Math.round(canvas.height * scale));
+    const key = [W,H,canvas.width,canvas.height,view.px,view.py,view.u,view.width,view.height,JSON.stringify(view.patches)].join('/');
+    if (W !== this.W || H !== this.H) {
+      this.W = W;
+      this.H = H;
+      this.image = ctx.createImageData(W,H);
+      this.pixels32 = new Uint32Array(this.image.data.buffer);
+      this.turf = new Uint32Array(W*H);
+      if (!this.buffer) this.buffer = document.createElement('canvas');
+      this.buffer.width = W;
+      this.buffer.height = H;
+      this.bufferCtx = this.buffer.getContext('2d', {alpha: false});
+    }
+    if (key !== this.key) {
+      this.plant(view);
+      this.key = key;
+    } else if (now - this.last < 32) return;
+    this.last = now;
+    const started = Date.now();
+    this.pixels32.set(this.turf);
+    const {cols, rows, data: air} = wind, stride = 2*cols, r = this.roots;
+    for (let i = 0; i < this.end; i += 8) {
+      const x = r[i], y = r[i+1], len = r[i+2];
+      if (x + len < 0 || x - len > W || y + .5*len < 0 || y - len > H) continue;
+      // Sample at blade centres, interpolating the very same spring field
+      // as the GPU surface, including pointer wakes and travelling gusts.
+      const u = Math.max(0, Math.min(cols - 1.0001, x/W*cols - .5));
+      const v = Math.max(0, Math.min(rows - 1.0001, (y - .37*len)/H*rows - .5));
+      const n = Math.floor(v)*stride + 2*Math.floor(u), b = n + stride;
+      const fx = u % 1, fy = v % 1;
+      const wx = (air[n]*(1-fx)+air[n+2]*fx)*(1-fy) + (air[b]*(1-fx)+air[b+2]*fx)*fy;
+      const wz = (air[n+1]*(1-fx)+air[n+3]*fx)*(1-fy) + (air[b+1]*(1-fx)+air[b+3]*fx)*fy;
+      const dx = r[i+4] + wx*r[i+7], dz = r[i+5] + wz*r[i+7];
+      const ear = r[i+3] < 0;
+      // Approximate a circular arc with two tapered spans. The tip loses
+      // height as it bends, without stretching the leaf in strong gusts.
+      const force = Math.sqrt(dx*dx + dz*dz) || .0001;
+      const half = (1 - Math.exp(-1.02 * force)) * (ear ? .98 : 1.36);
+      const angle = Math.min(1.54, 1.2*half + .14*Math.max(0, force-.7));
+      const chord = len * Math.sin(half) / half;
+      const sin = Math.sin(angle), cos = Math.cos(angle);
+      const tx = x + chord*sin*dx/force;
+      const ty = y + chord*(.5*sin*dz/force - .866*cos);
+      const offset = chord*.5*Math.tan(half*.5);
+      const mx = .5*(x+tx) - offset*cos*dx/force;
+      const my = .5*(y+ty) - offset*(.5*cos*dz/force + .866*sin);
+      const sun = r[i+6] - .16*dx/force*sin + .23*wx;
+      const tone = ear ? 4096 : 64*Math.max(0, Math.min(63, Math.floor(63*sun)));
+      const size = ear ? .42 : r[i+3];
+      const prior = this.segment(x,y,mx,my,size,.76*size,tone,0,ear ? 0 : 31);
+      this.segment(mx,my,tx,ty,.76*size,ear ? .34 : 0,tone,ear ? 0 : 31,ear ? 0 : 63,prior);
+      if (ear) this.segment(tx,ty,tx+(mx-tx)*.36,ty+(my-ty)*.36,.35,Math.max(.85,len*.035),4097,0,0);
+    }
+    if (W === canvas.width && H === canvas.height) ctx.putImageData(this.image,0,0);
+    else {
+      this.bufferCtx.putImageData(this.image,0,0);
+      ctx.drawImage(this.buffer,0,0,canvas.width,canvas.height);
+    }
+    // Ignore isolated stalls. Downsample only after sustained slow frames,
+    // measuring the canopy separately from the initial terrain generation.
+    this.slowFrames = Date.now() - started > 48 ? this.slowFrames + 1 : 0;
+    if (this.slowFrames >= 6 && this.pixelBudget > 220000) {
+      this.pixelBudget = Math.max(220000, Math.round(W*H*.58));
+      this.slowFrames = 0;
+    }
+  }
+}
+
+
+// Keep the camera and the air independent. Changing a tool or planting
+// another tree must not reset a gust already crossing the field.
+window.MeadowBreeze = class MeadowBreeze {
+  constructor(canvas) {
+    this.canvas=canvas;
+    this.motion=matchMedia('(prefers-reduced-motion: reduce)');
+    this.paused=this.motion.matches;
+    this.motion.addEventListener('change',e=>this.pause(e.matches));
+    this.frame=time=>{this.raf=0;this.draw(time);};
+    document.addEventListener('visibilitychange',()=>{
+      this.leave();
+      this.last=0;
+      if(document.hidden)this.stop();
+      else this.draw(performance.now());
+    });
+    try {
+      const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true,stencil:false});
+      if(!gl)throw Error('WebGL unavailable');
+      this.renderer=new PastureGL(gl);
+      canvas.addEventListener('webglcontextlost',()=>{
+        if(this.canvas!==canvas)return;
+        this.software();
+        this.draw(performance.now());
+      });
+    } catch { this.software(); }
+    this.budget=2550000;
+  }
+  software(){
+    const next=this.canvas.cloneNode(false);
+    this.canvas.replaceWith(next);
+    this.canvas=next;
+    this.renderer=new Pasture2D(next);
+  }
+  stop(){
+    if(this.raf)cancelAnimationFrame(this.raf);
+    this.raf=0;
+  }
+  pause(value){
+    this.paused=value;
+    this.leave();
+    this.last=0;
+    if(this.wind)this.wind.reduced=value;
+    if(this.onPause)this.onPause(value);
+    if(value)this.stop();
+    else this.draw(performance.now());
+  }
+  air(x,y){if(!this.paused)this.wind?.move(x,y,performance.now(),true);}
+  leave(){this.wind?.leave();}
+  view(v){
+    if(!v.width||!v.height)return;
+    const old=this.scene;
+    if(!old||old.width!==v.width||old.height!==v.height){
+      this.wind=new GespaWind(v.width,v.height,this.paused);
+      this.wind.fill();
+    }
+    this.scene=v;
+    this.size();
+    this.draw(performance.now(),true);
+  }
+  size(){
+    const {width,height,dpr}=this.scene;
+    const scale=Math.min(2.25,Math.max(1.25,dpr),Math.sqrt(this.budget/(width*height)));
+    const w=Math.max(1,Math.round(width*scale)), h=Math.max(1,Math.round(height*scale));
+    if(this.canvas.width!==w||this.canvas.height!==h){
+      this.canvas.width=w;this.canvas.height=h;
+    }
+  }
+  draw(now,edit=false){
+    if(!this.scene||document.hidden)return;
+    if(!edit && this.last && now-this.last<6){
+      if(!this.raf&&!this.paused)this.raf=requestAnimationFrame(this.frame);
+      return;
+    }
+    const dt=this.last?Math.max(0,now-this.last):0;
+    this.last=now;
+    if(dt&&!this.paused)this.wind.step(dt/1000);
+    if(this.renderer.gl){
+      // Retain the same plant locations on slower GPUs. Reduce only the
+      // backing resolution after a sustained run of expensive frames.
+      this.slow=dt>36&&dt<220&&!edit?(this.slow||0)+1:0;
+      if(this.slow>=15 && this.budget>820000){
+        this.budget=Math.max(820000,Math.floor(this.canvas.width*this.canvas.height*.7));
+        this.slow=0;
+        this.size();
+      }
+      try { this.renderer.render(this.scene,this.wind,now); }
+      catch(error){ console.warn(error);this.software(); }
+    }
+    if(!this.renderer.gl)this.renderer.render(this.scene,this.wind,now);
+    if(!this.raf&&!this.paused)this.raf=requestAnimationFrame(this.frame);
+  }
 };
+
+})();
