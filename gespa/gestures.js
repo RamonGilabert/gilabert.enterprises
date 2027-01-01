@@ -1,5 +1,6 @@
 window.bindGespaInput = function (canvas, actions) {
   const active = new Map();
+  const tapDistance = 18;
   let fingers = [], stroke, delay, blocked;
   let bounds, started;
 
@@ -7,6 +8,7 @@ window.bindGespaInput = function (canvas, actions) {
     clearTimeout(delay);
     stroke = point;
     actions.start(point.x0, point.y0);
+    if (point.travel >= 9) actions.move(point.x, point.y);
   }
 
   function finish() {
@@ -17,7 +19,7 @@ window.bindGespaInput = function (canvas, actions) {
 
   function gesture() {
     const count = fingers.length;
-    if (fingers.every(p => p.travel < 18)) {
+    if (fingers.every(p => p.travel < tapDistance)) {
       if (count === 2) actions.cycle(1);
       if (count === 3) actions.save();
       if (count === 4) actions.clear();
@@ -67,8 +69,9 @@ window.bindGespaInput = function (canvas, actions) {
     p.x = x;
     p.y = y;
     p.travel = Math.max(p.travel, Math.hypot(x - p.x0, y - p.y0));
-    if (!blocked && !stroke && fingers.length === 1 && p.travel >= 9) begin(p);
-    if (p === stroke) actions.move(x, y);
+    // A small drift while the other fingers land still counts as a tap.
+    if (!blocked && !stroke && fingers.length === 1 && p.travel >= tapDistance) begin(p);
+    else if (p === stroke) actions.move(x, y);
   }
 
   function release(e) {
@@ -90,10 +93,14 @@ window.bindGespaInput = function (canvas, actions) {
     canvas.addEventListener(event, release);
   }
   canvas.addEventListener('contextmenu', e => e.preventDefault());
-  window.addEventListener('blur', () => {
+  function interrupt() {
     clearTimeout(delay);
     active.clear();
     finish();
+  }
+  window.addEventListener('blur', interrupt);
+  canvas.ownerDocument?.addEventListener('visibilitychange', () => {
+    if (canvas.ownerDocument.hidden) interrupt();
   });
 
   // Trackpads deliver scrolling and inertia as a burst of wheel events.

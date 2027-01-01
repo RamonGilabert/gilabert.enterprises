@@ -100,13 +100,31 @@
 
   function fit() {
     scale = clamp(Math.min(width, height) / 740, .63, 1.4);
-    // Keep a landscape drawing intact if the device turns to portrait.
+    // Keep the brush footprint, trailing leaves and shadow inside the frame.
+    // Only reframe on a view change so the ground stays fixed while drawing.
+    const reach = RADIUS * 2.1;
+    const minScale = Math.max(width, height) / 6000;
     for (const row of current.strokes) {
       for (const [x, z] of row) {
-        scale = Math.min(scale, width / (2 * Math.abs(x) + 48), height / (2 * Math.abs(z * DEPTH - 22) + 48));
+        scale = Math.min(scale, width / (2 * (Math.abs(x) + reach)),
+          height / (2 * (Math.abs(z * DEPTH) + RADIUS * 1.5)));
       }
     }
+    scale = Math.max(minScale, scale);
     reset();
+
+    // Overlapping strokes can put the crest well above the original brush.
+    // Measure the actual raised profile, including the height of its canopy.
+    let top = 0;
+    for (const p of field.points) {
+      const z = (Math.floor(p / field.cols) - field.halfZ) * CELL;
+      const rise = field.map[4 * p] * UP;
+      top = Math.max(top, rise - z * DEPTH + 110 + 28 * field.map[4 * p + 1]);
+    }
+    if (scale > minScale && top * scale > height / 2) {
+      scale = Math.max(minScale, height / (2 * top));
+      reset();
+    }
   }
 
   function frame(now) {
@@ -134,7 +152,10 @@
     field.stamp(ix, iz, weight);
   }
 
-  const ground = (x, y) => ({ x: (x - width / 2) / scale, z: ((y - height / 2) / scale + 22) / DEPTH });
+  const ground = (x, y) => ({
+    x: (clamp(x, 0, width) - width / 2) / scale,
+    z: ((clamp(y, 0, height) - height / 2) / scale + 22) / DEPTH
+  });
 
   function start(x, y) {
     origin.hidden = true;

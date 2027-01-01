@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const dir = __dirname;
 const read = name => readFileSync(resolve(dir, name), 'utf8');
 const scripts = [...read('index.html').matchAll(/<script defer src="\.\/([^"]+)"/g)]
-  .map(m => m[1]).filter(name => !['grass.js','pencil.js'].includes(name))
+  .map(m => m[1].split('?')[0]).filter(name => !['grass.js','pencil.js'].includes(name))
   .map(name => new vm.Script(read(name), {filename:name}));
 
 // One simulated page per call, clock and persistence shared as in the browser.
@@ -26,7 +26,7 @@ function launch({ store = new Map(), reduced = true, blocked = false } = {}) {
   const origin = { hidden:false }, output = { textContent:'' };
   const media = Object.assign(new Target(), { matches:reduced });
   const canvas = Object.assign(new Target(), {
-    clientWidth:900, clientHeight:740,
+    ownerDocument:document, clientWidth:900, clientHeight:740,
     getBoundingClientRect: () => ({left:0,top:0,width:900,height:740}),
     getContext: kind => kind === 'webgl2' ? { viewport(){} } : null,
     setPointerCapture() {},
@@ -271,4 +271,115 @@ test('a sweep sends air ahead of the cursor in either direction, then settles', 
       assert(w.data.every(v => Math.abs(v) < .001));
     }
   }
+});
+
+test('narrow phones frame the bending edges of examples and saved strokes', () => {
+  const a = launch();
+  a.mouse('down',95,370);
+  a.mouse('move',805,370);
+  a.mouse('up',805,370);
+  a.key('s');
+  a.key('4');
+  a.canvas.clientWidth = 320;
+  a.canvas.clientHeight = 690;
+  a.window.send('resize');
+  a.tick();
+  for (let i = 0; i < 4; i++) {
+    a.key('2');
+    const {field, w} = a.view;
+    assert(field.points.length);
+    // Outermost roots can lean beyond their patch in a gust.
+    for (const p of field.points) {
+      const x = 6 * Math.abs((p % field.cols) - field.halfX);
+      assert(x + 46 < w / 2, 'outer blades need room to move');
+    }
+  }
+});
+
+test('a tall hill remains in view on rotation to landscape', () => {
+  const a = launch();
+  a.mouse('down',450,100);
+  a.tick(5200);
+  a.mouse('up',450,100);
+  a.canvas.clientWidth = 844;
+  a.canvas.clientHeight = 390;
+  a.window.send('resize');
+  a.tick();
+  const {field, h} = a.view;
+  for (const p of field.points) {
+    const y = (Math.floor(p / field.cols) - field.halfZ) * 6 * .64 - field.map[4*p] * .768;
+    assert(y - 100 > -h / 2, 'leave space for blades above the crest');
+  }
+});
+
+for (const count of [2,3,4]) {
+  test('small drift before ' + count + '-finger tap does not brush', () => {
+    const a = launch();
+    a.tap(1, 210,200);
+    const original = a.profile;
+    a.pointer('down',390,350);
+    a.tick(20); a.pointer('move',402,350);
+    a.tick(30);
+    for(let finger=2;finger<=count;finger++) a.pointer('down',390+finger*45,350,finger);
+    a.tick(70);
+    a.pointer('up',402,350);
+    for(let finger=count;finger>=2;finger--) a.pointer('up',390+finger*45,350,finger);
+    a.tick(40);
+    if (count===2) {
+      assert.notEqual(a.profile[0],original[0], 'expected a different creation');
+      a.key('ArrowLeft');
+      assert.deepEqual(a.profile,original, 'expected the draft to be unmodified');
+    } else if (count===3) {
+      assert.equal(a.saved.length,1);
+      assert.deepEqual(a.profile,original);
+    } else {
+      assert.equal(a.count,0);
+      a.key('z',{metaKey:true});
+      assert.deepEqual(a.profile,original);
+    }
+  });
+}
+
+test('short single-touch drag below tap threshold still reaches its endpoint', () => {
+  const a = launch();
+  a.pointer('down',390,350); a.tick(40);
+  a.pointer('move',390,366); a.tick(16);
+  a.pointer('up',390,366); a.tick(16);
+  a.key('s');
+  assert.equal(a.saved[0].strokes[0].length,2);
+});
+
+test('a standard continuous drag immediately plants once beyond tap range', () => {
+  const a = launch();
+  a.pointer('down',390,350); a.tick(20);
+  a.pointer('move',445,350); a.tick(20);
+  assert(a.count>0);
+  a.pointer('up',445,350);
+  a.key('s');
+  assert.equal(a.saved[0].strokes.length,1);
+  assert.equal(a.saved[0].strokes[0].length,3);
+});
+
+test('visibility interruption before touch settles must not grow a ghost hill', () => {
+  const a = launch();
+  a.pointer('down',390,350); a.tick(40);
+  a.document.hidden = true; a.document.send('visibilitychange');
+  a.tick(500);
+  a.document.hidden = false; a.document.send('visibilitychange');
+  a.tick(1300);
+  assert.equal(a.count,0);
+  a.tap(2);
+  assert(a.count>0);
+});
+
+test('visibility interruption during a chord must release all contacts', () => {
+  const a = launch();
+  a.tap(1);
+  a.pointer('down',390,350); a.pointer('down',450,350,2); a.tick(40);
+  a.document.hidden = true; a.document.send('visibilitychange');
+  a.tick(500);
+  a.document.hidden = false; a.document.send('visibilitychange');
+  a.tick(30);
+  a.key('s');
+  assert.equal(a.saved.length,1);
 });
