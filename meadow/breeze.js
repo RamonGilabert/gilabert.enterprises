@@ -270,6 +270,15 @@ class Sward {
   constructor(){
     this.step=24;
     this.seed=31;
+    this.revision=0;
+  }
+  // Read the same four texels as the GPU, including half-texel offsets.
+  elevation(x,z) {
+    const {field,w,h,step}=this;
+    const i=Math.max(0,Math.min(w-1.001,(x-this.x)*step-.5));
+    const j=Math.max(0,Math.min(h-1.001,(z-this.z)*step-.5));
+    const p=4*((j|0)*w+(i|0)),q=p+4*w,s=i%1,t=j%1;
+    return (field[p]*(1-s)+field[p+4]*s)*(1-t)+(field[q]*(1-s)+field[q+4]*s)*t;
   }
   fit(view) {
     const {px,py,u,width,height}=view, k=this.step;
@@ -291,7 +300,7 @@ class Sward {
         const a2=sin(.78*x+1.39*z+.64*rift+1.43);
         const ripple=sin(4.5*x+5.31*z+.8*a1+1.2*sag);
         const swell=.44*a0+.28*a1+.28*a2;
-        const hill=.085+.065*a2+.135*swell+.025*ripple;
+        const hill=.12+.078*a2+.161*swell+.029*ripple;
         const small=.5+.5*sin(9.1*x+5.85*z+a1+2.42*sag);
         a[p]=hill;
         a[p+1]=.217+.057*swell+.028*ripple+.022*small;
@@ -299,30 +308,52 @@ class Sward {
         a[p+3]=.5+.20*a0+.12*a1+.13*ripple+.06*small;
       }
     }
+    // Broad, sloping ridges with soft shoulders. Pin them to the world
+    // so the profile of each hill stays put when the camera moves.
+    const ridges=[
+      [-3.75,-2.9,3.4,2.2,-.26,.37],[-1.18,-3.45,2.3,1.55,.18,.28],
+      [1.48,-2.31,2.28,1.53,-.43,.26],[4.05,-1.2,2.75,1.96,.37,.32],
+      [-3.14,-.38,2.13,1.49,.22,.19],[-3.08,2.22,2.52,1.54,-.38,.31],
+      [.2,3.47,2.46,1.74,.45,.33],[2.74,2,2.55,1.9,-.39,.34]
+    ];
+    for(const [cx,cz,rx,rz,tilt,lift] of ridges){
+      const lo=Math.max(0,Math.floor((cx-rx-this.x)*k)),hi=Math.min(nx,(cx+rx-this.x)*k);
+      for(let i=lo;i<hi;i++){
+        const dx=(i+.5)/k+this.x-cx,mid=cz+dx*tilt-this.z,side=1-(dx/rx)**2;
+        const front=Math.min(nz,(mid+rz)*k);
+        for(let j=Math.max(0,Math.floor((mid-rz)*k));j<front;j++){
+          const t=side-(((j+.5)/k-mid)/rz)**2;
+          if(t>0)a[(j*nx+i)*4]+=lift*t*t*t;
+        }
+      }
+    }
     this.field=new Float32Array(a.length);
     this.depth=new Float32Array(nx*nz);
     this.rough=new Float32Array(nx*nz);
+    this.understory=new Float32Array(nx*nz);
     return true;
   }
   apply(view){
     const resized=this.fit(view);
     const patches=view.patches;
-    if(!resized&&this.patches===patches)return false;
+    if(!resized&&this.patches===patches&&view.hills===this.hills)return false;
     this.patches=patches;
-    const key=patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)).join('/');
+    this.hills=view.hills;
+    const key=String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)).join('/');
     if(!resized&&this.key===key)return false;
     this.key=key;
-    const {base,field,depth,rough,w,h,step}=this;
-    depth.fill(1);rough.fill(0);
+    this.revision++;
+    const {base,field,depth,rough,understory,w,h,step}=this;
+    depth.fill(1);rough.fill(0);understory.fill(1);
     // Trim blades in occupied areas, and let the surrounding vegetation
     // grow gradually back to full length. No diamond-shaped cutouts.
     for(const {id,x,y,flip} of patches){
       const cx=(x-this.x)*step-.5,cy=(2*y-this.z)*step-.5;
       let r=1.04,calm=.20;
-      if(id==='grass'){r=.67;}
-      if(id==='wall'){r=.76;calm=.21;}
-      if(id==='house'){r=1.04;calm=.68;}
-      if(id==='tree'){r=.65;calm=.15;}
+      if(id==='grass'){r=.82;}
+      if(id==='wall'){r=.72;calm=.125;}
+      if(id==='house'){r=.98;calm=.58;}
+      if(id==='tree'){r=.61;}
       if(id==='pond'){r=1.35;calm=.53;}
       if(id==='path'||id==='trail'){r=.79;calm=.14;}
       if(id==='rock'){r=.64;calm=.26;}
@@ -332,7 +363,13 @@ class Sward {
       for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
         const k=j*w+i,dx=(i-cx)/step,dz=(j-cy)/step;
         let d=Math.sqrt(dx*dx+dz*dz);
-        if(id==='grass'){
+        if(id==='tree'){
+          // Root competition leaves shorter, less uniform grass beside
+          // a trunk without levelling the hillside it grows out of.
+          const t=Math.max(0,Math.min(1,(d-.13)/(r-.13)));
+          const height=.33+.18*base[4*k+3];
+          understory[k]=Math.min(understory[k],height+(1-height)*t*t*(3-2*t));
+        }else if(id==='grass'){
           const fall=Math.max(0,1-d*d/(r*r));
           rough[k]=Math.max(rough[k],fall*fall);
         }else{
@@ -345,10 +382,11 @@ class Sward {
     }
     for(let k=0;k<depth.length;k++){
       const b=4*k,d=depth[k],g=rough[k];
-      // Settle occupied terrain. Suppress high hummocks where two
-      // foundations meet and let the grass rise again beyond them.
-      field[b]=base[b]*d*d+.053*g*d;
-      field[b+1]=base[b+1]*(.465+.535*d)+.22*g*(.15+.85*d);
+      // Grade just the built footprints. Leave the undulating surface
+      // uninterrupted under a tree, even where a grove meets a slope.
+      const roll=view.hills===false ? .08 : 1;
+      field[b]=roll*(base[b]+.103*g)*d*(.84+.16*d);
+      field[b+1]=understory[k]*(base[b+1]*(.54+.46*d)+.205*g*(.12+.88*d));
       field[b+3]=base[b+3]+.08*g;
     }
     for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k+=4){
@@ -517,11 +555,11 @@ void main(){
  vec4 ink=texture(village,st);
  if(ink.a<.002)discard;
  vec3 edge=texture(contacts,st).rgb;
- float h=edge.r*.51;
+ float h=edge.r*.82;
  float z=(st.y-.5)*camera.w;
  float depth=(z*1.732+2.*h)/(camera.w+1.8);
  gl_FragDepth=edge.r>.992?.001:clamp(.5-.5*depth,.001,.999);
- float touch=(1.-smoothstep(.025,.159,h))*edge.b;
+ float touch=edge.b;
  float margin=(1.-smoothstep(.42,.96,edge.g))*step(.005,edge.g);
  ink.rgb*=1.-.35*touch-.19*margin;
  ink.rgb=mix(ink.rgb,vec3(.267,.313,.069)*ink.a,.235*touch+.225*margin);
@@ -648,21 +686,27 @@ class PastureGL {
     this.coverage=view;
   }
 
-  render(view,wind,now,changed){
-    const gl=this.gl;
-    this.prepareVillage(view,changed);
-    const {u,width,height,px,py}=view;
+  ground(view){
+    const {u,width,height}=view;
     const span=Math.max(width/u+6,2*height/u+7);
     const detail=Math.max(1,Math.min(24,Math.floor(3940/span),Math.floor(Math.sqrt(480000/((width/u+6)*(2*height/u+7))))));
     if(this.sward.step!==detail){
       this.sward=new Sward();
       this.sward.step=detail;
     }
-    const m=this.sward;
-    const update=m.apply(view);
+    this.sward.apply(view);
+    return this.sward;
+  }
+  render(view,wind,now,changed){
+    const gl=this.gl;
+    this.prepareVillage(view,changed);
+    const {u,width,height,px,py}=view;
+    const m=this.ground(view);
+    const update=this.uploaded!==m || this.revision!==m.revision;
     if(update){
       gl.activeTexture(gl.TEXTURE0);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,m.w,m.h,0,gl.RGBA,gl.FLOAT,m.field);
+      this.uploaded=m;this.revision=m.revision;
     }
     gl.activeTexture(gl.TEXTURE1);
     if(wind!==this.wind){
@@ -816,19 +860,22 @@ class Pasture2D {
     return steep;
   }
 
-  plant(view) {
-    const {W, H} = this;
-    const px = view.px * W / view.width, py = view.py * H / view.height;
-    const U = view.u * W / view.width;
+  ground(view) {
     // Share the hills, sunlight, occupied footprints and planted tufts
     // with the GPU renderer. Cap sampling density on distant views.
-    const step = Math.min(24, Math.max(1, Math.floor(Math.sqrt(240000 / ((W/U+6)*(2*H/U+6))))));
+    const step = Math.min(24, Math.max(1, Math.floor(Math.sqrt(240000 / ((view.width/view.u+6)*(2*view.height/view.u+6))))));
     if (this.land?.step !== step) {
       this.land = new Sward();
       this.land.step = step;
     }
-    const land = this.land;
-    land.apply(view);
+    this.land.apply(view);
+    return this.land;
+  }
+  plant(view) {
+    const {W, H} = this;
+    const px = view.px * W / view.width, py = view.py * H / view.height;
+    const U = view.u * W / view.width;
+    const land=this.ground(view),step=land.step;
     const {field, w, h} = land;
     const sample = (x,z) => Math.max(0, Math.min(w-1, Math.floor((x-land.x)*step))) +
       w*Math.max(0, Math.min(h-1, Math.floor((z-land.z)*step)));
@@ -897,7 +944,7 @@ class Pasture2D {
     const scale = Math.min(1, Math.sqrt(this.pixelBudget / (canvas.width * canvas.height)));
     const W = Math.max(1, Math.round(canvas.width * scale));
     const H = Math.max(1, Math.round(canvas.height * scale));
-    const key = [W,H,canvas.width,canvas.height,view.px,view.py,view.u,view.width,view.height,JSON.stringify(view.patches)].join('/');
+    const key = [W,H,canvas.width,canvas.height,view.px,view.py,view.u,view.width,view.height,view.hills,JSON.stringify(view.patches)].join('/');
     if (W !== this.W || H !== this.H) {
       this.W = W;
       this.H = H;

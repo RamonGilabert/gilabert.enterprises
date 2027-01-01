@@ -39,8 +39,6 @@ nav,#tray,#notice{background:rgba(254,254,245,.78);border:1px solid #ffffffb8;bo
 #loading.error{white-space:normal;background:white;pointer-events:auto;width:max-content}
 @keyframes show{from{opacity:0;transform:scale(.92) translateY(12px)}}
 @media(hover:hover){
- .quiet nav{opacity:0}
- #controls:hover nav,nav:focus-within,.opened nav{opacity:1}
  nav button:hover,#actions button:enabled:hover,#palette button:hover{background:#ffffff7d}
  #palette button:hover img{transform:translateY(-3px) scale(1.08)}
 }

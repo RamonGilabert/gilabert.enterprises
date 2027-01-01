@@ -10,7 +10,7 @@ const labels={house:'House',wall:'Wall',path:'Path',trail:'Trail',tree:'Tree',po
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const controls=[], storageKey='meadow.v1.';
 let scene=0, choice='house', flipped=false, hover=-1, dirty=false, ready=false, space=false;
-let breeze, noticeTimer, hintTimer, opened=false;
+let breeze, noticeTimer, opened=false, hills=true;
 const idx=(i,j)=>i>=-pad&&i<n-pad&&j>=-pad&&j<n-pad?(j+pad)*n+i+pad:-1;
 const tiles=Array.from({length:n*n},(_,k)=>{
  const i=k%n-pad,j=Math.floor(k/n)-pad;
@@ -70,16 +70,14 @@ function message(s,ms=1150){
  clearTimeout(noticeTimer);
  noticeTimer=setTimeout(()=>el.classList.remove('visible'),ms);
 }
-function hint(){
- clearTimeout(hintTimer);root.classList.remove('quiet');
- if(!opened)hintTimer=setTimeout(()=>root.classList.add('quiet'),4200);
-}
-function tools(show){
+function tools(show,actions=false){
  opened=show;
+ $('controls').hidden=!show;
  $('tray').hidden=!show;
+ $('actions').hidden=!show||!actions;
  $('tools').setAttribute('aria-expanded',String(show));
  $('tools').querySelector('span').textContent=show?'Close':'Tools';
- root.classList.toggle('opened',show);hint();hover=-1;
+ root.classList.toggle('opened',show);hover=-1;
  if(ready)resize();
 }
 function reveal(){
@@ -143,7 +141,7 @@ function resize(){
    if(!a||id==='grass')continue;
    const anchor=flip?1-a.x:a.x,span=a.w*variation(id,t);
    left=Math.min(left,t.x-span*anchor);right=Math.max(right,t.x+span*(1-anchor));
-   above=Math.max(above,a.a*span*a.ratio-t.y);below=Math.max(below,t.y+(1-a.a)*span*a.ratio);
+   above=Math.max(above,a.a*span*a.ratio-t.y+(id==='tree'&&hills?.22:0));below=Math.max(below,t.y+(1-a.a)*span*a.ratio);
  }
  const cap=opened?Math.max(height*.48,$('tray').getBoundingClientRect().top):height;
  const top=cap*.085,bottom=cap*.90;
@@ -254,15 +252,36 @@ function draw(id,x,y,u,flip=false,alpha=1,extra=0,layer=ctx){
 }
 // Offsets and radii are relative to the object's projected width.
 const shadeLayers={
- tree: [[.142,.076,.36,.138,.18],[.014,.014,.20,.094,.39],[.004,.007,.115,.051,.72]],
+ tree: [[.17,.076,.39,.168,.29],[.018,.014,.227,.103,.43],[.004,.007,.114,.05,.78]],
  house:[[.183,.091,.69,.327,.40],[.016,.012,.575,.285,.58]],
  rock: [[.092,.048,.50,.23,.29],[.018,.011,.423,.168,.51]],
- wall: [[.146,.078,.792,.265,.39],[.008,.018,.715,.196,.53]],
+ wall: [[.107,.047,.93,.296,.25],[.004,.014,.862,.157,.57],[0,.029,.75,.078,.61]],
  grass:[[.056,.022,.48,.204,.15]],
  pond: [[.024,.012,.5,.223,.12]]
 };
 function shadow(id,x,y,u,flip,ctx=base){
  const w=art[id].w*u;
+ // Project the cap or trunk along the incoming sunlight. Samples fan
+ // out with distance from the base, softening only the far edge.
+ if(id==='wall'||id==='tree'){
+  const wall=id==='wall',s=flip?-1:1;
+  ctx.save();ctx.translate(x,y);ctx.scale(u,u);
+  ctx.fillStyle=wall?'rgba(34,37,19,.064)':'rgba(24,35,15,.081)';
+  for(let i=0;i<12;i++){
+   const angle=i*2.4,r=.018*Math.sqrt(i);
+   const dx=(wall?.354:.526)+r*Math.cos(angle),dy=(wall?.129:.209)+.67*r*Math.sin(angle);
+   ctx.beginPath();
+   if(wall){
+    ctx.moveTo(-.26*s,-.125);ctx.lineTo(.26*s,.135);
+    ctx.lineTo(.26*s+dx,.135+dy);ctx.lineTo(-.26*s+dx,-.125+dy);
+   }else{
+    ctx.moveTo(-.071,.016);ctx.lineTo(.052,-.045);
+    ctx.lineTo(dx+.046,dy-.026);ctx.lineTo(dx-.05,dy+.027);
+   }
+   ctx.closePath();ctx.fill();
+  }
+  ctx.restore();
+ }
  for(const [ox,oy,rx,ry,alpha] of shadeLayers[id]||[]){
   ctx.save();
   ctx.translate(x+ox*w,y+oy*w); ctx.scale(w,w*.5);
@@ -299,23 +318,23 @@ function randomStream(seed){
 // Each group is supported by the indicated fork. The airy fringe of
 // each cluster is its own leaf texture, so the gaps open in a breeze.
 const boughs=[
- [.228,.474, .07, [
-  [.111,.48, .042,.139,.091],[.217,.445,.024,.113,.07]]],
- [.429,.348,-.08, [
-  [.479,.501,-.13,.191,.119],[.648,.462,-.138,.181,.093],
-  [.786,.413,-.124,.163,.11],[.883,.25,-.133,.129,.131]]],
- [.378,.329,-.068,[
-  [.653,.166,-.09,.189,.097],[.72,.109,-.04,.105,.066],
-  [.504,.106,-.06,.205,.133],[.362,.126,-.08,.161,.118]]],
- [.228,.398,.026,[
-  [.086,.364,.02,.136,.089],[.168,.286,.018,.146,.108],
-  [.243,.216,-.01,.146,.108]]],
- [.355,.325,.014,[
-  [.303,.283,.068,.142,.082],[.39,.182,.056,.133,.093],
-  [.477,.111,.021,.139,.093],[.519,.218,.051,.148,.109]]],
- [.545,.43,.11,[
-  [.723,.327,.1,.176,.083],[.897,.416,.08,.126,.099],
-  [.812,.391,.133,.149,.085],[.582,.321,.17,.178,.103]]]
+ [.222,.512,.04,[
+  [.082,.52,.048,.123,.078],[.1,.363,.061,.125,.113],[.158,.296,.05,.117,.088]]],
+ [.337,.448,-.082,[
+  [.47,.557,-.139,.164,.09],[.658,.484,-.153,.174,.091],
+  [.758,.344,-.13,.175,.125],[.918,.293,-.11,.117,.087]]],
+ [.501,.351,-.064,[
+  [.732,.191,-.11,.13,.114],[.641,.116,-.062,.149,.114],
+  [.466,.066,-.066,.132,.096],[.334,.108,-.083,.147,.125]]],
+ [.279,.375,.031,[
+  [.195,.199,.023,.147,.091],[.275,.16,.058,.142,.084],
+  [.252,.251,.065,.104,.095],[.379,.173,.073,.115,.078]]],
+ [.415,.315,.048,[
+  [.434,.12,.067,.143,.114],[.56,.202,.051,.131,.112],
+  [.645,.276,.051,.134,.116],[.804,.251,.088,.129,.102]]],
+ [.531,.441,.128,[
+  [.705,.375,.126,.139,.09],[.915,.466,.11,.128,.116],
+  [.813,.507,.139,.148,.096],[.559,.357,.17,.176,.103],[.419,.411,.168,.084,.059]]]
 ];
 // Integrate damped angular motion analytically. Each axis can rebound
 // after the load lifts. Heavy wood takes longer to turn than twigs.
@@ -347,21 +366,15 @@ class Oak {
   this.trees=new Map();
   this.clusters=[];
   const n=image.naturalWidth,h=image.naturalHeight;
+  this.footX=art.tree.x;this.footY=art.tree.a*h/n;
   const bark=this.bark=sheet(n,h),k=bark.getContext('2d');
   k.drawImage(image,0,0);
-  // Restrict the foot to the bark. Its roots disappear into the actual
-  // lawn, which also grows in front of it, at the same world position.
-  const tex=k.getImageData(0,0,n,h),p=tex.data;
-  for(let y=Math.floor(.704*n);y<h;y++){
-   const v=y/n,t=ramp((v-.73)/.12),r=.038+.044*t*t;
-   const center=.265+.028*t;
-   for(let x=Math.floor(.126*n);x<Math.ceil(.506*n);x++){
-    const d=Math.abs((x+.5)/n-center);
-    p[(y*n+x)*4+3]*=ramp((r+.018-d)/.023)*ramp((.857-v-.072*d)/.031);
-   }
-  }
-  k.putImageData(tex,0,0);
-  this.shadow=this.shadeMap();
+  // Keep all exposed roots, then darken the bark nearest the soil.
+  k.globalCompositeOperation='source-atop';
+  const bounce=k.createLinearGradient(0,.675*n,0,.842*n);
+  bounce.addColorStop(0,'rgba(60,68,19,0)');bounce.addColorStop(1,'rgba(44,48,16,.53)');
+  k.fillStyle=bounce;k.fillRect(0,0,n,h);
+  this.shadows=[this.shadeMap(1),this.shadeMap(-1)];
   this.base=sheet(n,h-Math.floor(n*.63));
   const foot=this.base.getContext('2d');
   foot.drawImage(bark,0,-Math.floor(n*.63));
@@ -397,17 +410,17 @@ class Oak {
   }
   this.aspect=h/n;
  }
- shadeMap(){
-  const s=sheet(225,125),c=s.getContext('2d'),rng=randomStream(76);
+ shadeMap(sign){
+  const s=sheet(336,125),c=s.getContext('2d'),rng=randomStream(76);
   // Project overlapping leaf masses toward the ground along the same
   // sun vector used by the grass pass. Smaller gaps let flecks through.
   for(const [,,,list] of boughs)for(const [x,y,z,r,b] of list){
-   const height=(.838-y+.5*z)/.866;
+   const height=(this.footY-y+.5*z)/.866;
    for(let i=0;i<14;i++){
-    const px=x-.293+.76*height+(rng()-.5)*r*1.26;
+    const px=sign*(x-this.footX)+.76*height+(rng()-.5)*r*1.26;
     const py=z*.5+.31*height+(rng()-.5)*b*1.14;
     const w=96*r*(.5+rng()*.61);
-    c.save();c.translate(34+px*128,25+py*128);c.scale(w,w*.56);
+    c.save();c.translate(122+px*128,30+py*128);c.scale(w,w*.56);
     const g=c.createRadialGradient(0,0,0,0,0,1.6);
     g.addColorStop(0,'rgba(26,32,13,.33)');g.addColorStop(.56,'rgba(24,30,12,.135)');g.addColorStop(1,'rgba(30,38,12,0)');
     c.fillStyle=g;c.fillRect(-1.6,-1.6,3.2,3.2);c.restore();
@@ -430,7 +443,7 @@ class Oak {
    const {group}=this.clusters[i],joint=o.joints[i];
    let ax=0,az=0;
    for(const tip of group){
-    const [wx,wz]=windAt(air,x+sign*(tip.x-.293)*w,y+(tip.y-.838)*w);
+    const [wx,wz]=windAt(air,x+sign*(tip.x-this.footX)*w,y+(tip.y-this.footY)*w);
     ax+=sign*wx;az+=wz;
    }
    ax/=group.length;az/=group.length;
@@ -441,27 +454,26 @@ class Oak {
   return o;
  }
  shade(ctx,x,y,w,o,alpha){
-  const rel=o.sign===1?0:-.4;
   ctx.save();
-  ctx.globalAlpha=.34*alpha;
-  ctx.drawImage(this.shadow,x+(-34/128+rel+.078*o.sign*o.trunk.x)*w,
-    y+(-25/128+.041*o.trunk.z)*w,w*225/128,w*125/128);
+  ctx.globalAlpha=alpha;
+  ctx.drawImage(this.shadows[Number(o.sign<0)],x+(-122/128+.078*o.sign*o.trunk.x)*w,
+    y+(-30/128+.041*o.trunk.z)*w,w*336/128,w*125/128);
   ctx.restore();
  }
  draw(ctx,o,w,t,seed){
   const f=o.trunk;
   ctx.save();
   ctx.scale(w,w);
-  ctx.translate(-.29343,-.8387);
+  ctx.translate(-this.footX,-this.footY);
   ctx.drawImage(this.base,0,this.aspect-this.base.height/this.bark.width,1,this.base.height/this.bark.width);
-  ctx.translate(.269,.692);
+  ctx.translate(.238,.684);
   ctx.rotate(.053*f.x);
-  ctx.translate(-.269,-.692);
+  ctx.translate(-.238,-.684);
   ctx.drawImage(this.bark,0,0,1,this.aspect);
   const phase=seed*1.919;
   for(let i=0;i<this.clusters.length;i++){
    const {ax,ay,az,group}=this.clusters[i],joint=o.joints[i];
-   const drift=flex(ax-.269,ay-.692,az,0,.060*f.z);
+   const drift=flex(ax-.238,ay-.684,az,0,.060*f.z);
    const speed=Math.min(1,Math.hypot(joint.x,joint.z));
    for(const tip of group){
     const {x,y,z,r,s,leaf,soft}=tip;
@@ -784,10 +796,14 @@ class Contacts {
   this.c.setTransform(this.d,0,0,this.d,0,0);
   this.c.fillStyle='#ff0000';this.c.fillRect(0,0,w/this.d,h/this.d);
  }
- texture(style,size){
+ texture(style,size,lift){
   const a=art[style],road=style.startsWith('path')||style.startsWith('trail');
   const wall=style.startsWith('wall'),house=style==='house',tree=style==='tree',pool=style==='pond';
-  const key=style+':'+size;
+  if(tree){
+   size=Math.round(size*12)/12;
+   lift=Math.round(lift*64)/64;
+  }
+  const key=style+':'+size+':'+lift;
   if(this.tiles.has(key))return this.tiles.get(key);
   const n=road?160:256,h=Math.round(a.ratio*n);
   const pic=sheet(n,h),c=pic.getContext('2d',{willReadFrequently:true});
@@ -804,27 +820,29 @@ class Contacts {
     const p=(n*j+i)*4;
     if(road){
      const coverage=rgba[p+3]/255;
-     rgba[p]=Math.round(255*(.013+.103*coverage));
+     rgba[p]=Math.round(255*(.008+.064*coverage));
      rgba[p+1]=Math.round(255*coverage);
      rgba[p+2]=0;
      rgba[p+3]=Math.round(255*ramp(coverage*5));
     }else{
      const rise=(foot-j)*a.w*size/(n*.8660254);
-     const offset=tree ? .020 : pool ? .044 : house ? .020 : wall ? .014 : .017;
+     const offset=tree ? .011 : pool ? .044 : house ? .020 : wall ? .008 : .017;
      const altitude=rise+offset+.072*step;
-     rgba[p]=Math.round(255*Math.max(.01,Math.min(1,altitude/.51)));
+     rgba[p]=Math.round(255*Math.max(.006,Math.min(1,(altitude+lift)/.82)));
      rgba[p+1]=0;
-     rgba[p+2]=house||wall?232:pool?78:194;
+     const tint=house||wall?232:pool?78:194;
+     rgba[p+2]=tint*(1-ramp((altitude-.025)/(wall?.177:.134)));
      rgba[p+3]=Math.min(255,rgba[p+3]*2.4);
     }
    }
   }
   c.putImageData(tex,0,0);
+  if(this.tiles.size>=160)this.tiles.delete(this.tiles.keys().next().value);
   this.tiles.set(key,pic);
   return pic;
  }
- stamp(style,x,y,size,sign,extra=0){
-  const a=art[style],c=this.c,im=this.texture(style,size);
+ stamp(style,x,y,size,sign,extra=0,lift=0){
+  const a=art[style],c=this.c,im=this.texture(style,size,lift);
   const w=tileSize()*size*a.w+extra,h=w*a.ratio;
   c.save();c.translate(x,y);c.scale(sign,1);
   c.drawImage(im,-a.x*w,-a.a*h,w,h);
@@ -832,6 +850,7 @@ class Contacts {
  }
 }
 const contacts=new Contacts();
+const elevations=new Float32Array(tiles.length);
 const shadeMat=sheet(1,1),occlusion=shadeMat.getContext("2d");
 
 // Paths and contact shadows stay on the ground. The foreground follows
@@ -886,7 +905,7 @@ function paint(){
   const alpha=target?(choice==='erase' ? .47 : .76):1;
   if(id==='pond')pools++;
   alive.add(seed);
-  actors.push({x,y,id,w,size,style,sign,seed,alpha,target});
+  actors.push({x,y,id,w,size,style,sign,seed,alpha,target,t});
  }
  if(focus&&choice==='grass'){
   const {x,y}=tiles[hover];
@@ -899,13 +918,21 @@ function paint(){
  }
  const skip=actors.length>140?12:actors.length>65?6:actors.length>30?3:1;
  pond.limit=pools>155?44:pools>70?66:pools>30?94:pools>10?130:pools>4?174:442;
+ const view={width,height,dpr,px,py,u,patches,hills,shade:shadeMat,village:layered?map:null,contacts:layered?contacts.canvas:null};
+ const ground=breeze.renderer.ground(view);
+ elevations.fill(0);
  for(const item of actors){
-  const {x,y,id,size,sign,seed}=item;
+  const {x,id,size,sign,seed,t}=item;
+  const lift=id==='tree'?ground.elevation(t.x,2*t.y):0;
+  const flatY=item.y;
+  elevations[t.k]=.8660254*lift;
+  const y=item.y=flatY-u*elevations[t.k];
   if(layered){
-   if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,tiles[seed%(n*n)]),sign);
+   if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,t),sign,0,lift);
+   if(id==='tree')oak.shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.48*item.alpha);
   }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
   if(id==="pond"||id==="tree"||item.verge)flowing=true;
-  if(id&&id!=='grass')shadow(id,x,y,size,sign<0,layered?occlusion:base);
+  if(id&&id!=='grass')shadow(id,x,layered?flatY:y,size,sign<0,layered?occlusion:base);
  }
  if(layered){
   base.save();
@@ -913,7 +940,7 @@ function paint(){
   base.drawImage(shadeMat,0,0,width,height);
   base.restore();
  }
- breeze.view({width,height,dpr,px,py,u,patches,shade:shadeMat,village:layered?map:null,contacts:layered?contacts.canvas:null});
+ breeze.view(view);
 }
 function renderVillage(wind,t,edit){
  if(!edit&&(!flowing||dirty||t-lastPaint<(actors.length>48?1/34:1/64)))return;
@@ -926,7 +953,7 @@ function renderVillage(wind,t,edit){
  for(const p of actors){
   if(p.id!=='tree')continue;
   p.oak=oak.update(p.seed,p.x,p.y,p.w,p.sign,wind,t);
-  oak.shade(ctx,p.x,p.y,p.w,p.oak,p.alpha);
+  oak.shade(ctx,p.x,p.y,p.w,p.oak,p.alpha*(breeze.renderer.gl?.11:.44));
  }
  const poolDPR=Math.min(dpr,pond.limit<442 ? .9 : 1.6);
  for(const p of actors){
@@ -970,7 +997,7 @@ function hit(x,y){
   for(let i=order.length-1;i>=0;i--){
    const t=order[i],c=cells[t.k]; if(!c.id||c.id==='grass')continue;
    const a=art[styleID(c.id,t)];
-   const w=variation(c.id,t)*a.w,fx=(X-t.x)*(c.flip?-1:1)/w+a.x,fy=(Y-t.y)/(w*a.ratio)+a.a;
+   const w=variation(c.id,t)*a.w,fx=(X-t.x)*(c.flip?-1:1)/w+a.x,fy=(Y-t.y+elevations[t.k])/(w*a.ratio)+a.a;
    if(fx<0||fy<0||fx>=1||fy>=1) continue;
    if(!a.alpha||a.alpha[(Math.floor(fy*80)*80+Math.floor(fx*80))*4+3]>48) return t.k;
   }
@@ -1027,7 +1054,6 @@ function strokeTo(p){
 let chord=null, armed=false;
 function arm(){
  armed=true;
- clearTimeout(hintTimer);if(!opened)root.classList.add('quiet');
 }
 map.addEventListener('pointerdown',e=>{
  if(!ready||e.button>1)return;
@@ -1042,8 +1068,14 @@ map.addEventListener('pointerdown',e=>{
   else if(!pan){
    arm();
    if(e.pointerType!=='touch'||e.shiftKey)startStroke();
-   else gesture.timer=setTimeout(startStroke,145);
   }
+  // A stationary touch opens tools without planting a tile. Tap still
+  // places immediately on release, and dragging starts a stroke.
+  if(!pan&&e.pointerType==='touch'&&!e.shiftKey)gesture.timer=setTimeout(()=>{
+   if(!gesture||gesture.moved||pointers.size!==1)return;
+   gesture.moved=true;gesture.sweep=false;breeze.leave();
+   tools(true,opened&&$('actions').hidden);
+  },460);
   chord=null;
  }else{
   clearTimeout(gesture.timer);gesture.brush=null;gesture.moved=true;
@@ -1134,6 +1166,8 @@ document.addEventListener('keydown',e=>{
  }
  if(e.repeat&&!k.startsWith('arrow')&&!['-','+','='].includes(k))return;
  if(k==='t')tools(!opened);
+ else if(k==='a')tools(true,$('actions').hidden);
+ else if(k==='h'){hills=!hills;invalidate();}
  else if(k==='escape'){tools(false);armed=false;hover=-1;map.focus({preventScroll:true});invalidate();}
  else if(k==='0'||(e.code==='Digit0'&&e.shiftKey))cycle(e.shiftKey?-1:1);
  else if(/^[1-6]$/.test(k))selectGroup(Number(k)-1);
@@ -1180,7 +1214,7 @@ async function load(){
  windButton(breeze.paused);
  ready=true; $('loading').remove();root.classList.add('ready');
  window.addEventListener('resize',resize);
- refreshHistory();resize();hint();
+ refreshHistory();resize();tools(false);
 }
 load().catch(error=>{
  console.error(error);
