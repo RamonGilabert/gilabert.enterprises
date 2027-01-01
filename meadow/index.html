@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#93beea">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Meadow">
+<title>Meadow</title>
+<meta name="description" content="Build a little village in the long grass. Press T for tools and 0 to explore another meadow.">
+<link rel="canonical" href="https://gilabert.enterprises/meadow/">
+<meta property="og:site_name" content="Gilabert Enterprises">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Meadow">
+<meta property="og:url" content="https://gilabert.enterprises/meadow/">
+<meta property="og:image" content="https://gilabert.enterprises/meadow/meadow.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Two terracotta cottages and a little pond in a windswept meadow.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="./cross.svg">
+<link rel="preload" href="./art/field.webp" as="image">
+<link rel="stylesheet" href="./meadow.css">
+<script defer src="./pieces.js"></script>
+<script defer src="./breeze.js"></script>
+<script defer src="./meadow.js"></script>
+</head>
+<body>
+<main id="land">
+  <canvas id="ground" aria-hidden="true"></canvas>
+  <canvas id="wind" aria-hidden="true"></canvas>
+  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Click to build, drag to paint. Use T for tools, 1 through 6 to select, R to flip, E to erase, B for background, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
+</main>
+<section id="controls" aria-label="Meadow controls">
+  <div id="tray" hidden>
+    <div id="palette" role="group" aria-label="Building tools"></div>
+    <div id="actions">
+      <button id="undo" title="Undo (⌘ Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M8 5 3 10l5 5M4 10h10a5 5 0 0 1 0 10h-3"/></svg></button>
+      <button id="redo" title="Redo (⇧ ⌘ Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m16 5 5 5-5 5m4-5H10a5 5 0 0 0 0 10h3"/></svg></button>
+      <button id="flip" title="Flip (R)" aria-label="Flip horizontally"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 5v2m0 5v3M8 6v12H2zm8 0v12h6z"/></svg></button>
+      <button id="erase" title="Eraser (E)" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="m3 14 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H7l-4-4a1.5 1.5 0 0 1 0-2Zm4-4 9 8m-4 2h9"/></svg></button>
+      <i></i>
+      <button id="fit" title="Fit to screen (F)" aria-label="Fit to screen"><svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4"/></svg></button>
+      <button id="restore" aria-label="Restore this meadow" title="Restore this meadow"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.3 8.3 0 1 1 .8 6"/></svg></button>
+      <button id="background" title="Change background (B)" aria-label="Change background"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor" stroke="none"/></svg></button>
+    </div>
+  </div>
+  <nav>
+    <button id="tools" aria-expanded="false" aria-controls="tray" title="Show or hide tools (T)"><kbd>T</kbd><svg viewBox="0 0 24 24"><path d="M4 8h9m5 0h2M4 16h2m5 0h9"/><circle cx="15.5" cy="8" r="2.5"/><circle cx="8.5" cy="16" r="2.5"/></svg><span>Tools</span></button>
+    <button id="next" title="Next meadow (0)"><kbd>0</kbd><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8-12 6 6-6 6"/></svg><span>Next meadow</span></button>
+  </nav>
+</section>
+<output id="notice" aria-live="polite"></output>
+<div id="loading" role="status"></div>
+</body>
+</html>
