@@ -309,19 +309,25 @@ class Sward {
     for(let j=0,p=0;j<nz;j++){
       const z=(j+.5)/k+this.z;
       const turn=sin(1.18*z+.8),rift=cos(2.79*z+.72),sag=sin(5.11*z-2.);
+      const bow=sin(.67*z+.3);
       for(let i=0;i<nx;i++,p+=4){
         const x=(i+.5)/k+this.x;
-        const a0=sin(1.73*x+2.51*z+.83*turn+.43*rift+1.2);
-        const a1=cos(2.39*x-1.07*z+1.24*turn+.46*a0);
-        const a2=sin(.78*x+1.39*z+.64*rift+1.43);
-        const ripple=sin(4.5*x+5.31*z+.8*a1+1.2*sag);
+        // Broad folds in the land, with independently oriented patches of
+        // different growth and lean so every ridge isn't a copy of the next.
+        const drift=sin(.83*x-.47*z+.76*bow);
+        const a0=sin(1.63*x+2.21*z+.83*turn+.43*rift+.83*drift+1.2);
+        const a1=cos(2.39*x-1.07*z+1.24*turn+.46*a0+.61*drift);
+        const a2=sin(.78*x+1.39*z+.51*rift+1.43-.73*drift);
+        const patch=sin(1.13*x-.61*z+1.12*turn+.54*a1);
+        const tuft=sin(8.35*x-3.1*z+1.36*rift+.88*a0);
+        const ripple=sin(4.5*x+5.31*z+.8*a1+1.2*sag+.8*bow+.55*patch);
         const swell=.44*a0+.28*a1+.28*a2;
-        const hill=.12+.078*a2+.161*swell+.029*ripple;
+        const hill=.12+.078*a2+.153*swell+.019*ripple;
         const small=.5+.5*sin(9.1*x+5.85*z+a1+2.42*sag);
         a[p]=hill;
-        a[p+1]=.217+.057*swell+.028*ripple+.022*small;
-        a[p+2]=.49+.112*a1+.078*a2-.05*tanh(.23*(x+z))+.054*ripple;
-        a[p+3]=.5+.20*a0+.12*a1+.13*ripple+.06*small;
+        a[p+1]=.225+.043*swell+.021*ripple+.022*small+.019*tuft+.019*patch;
+        a[p+2]=.49+.094*a1+.072*a2-.05*tanh(.23*(x+z))+.039*ripple+.052*patch;
+        a[p+3]=.5+.14*a0+.085*a1+.15*patch+.10*tuft;
       }
     }
     // Broad, sloping ridges with soft shoulders. Pin them to the world
@@ -524,17 +530,17 @@ void main(){
   float ear=0.;
 #else
   float t=float(gl_VertexID/2)*segmentStep;
-  ear=float(abc.z<.0023 && s.g>.145);
+  ear=float(abc.z<.00036+.00145*s.a && s.g>.148);
   grainShape=rnd.z;
   local=vec2(side,t);
 #endif
   float r=rnd.x;
-  float len=s.g*mix(.68+.58*rnd.y,1.34+.46*rnd.y,ear);
+  float len=s.g*mix(.60+.71*rnd.y,1.23+.43*rnd.y,ear);
   vec2 center=project(p,s.r+.47*len);
   vec2 flow=texture(air,screen(center)).rg;
   float flex=1.13+.43*r+.66*len;
-  vec2 curl=vec2(.09+(s.a-.5)*.48,.22*(s.b-.5))+
-            (rnd.zy-.5)*vec2(.52,.65)+flow*flex;
+  vec2 curl=vec2(.084+(s.a-.5)*.59,.27*(s.b-.5))+
+            (rnd.zy-.5)*vec2(.58,.69)+flow*flex;
   float force=max(.0001,length(curl));
   vec2 dir=curl/force;
   float bend=(1.-exp(-1.02*force))*(2.67-.75*ear);
@@ -546,7 +552,8 @@ void main(){
   float h=s.r+chord*cos(a);
   vec2 horizontal=dir*sin(a+halfArc);
   float vertical=cos(a+halfArc);
-  float width=smoothstep(.003,.038,len)*bladeScale*(.67+.69*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
+  // Fine and broad leaves grow side by side, including on the same tuft.
+  float width=smoothstep(.003,.038,len)*bladeScale*(.58+.59*abc.z+.24*rnd.y)*(.77+.23*smoothstep(.09,.23,s.g));
 #ifdef FROM_SUN
   vec2 tangent=horizontal+vec2(.76,.62)*vertical;
   vec2 across=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
@@ -558,8 +565,8 @@ void main(){
   vec2 normal=normalize(vec2(-tangent.y,tangent.x)+vec2(.00001));
   float twist=r*9.+t*(3.9+3.*rnd.z)+.35*bend;
   float fold=.72+.28*cos(twist);
-  width*=fold*(1.-t*(.185+.815*t));
-  if(ear>.5)width=t<.585?.005:.042+r*.019;
+  width*=fold*(1.-t*(.36+.64*t));
+  if(ear>.5)width=t<.585?.0033:.019+r*.019;
   vec2 pos=screen(project(ground,h)+normal*(.5*side*width));
   float distanceToEye=((ground.y*.5+camera.y-camera.w*.5)*1.732+.5*h)/(camera.w+1.8);
   gl_Position=vec4(pos*vec2(2.,-2.)+vec2(-1.,1.),-distanceToEye,1.);
@@ -580,10 +587,13 @@ void main(){
   color*=.945+.095*warm+.062*side*cos(twist);
   color+=vec3(.117,.127,.115)*(t*sheen*sheen)*(.67+.54*sun);
   if(ear>.5){
-    vec3 grain=mix(vec3(.546,.427,.168),vec3(1.,.930,.653),.18+.65*sun+r*.20);
-    color=mix(color+vec3(.17,.12,.03),grain,smoothstep(.41,.79,t));
+    vec3 grain=mix(vec3(.436,.401,.133),vec3(.994,.933,.648),.12+.63*sun+r*.21);
+    color=mix(color+vec3(.08,.066,.02),grain,smoothstep(.43,.86,t));
   }
-  float castShade=mix(under,textureLod(shade,pos,0.).a,t*.5);
+  // The shadow atlas is drawn on the flat ground plane. Follow the
+  // light from the bent tip back to this plane, even on steep banks.
+  vec2 receiver=ground+vec2(.76,.62)*max(0.,h-s.r);
+  float castShade=mix(under,textureLod(shade,screen(project(receiver,0.)),0.).a,t*.78);
   color*=1.-vec3(.78,.732,.66)*castShade*(1.-.19*t);
 #endif
 }`;
@@ -789,19 +799,19 @@ class PastureGL {
     const w=width/u,h=height/u,x=px/u,y=py/u;
     // A regular but jittered planting lattice in the ground plane. Thin
     // evenly at the far zoom levels and keep its seed fixed while panning.
-    const budget=width<900?111000:148000;
-    const levels=Math.max(0,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.025*.025*budget))));
-    const stride=.025*2**(levels*.5);
+    const budget=width<900?175000:192000;
+    const levels=Math.max(-1,Math.ceil(Math.log2((w+1.22)*(2*h+2.7)/(.023*.023*budget))));
+    const stride=.023*2**(levels*.5);
     // At a distance, two or three arcs already resolve the whole blade.
     // Keep the higher tessellation for close inspection.
-    const segments=u<68?2:u<230?3:4;
+    const segments=u<45?2:u<156?3:4;
     const left=Math.floor((-x-.61)/stride),back=Math.floor((-2*y-1.02)/stride);
     const front=Math.ceil((2*(h-y)+1.68)/stride);
     let cols=Math.ceil((w-x+.61)/stride)-left;
     if(cols%3===0)cols++;
     const total=cols*(front-back+1);
     const spanX=w+2,spanZ=h*2+3.4;
-    const step=Math.min(112,1100/Math.max(spanX,spanZ));
+    const step=Math.min(126,1450/Math.max(spanX,spanZ));
     const a=Math.floor((-x-.92)*step/8)*8,b=Math.floor((-2*y-1.22)*step/8)*8;
     const sw=Math.ceil(spanX*step/8)*8,sh=Math.ceil(spanZ*step/8)*8;
     const use=(pg,skip)=>{
@@ -812,7 +822,7 @@ class PastureGL {
       gl.uniform4f(pg.solar,a/step,b/step,sw/step,sh/step);
       gl.uniform4f(pg.sow,left,front,cols,stride);
       gl.uniform1f(pg.stride,skip);
-      gl.uniform1f(pg.bladeScale,Math.min(.064,.0106*Math.pow(stride/.023,1.21)));
+      gl.uniform1f(pg.bladeScale,Math.min(.042,.0106*Math.pow(stride/.023,1.12)));
       if(skip===1)gl.uniform1f(pg.segmentStep,1/segments);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,skip===1?2*(segments+1):6,Math.ceil(total/skip));
     };
@@ -1182,7 +1192,8 @@ window.MeadowBreeze = class MeadowBreeze {
     if(this.renderer.gl){
       // Retain the same plant locations on slower GPUs. Reduce only the
       // backing resolution after a sustained run of expensive frames.
-      this.slow=dt>24&&dt<180?Math.min(14,(this.slow||0)+1):Math.max(0,(this.slow||0)-1);
+      this.slow=!edit&&!this.lastEdit&&dt>24&&dt<180?Math.min(14,(this.slow||0)+1):Math.max(0,(this.slow||0)-1);
+      this.lastEdit=edit;
       if(this.slow>=12 && this.budget>820000){
         this.budget=Math.max(820000,Math.floor(this.canvas.width*this.canvas.height*.7));
         this.slow=0;

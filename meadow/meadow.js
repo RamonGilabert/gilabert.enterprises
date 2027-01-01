@@ -296,7 +296,7 @@ function draw(id,x,y,u,flip=false,alpha=1,extra=0,layer=ctx){
 }
 // Offsets and radii are relative to the object's projected width.
 const shadeLayers={
- tree: [[.17,.076,.39,.168,.29],[.018,.014,.227,.103,.43],[.004,.007,.114,.05,.78]],
+ tree: [[.16,.061,.34,.159,.17],[.018,.014,.198,.091,.34],[.004,.007,.098,.044,.72]],
  house:[[.183,.091,.69,.327,.40],[.016,.012,.575,.285,.58]],
  rock: [[.092,.048,.50,.23,.29],[.018,.011,.423,.168,.51]],
  wall: [[.107,.047,.93,.296,.25],[.004,.014,.862,.157,.57],[0,.029,.75,.078,.61]],
@@ -310,7 +310,7 @@ function shadow(id,x,y,u,flip,ctx=base){
  if(id==='wall'||id==='tree'){
   const wall=id==='wall',s=flip?-1:1;
   ctx.save();ctx.translate(x,y);ctx.scale(u,u);
-  ctx.fillStyle=wall?'rgba(34,37,19,.064)':'rgba(24,35,15,.081)';
+  ctx.fillStyle=wall?'rgba(34,37,19,.064)':'rgba(24,35,15,.049)';
   for(let i=0;i<12;i++){
    const angle=i*2.4,r=.018*Math.sqrt(i);
    const dx=(wall?.354:.526)+r*Math.cos(angle),dy=(wall?.129:.209)+.67*r*Math.sin(angle);
@@ -361,32 +361,23 @@ function randomStream(seed){
 // width and given depths to match the 30 degree orthographic camera.
 // Each group is supported by the indicated fork. The airy fringe of
 // each cluster is its own leaf texture, so the gaps open in a breeze.
+// Each pivot follows a visible fork. Coordinates are fractions of image
+// width, including y, so the two species can have different aspect ratios.
 const boughs=[
- [.222,.512,.04,[
-  [.082,.52,.048,.123,.078],[.1,.363,.061,.125,.113],[.158,.296,.05,.117,.088]]],
- [.337,.448,-.082,[
-  [.47,.557,-.139,.164,.09],[.658,.484,-.153,.174,.091],
-  [.758,.344,-.13,.175,.125],[.918,.293,-.11,.117,.087]]],
- [.501,.351,-.064,[
-  [.732,.191,-.11,.13,.114],[.641,.116,-.062,.149,.114],
-  [.466,.066,-.066,.132,.096],[.334,.108,-.083,.147,.125]]],
- [.279,.375,.031,[
-  [.195,.199,.023,.147,.091],[.275,.16,.058,.142,.084],
-  [.252,.251,.065,.104,.095],[.379,.173,.073,.115,.078]]],
- [.415,.315,.048,[
-  [.434,.12,.067,.143,.114],[.56,.202,.051,.131,.112],
-  [.645,.276,.051,.134,.116],[.804,.251,.088,.129,.102]]],
- [.531,.441,.128,[
-  [.705,.375,.126,.139,.09],[.915,.466,.11,.128,.116],
-  [.813,.507,.139,.148,.096],[.559,.357,.17,.176,.103],[.419,.411,.168,.084,.059]]]
+ [.297,.681,.068,[[.088,.659,.065,.12,.102],[.171,.728,.06,.122,.107],[.122,.482,.072,.153,.13],[.212,.527,.052,.138,.109]]],
+ [.401,.637,-.11,[[.59,.698,-.113,.14,.096],[.777,.615,-.13,.149,.105],[.937,.576,-.071,.093,.116],[.863,.453,-.09,.15,.101]]],
+ [.444,.428,-.074,[[.887,.353,-.092,.115,.102],[.757,.257,-.124,.101,.138],[.63,.209,-.07,.147,.122],[.467,.142,-.09,.115,.086]]],
+ [.317,.43,.025,[[.105,.284,.049,.099,.105],[.179,.214,.041,.117,.098],[.263,.141,.039,.103,.098],[.34,.125,.06,.114,.087]]],
+ [.321,.483,.133,[[.314,.313,.145,.154,.136],[.46,.283,.109,.124,.145],[.489,.462,.143,.123,.098]]],
+ [.504,.49,.09,[[.646,.376,.102,.154,.108],[.68,.508,.131,.15,.109],[.54,.591,.128,.102,.111]]]
 ];
 const mapleBoughs=[
- [.332,.642,.06,[[.123,.619,.07,.119,.102],[.096,.475,.041,.132,.112],[.228,.575,.094,.127,.107]]],
- [.413,.554,-.11,[[.536,.614,-.142,.171,.093],[.68,.637,-.114,.137,.116],[.83,.513,-.087,.159,.101]]],
- [.568,.308,-.06,[[.693,.165,-.07,.16,.109],[.575,.094,-.056,.131,.117],[.425,.202,-.043,.146,.107]]],
- [.308,.424,.028,[[.139,.286,.028,.142,.121],[.217,.192,.056,.117,.119],[.327,.13,.023,.116,.104]]],
- [.439,.421,.072,[[.339,.336,.054,.116,.114],[.479,.316,.082,.125,.11],[.606,.226,.079,.147,.115]]],
- [.56,.426,.106,[[.633,.411,.136,.114,.105],[.787,.315,.122,.153,.086],[.916,.382,.09,.113,.079],[.784,.519,.08,.125,.101]]]
+ [.339,.757,-.043,[[.144,.752,-.013,.094,.096],[.25,.778,-.06,.083,.109],[.11,.567,.012,.1,.118],[.204,.486,.023,.106,.136]]],
+ [.39,.718,-.089,[[.553,.691,-.1,.116,.095],[.657,.774,-.105,.133,.097],[.805,.585,-.116,.144,.101]]],
+ [.542,.466,-.035,[[.797,.205,-.064,.097,.135],[.721,.119,-.041,.109,.121],[.561,.193,-.077,.116,.111],[.675,.251,-.091,.128,.115]]],
+ [.324,.528,.054,[[.177,.349,.034,.124,.099],[.297,.284,.063,.095,.121],[.4,.346,.041,.106,.096]]],
+ [.401,.559,.097,[[.298,.442,.113,.129,.12],[.435,.454,.089,.107,.107],[.503,.295,.103,.104,.11]]],
+ [.498,.556,.084,[[.629,.433,.106,.14,.087],[.807,.418,.081,.093,.059],[.673,.594,.128,.148,.092],[.486,.616,.09,.122,.069]]]
 ];
 // Integrate damped angular motion analytically. Each axis can rebound
 // after the load lifts. Heavy wood takes longer to turn than twigs.
@@ -421,32 +412,15 @@ class Tree {
   this.clusters=[];
   const n=image.naturalWidth,h=image.naturalHeight;
   this.footX=a.x;this.footY=a.a*h/n;
-  // The fine leaves average to a single grey value at village scale.
-  // Use the meadow's upper-left sun and a cooler shaded underside
-  // before separating branches, so highlights move with the leaves.
-  const foliage=sheet(n,h),light=foliage.getContext('2d');
-  light.drawImage(image,0,0);
-  const crown=light.getImageData(0,0,n,h),rgb=crown.data;
-  for(let y=0,k=0;y<h;y++)for(let x=0;x<n;x++,k+=4){
-   if(!rgb[k+3])continue;
-   // Preserve fine leaf silhouettes as subpixel colours mix with the field.
-   // Sunlit edges take on meadow-gold, inner foliage receives cool skylight.
-   const sun=ramp(1.08-1.7*y/h-.47*x/n);
-   const leaf=ramp((rgb[k+1]-rgb[k]+10)/18)*ramp((.82-y/h)*6);
-   const energy=.73+.69*sun;
-   rgb[k]=(rgb[k]*1.16-15)*energy*(1-.20*leaf)+sun*10;
-   rgb[k+1]=(rgb[k+1]*1.14-16)*energy;
-   rgb[k+2]=(rgb[k+2]*1.06-8)*(.72+.23*sun)+leaf*5;
-   const a=rgb[k+3]/255;
-   rgb[k+3]=255*(1-(1-a)*(1-a)*(1-a));
-  }
-  light.putImageData(crown,0,0);
+  // Keep the dappled light and antialiased silhouette of each bough.
+  // Only the lowest bark picks up reflected grass colour.
+  const foliage=image;
   const bark=this.bark=sheet(n,h),k=bark.getContext('2d');
   k.drawImage(foliage,0,0);
   // Keep all exposed roots, then darken the bark nearest the soil.
   k.globalCompositeOperation='source-atop';
   const bounce=k.createLinearGradient(0,(this.footY-.14)*n,0,this.footY*n);
-  bounce.addColorStop(0,'rgba(60,68,19,0)');bounce.addColorStop(1,'rgba(44,48,16,.53)');
+  bounce.addColorStop(0,'rgba(60,68,19,0)');bounce.addColorStop(1,'rgba(44,48,16,.27)');
   k.fillStyle=bounce;k.fillRect(0,0,n,h);
   this.shadows=[this.shadeMap(1),this.shadeMap(-1)];
   this.base=sheet(n,h-Math.floor(n*(py-.041)));
@@ -486,7 +460,7 @@ class Tree {
     const inner=k.createRadialGradient(0,0,.12,0,0,.49);
     inner.addColorStop(0,'black');inner.addColorStop(1,'#0000');
     k.fillStyle=inner;k.fillRect(-1,-1,2,2);k.restore();
-    group.push({x,y,z,r,s,leaf,small:small(leaf),phase:rng()*Math.PI*2,soft:.048+rng()*.036});
+    group.push({x,y,z,r,s,leaf,small:small(leaf),phase:rng()*Math.PI*2,soft:.043+rng()*.027});
    }
    this.clusters.push({ax,ay,az,group});
   }
@@ -562,7 +536,7 @@ class Tree {
    for(const tip of group){
     const {x,y,z,r,s,leaf,soft}=tip;
     const wave=phase+tip.phase+t*(3.2+soft*17);
-    const flutter= Math.sin(wave)*(.003+speed*.02)+Math.sin(wave*2.47)*(.002+speed*.009);
+    const flutter=Math.sin(wave)*(.002+speed*.012)+Math.sin(wave*2.47)*(.001+speed*.007);
     const [a,b]=flex(x-ax,y-ay,z-az,soft*joint.x+flutter,soft*joint.z+.36*flutter);
     ctx.save();
     ctx.translate(x+drift[0]+a,y+drift[1]+b);
@@ -1033,7 +1007,7 @@ function paint(){
   const y=item.y=flatY-u*elevations[t.k];
   if(layered){
    if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,t),sign,0,lift);
-   if(id==='tree')trees[item.style].shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.50*item.alpha);
+   if(id==='tree')trees[item.style].shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.43*item.alpha);
   }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
   if(id==="pond"||id==="tree"||item.verge)flowing=true;
   if(id&&id!=='grass')shadow(id,x,layered?flatY:y,size,sign<0,layered?occlusion:base);
@@ -1453,7 +1427,7 @@ async function load(){
  }));
  makePalette();
  breeze=new window.MeadowBreeze($('wind'));
- trees={tree:new Tree(art.tree,boughs,.2434,.715),maple:new Tree(art.maple,mapleBoughs,.3369,.8054)};
+ trees={tree:new Tree(art.tree,boughs,.307,.87),maple:new Tree(art.maple,mapleBoughs,.295,1.005)};
  pond=new PondSurface();
  breeze.onFrame=renderVillage;
  breeze.editPending=()=>dirty;
