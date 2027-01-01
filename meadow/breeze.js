@@ -280,6 +280,22 @@ class Sward {
     const p=4*((j|0)*w+(i|0)),q=p+4*w,s=i%1,t=j%1;
     return (field[p]*(1-s)+field[p+4]*s)*(1-t)+(field[q]*(1-s)+field[q+4]*s)*t;
   }
+  // Project onto the surface at pointer-down. Later dabs in a stroke
+  // shouldn't slide downhill as earlier dabs raise the ground.
+  brushSurface(){
+    const frozen={x:this.x,z:this.z,w:this.w,h:this.h,step:this.step,field:this.field.slice()};
+    const height=this.elevation.bind(frozen);
+    return (x,y)=>{
+      const z0=2*y+.115;
+      let front=1.75;
+      for(let dz=1.75;dz>=-.5;dz-=.07){
+        const dist=dz-1.73205*height(x,z0+dz);
+        if(dist<=0)return z0+dz+.07*(-dist)/(front-dist);
+        front=dist;
+      }
+      return z0;
+    };
+  }
   fit(view) {
     const {px,py,u,width,height}=view, k=this.step;
     const loX=Math.floor(-px/u)-1,hiX=Math.ceil((width-px)/u)+1;
@@ -339,7 +355,7 @@ class Sward {
     if(!resized&&this.patches===patches&&view.hills===this.hills)return false;
     this.patches=patches;
     this.hills=view.hills;
-    const key=String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)).join('/');
+    const key=String(view.hills)+patches.map(t=>t.id+','+t.x+','+t.y+','+Number(t.flip)+','+(t.weight||0)).join('/');
     if(!resized&&this.key===key)return false;
     this.key=key;
     this.revision++;
@@ -347,17 +363,17 @@ class Sward {
     depth.fill(1);rough.fill(0);understory.fill(1);
     // Trim blades in occupied areas, and let the surrounding vegetation
     // grow gradually back to full length. No diamond-shaped cutouts.
-    for(const {id,x,y,flip} of patches){
+    for(const {id,x,y,flip,weight,links} of patches){
       const cx=(x-this.x)*step-.5,cy=(2*y-this.z)*step-.5;
       let r=1.04,calm=.20;
-      if(id==='grass'){r=.82;}
+      if(id==='grass'){r=weight?.42:.82;}
       if(id==='wall'){r=.72;calm=.125;}
       if(id==='house'){r=.98;calm=.58;}
       if(id==='tree'){r=.61;}
       if(id==='pond'){r=1.35;calm=.53;}
-      if(id==='path'||id==='trail'){r=.79;calm=.14;}
+      if(id==='path'||id==='trail'){r=.86;calm=id==='trail'?.165:.197;}
       if(id==='rock'){r=.64;calm=.26;}
-      const span=Math.ceil(r*step);
+      const span=Math.ceil((r+(links?.26:0))*step);
       const x0=Math.max(0,Math.floor(cx-span)),x1=Math.min(w-1,Math.ceil(cx+span));
       const y0=Math.max(0,Math.floor(cy-span)),y1=Math.min(h-1,Math.ceil(cy+span));
       for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
@@ -371,8 +387,15 @@ class Sward {
           understory[k]=Math.min(understory[k],height+(1-height)*t*t*(3-2*t));
         }else if(id==='grass'){
           const fall=Math.max(0,1-d*d/(r*r));
-          rough[k]=Math.max(rough[k],fall*fall);
+          rough[k]=weight?Math.min(1.78,rough[k]+weight*fall*fall):Math.max(rough[k],fall*fall);
         }else{
+          // Grade the trail along its centreline through to the next
+          // plot, including bends. A ridge can't rise between two dabs.
+          if(links){
+            const a=(dx+dz)*.707107,b=(dx-dz)*.707107;
+            if(links&10)d=Math.min(d,Math.hypot(b,a-Math.max(links&8?-.354:0,Math.min(links&2?.354:0,a))));
+            if(links&5)d=Math.min(d,Math.hypot(a,b-Math.max(links&4?-.354:0,Math.min(links&1?.354:0,b))));
+          }
           if(id==='wall')d=Math.hypot(Math.max(0,Math.abs(dx+(flip?-dz:dz))*.707-.33),Math.abs(dx+(flip?dz:-dz))*.707);
           if(id==='house')d=Math.abs(dx)+Math.abs(dz);
           const t=Math.min(1,Math.max(0,(d-calm)/(r-calm)));
@@ -561,6 +584,10 @@ void main(){
  gl_FragDepth=edge.r>.992?.001:clamp(.5-.5*depth,.001,.999);
  float touch=edge.b;
  float margin=(1.-smoothstep(.42,.96,edge.g))*step(.005,edge.g);
+ // Soft diffuse skylight keeps ceramic, bark and masonry in the same
+ // light as the field. Work in premultiplied color at fine leaf edges.
+ float tone=dot(ink.rgb,vec3(.299,.587,.114));
+ ink.rgb=mix(ink.rgb,vec3(tone),.119)*.94+vec3(.026,.03,.019)*ink.a;
  ink.rgb*=1.-.35*touch-.19*margin;
  ink.rgb=mix(ink.rgb,vec3(.267,.313,.069)*ink.a,.235*touch+.225*margin);
  pixel=ink;

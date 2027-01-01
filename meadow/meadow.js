@@ -9,8 +9,8 @@ const groups=[['house'],['wall'],['path','trail'],['tree'],['pond'],['grass','ro
 const labels={house:'House',wall:'Wall',path:'Path',trail:'Trail',tree:'Tree',pond:'Pond',grass:'Grass',rock:'Rock',erase:'Eraser'};
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const controls=[], storageKey='meadow.v1.';
-let scene=0, choice='house', flipped=false, hover=-1, dirty=false, ready=false, space=false;
-let breeze, noticeTimer, opened=false, hills=true;
+let scene=0, choice='grass', flipped=false, hover=-1, dirty=false, ready=false, space=false;
+let breeze, noticeTimer, opened=false, hills=true, keyboardCursor=false;
 const idx=(i,j)=>i>=-pad&&i<n-pad&&j>=-pad&&j<n-pad?(j+pad)*n+i+pad:-1;
 const tiles=Array.from({length:n*n},(_,k)=>{
  const i=k%n-pad,j=Math.floor(k/n)-pad;
@@ -20,15 +20,20 @@ const order=tiles.slice().sort((a,b)=>a.y-b.y||a.x-b.x);
 const empty=()=>tiles.map(()=>plotCell(null,'erase',false));
 function village(layout){
  const board=empty();
- for(const [id,i,j,f] of layout){
-   if(idx(i,j)>=0 && Object.hasOwn(labels,id)) board[idx(i,j)]=plotCell(null,id,!!f);
+ for(const [id,i,j,f,stamps] of layout){
+   if(idx(i,j)<0||!Object.hasOwn(labels,id))continue;
+   const cell=board[idx(i,j)]=plotCell(null,id,f===1||f===true);
+   if(id==='wall'&&f>1&&f<=15)cell.bend=f;
+   if(stamps?.length)cell.stamps=stamps;
  }
  return board;
 }
 function readBoard(item,index){
  try {
    const layout=JSON.parse(localStorage.getItem(storageKey+index));
-   if(Array.isArray(layout)&&layout.length<=n*n&&layout.every(row=>Array.isArray(row)&&row.length===4&&
+   if(Array.isArray(layout)&&layout.length<=n*n&&layout.every(row=>Array.isArray(row)&&
+       (row.length===4||(row.length===5&&Array.isArray(row[4])&&row[4].length<=100&&
+        row[4].every(v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))))&&
        Object.hasOwn(labels,row[0])&&Number.isInteger(row[1])&&Number.isInteger(row[2])&&idx(row[1],row[2])>=0)) return village(layout);
  }catch{}
  return village(item.layout);
@@ -41,7 +46,12 @@ function persist(){
    const data=[];
    for(const {i,j,k} of tiles){
      const c=cells[k];
-     if(c.id||c.path)data.push([c.id||(c.trail?'trail':'path'),i,j,Number(c.flip)]);
+     if(!c.id&&!c.path)continue;
+     // Orientation 0/1 retains the original saves. A turn stores its
+     // connected sides in the same slot, in roadDirs order.
+     const row=[c.id||(c.trail?'trail':'path'),i,j,c.bend||Number(c.flip)];
+     if(c.stamps?.length)row.push(c.stamps);
+     data.push(row);
    }
    localStorage.setItem(storageKey+scene,JSON.stringify(data));
  }catch{} // Private browsing still keeps independent boards in memory.
@@ -77,8 +87,10 @@ function tools(show,actions=false){
  $('actions').hidden=!show||!actions;
  $('tools').setAttribute('aria-expanded',String(show));
  $('tools').querySelector('span').textContent=show?'Close':'Tools';
+ // Controls float above the scene. Opening, closing, and expanding the
+ // palette must leave even a panned, magnified camera alone.
  root.classList.toggle('opened',show);hover=-1;
- if(ready)resize();
+ if(keyboardCursor){keyboardCursor=false;invalidate();}
 }
 function reveal(){
  if(reduced.matches)return;
@@ -118,11 +130,14 @@ function invalidate(){
  if(!dirty&&ready){dirty=true;requestAnimationFrame(paint);}
 }
 function styleID(id,t,state=cells){
+ // Stable species per plot, including after undo or reload.
+ if(id==='tree')return ((t.i*13+t.j*7+t.i*t.j*3)%5+5)%5>=3?'maple':'tree';
  if(id!=='wall')return id;
+ if(state[t.k].bend)return turnStyle(state[t.k].bend);
  const f=state[t.k].flip;
  const joins=d=>{
    const other=state[idx(t.i+(f?0:d),t.j+(f?d:0))];
-   return other?.id==='wall' && other.flip===f;
+   return other?.id==='wall' && (other.bend ? !!(other.bend&(f?(d>0?1:4):(d>0?8:2))) : other.flip===f);
  };
  const before=joins(-1),after=joins(1);
  return before?(after?'wallFill':'wallEnd'):(after?'wallStart':'wall');
@@ -143,8 +158,7 @@ function resize(){
    left=Math.min(left,t.x-span*anchor);right=Math.max(right,t.x+span*(1-anchor));
    above=Math.max(above,a.a*span*a.ratio-t.y+(id==='tree'&&hills?.22:0));below=Math.max(below,t.y+(1-a.a)*span*a.ratio);
  }
- const cap=opened?Math.max(height*.48,$('tray').getBoundingClientRect().top):height;
- const top=cap*.085,bottom=cap*.90;
+ const top=height*.085,bottom=height*.90;
  const span=Math.max(width<620?6.1:7.25,right-left+.58);
  unit=Math.max(5,Math.min(width/span,(bottom-top)/(above+below)));
  centerX=width*.5-(right+left)*unit*.5;
@@ -180,12 +194,12 @@ function updatePalette(){
 }
 function select(id){
  if(!ready||pointers.size)return;
- arm();choice=id;flipped=false;updatePalette();invalidate();
+ arm();chosen=true;choice=id;flipped=false;updatePalette();invalidate();
  if(!opened)message(labels[choice],770);
 }
 function selectGroup(i){
  const options=groups[i];
- const index=(options.indexOf(choice)+1)%options.length;
+ const index=chosen?(options.indexOf(choice)+1)%options.length:0;
  select(options[index]);
  if(options.length>1 && opened && !index)message('Select again for '+labels[options[1]].toLowerCase());
 }
@@ -211,6 +225,12 @@ function plotCell(c,tool=choice,flip=flipped){
 }
 function place(k,brush=null){
  if(k<0||!ready) return;
+ if(!brush&&choice==='grass'){
+  const t=tiles[k],b={next:cells.slice(),visited:new Set(),carry:0,surface:()=>2*t.y};
+  paintGrass(b,{x:centerX+dx+t.x*tileSize(),y:centerY+dy+t.y*tileSize()},true);
+  if(b.changed)commit(b.next);
+  return;
+ }
  const prev=brush?brush.next[k]:cells[k],c=plotCell(prev,brush?.tool,brush?.flip);
  if(prev.id===c.id && prev.flip===c.flip && prev.path===c.path && prev.trail===c.trail) return;
  if(brush){brush.next[k]=c; brush.changed=true; invalidate();return;}
@@ -218,18 +238,41 @@ function place(k,brush=null){
  commit(next);
 }
 const roadDirs=[[0,-1],[1,0],[0,1],[-1,0]];
-function pathID(t,state){
- const base=state[t.k].trail?'trail':'path';
- if(!art[base+'0']) return base;
+// Assemble true half-length masonry returns, back legs first. Keeping
+// each cap at full scale also keeps the stone courses lined up at bends.
+function turnStyle(mask){
+ const key='wallTurn'+mask;
+ if(art[key])return key;
+ const u=850,half=265,h=822,axis=604;
+ const image=sheet(half*2,h),out=image.getContext('2d');
+ for(const dir of [3,0,1,2]){
+  if(!(mask&(1<<dir)))continue;
+  const front=dir===1||dir===2,side=front?1:-1;
+  const a=front?art.wallStart:art.wallEnd;
+  const w=u*a.w,dy=w*a.ratio;
+  const wing=sheet(half+40,h),c=wing.getContext('2d');
+  c.drawImage(a.image,(front?40:half)+side*u*.225-a.x*w,axis+side*u*.1125-a.a*dy,w,dy);
+  out.save();out.translate(half,0);
+  if(dir===0||dir===2)out.scale(-1,1);
+  out.drawImage(wing,front?-40:-half,0);out.restore();
+ }
+ const alpha=sheet(80,80).getContext('2d');alpha.drawImage(image,0,0,80,80);
+ art[key]={image,w:2*half/u,ratio:h/(2*half),x:.5,a:axis/h,alpha:alpha.getImageData(0,0,80,80).data};
+ return key;
+}
+function roadLinks(t,state){
  let mask=0;
  for(let b=0;b<4;b++){
   const [di,dj]=roadDirs[b];
   const adj=idx(t.i+di,t.j+dj);
   const next=state[adj];
-const threshold=next?.id==='house' && (next.flip?b===3:b===0);
-if(next?.path||threshold) mask|=1<<b;
-
+  const threshold=next?.id==='house' && (next.flip?b===3:b===0);
+  if(next?.path||threshold)mask|=1<<b;
  }
+ return mask;
+}
+function pathID(t,state,mask=roadLinks(t,state)){
+ const base=state[t.k].trail?'trail':'path';
  return art[base+mask]?base+mask:base;
 }
 function diamond(x,y,w){
@@ -336,6 +379,14 @@ const boughs=[
   [.705,.375,.126,.139,.09],[.915,.466,.11,.128,.116],
   [.813,.507,.139,.148,.096],[.559,.357,.17,.176,.103],[.419,.411,.168,.084,.059]]]
 ];
+const mapleBoughs=[
+ [.332,.642,.06,[[.123,.619,.07,.119,.102],[.096,.475,.041,.132,.112],[.228,.575,.094,.127,.107]]],
+ [.413,.554,-.11,[[.536,.614,-.142,.171,.093],[.68,.637,-.114,.137,.116],[.83,.513,-.087,.159,.101]]],
+ [.568,.308,-.06,[[.693,.165,-.07,.16,.109],[.575,.094,-.056,.131,.117],[.425,.202,-.043,.146,.107]]],
+ [.308,.424,.028,[[.139,.286,.028,.142,.121],[.217,.192,.056,.117,.119],[.327,.13,.023,.116,.104]]],
+ [.439,.421,.072,[[.339,.336,.054,.116,.114],[.479,.316,.082,.125,.11],[.606,.226,.079,.147,.115]]],
+ [.56,.426,.106,[[.633,.411,.136,.114,.105],[.787,.315,.122,.153,.086],[.916,.382,.09,.113,.079],[.784,.519,.08,.125,.101]]]
+];
 // Integrate damped angular motion analytically. Each axis can rebound
 // after the load lifts. Heavy wood takes longer to turn than twigs.
 class Joint {
@@ -361,40 +412,57 @@ function flex(dx,dy,dz,x,z){
  const t=along*c+h*s,up=h*c-along*s;
  return [nx*t,.5*nz*t-.8660254*up];
 }
-class Oak {
- constructor(image){
+class Tree {
+ constructor(a,joints,px,py){
+  const image=a.image;
+  this.px=px;this.py=py;this.boughs=joints;
   this.trees=new Map();
   this.clusters=[];
   const n=image.naturalWidth,h=image.naturalHeight;
-  this.footX=art.tree.x;this.footY=art.tree.a*h/n;
+  this.footX=a.x;this.footY=a.a*h/n;
+  // The fine leaves average to a single grey value at village scale.
+  // Use the meadow's upper-left sun and a cooler shaded underside
+  // before separating branches, so highlights move with the leaves.
+  const foliage=sheet(n,h),light=foliage.getContext('2d');
+  light.drawImage(image,0,0);
+  const crown=light.getImageData(0,0,n,h),rgb=crown.data;
+  for(let y=0,k=0;y<h;y++)for(let x=0;x<n;x++,k+=4){
+   if(!rgb[k+3])continue;
+   const sun=ramp(1.22-1.64*y/h-.46*x/n);
+   const energy=.952+sun*.46;
+   rgb[k]=(rgb[k]*1.16-18)*energy;
+   rgb[k+1]=(rgb[k+1]*1.15-13)*energy;
+   rgb[k+2]=(rgb[k+2]*1.10-9)*(.96+sun*.30);
+  }
+  light.putImageData(crown,0,0);
   const bark=this.bark=sheet(n,h),k=bark.getContext('2d');
-  k.drawImage(image,0,0);
+  k.drawImage(foliage,0,0);
   // Keep all exposed roots, then darken the bark nearest the soil.
   k.globalCompositeOperation='source-atop';
-  const bounce=k.createLinearGradient(0,.675*n,0,.842*n);
+  const bounce=k.createLinearGradient(0,(this.footY-.14)*n,0,this.footY*n);
   bounce.addColorStop(0,'rgba(60,68,19,0)');bounce.addColorStop(1,'rgba(44,48,16,.53)');
   k.fillStyle=bounce;k.fillRect(0,0,n,h);
   this.shadows=[this.shadeMap(1),this.shadeMap(-1)];
-  this.base=sheet(n,h-Math.floor(n*.63));
+  this.base=sheet(n,h-Math.floor(n*(py-.041)));
   const foot=this.base.getContext('2d');
-  foot.drawImage(bark,0,-Math.floor(n*.63));
+  foot.drawImage(bark,0,-Math.floor(n*(py-.041)));
   foot.globalCompositeOperation='destination-in';
   let g=foot.createLinearGradient(0,0,0,.045*n);
   g.addColorStop(0,'#0000');g.addColorStop(1,'black');
   foot.fillStyle=g;foot.fillRect(0,0,n,h);
   k.globalCompositeOperation='destination-in';
-  g=k.createLinearGradient(0,n*.685,0,n*.73);
+  g=k.createLinearGradient(0,n*(py+.004),0,n*(py+.046));
   g.addColorStop(0,'black');g.addColorStop(1,'#0000');
   k.fillStyle=g;k.fillRect(0,0,n,h);
   k.globalCompositeOperation='destination-out';
   // Build the cluster atlas once. Overlap the inner twig ends so that
   // the silhouettes stay full even as neighbouring boughs separate.
   const rng=randomStream(90);
-  for(const [ax,ay,az,sprays] of boughs){
+  for(const [ax,ay,az,sprays] of this.boughs){
    const group=[];
    for(const [x,y,z,r,s] of sprays){
     const leaf=sheet(2*r*n,2*s*n),c=leaf.getContext('2d');
-    c.drawImage(image,(r-x)*n,(s-y)*n);
+    c.drawImage(foliage,(r-x)*n,(s-y)*n);
     c.globalCompositeOperation='destination-in';
     c.scale(r*n,s*n);
     const fade=c.createRadialGradient(1,1,.52,1,1,1);
@@ -404,7 +472,7 @@ class Oak {
     const inner=k.createRadialGradient(0,0,.24,0,0,.685);
     inner.addColorStop(0,'black');inner.addColorStop(1,'#0000');
     k.fillStyle=inner;k.fillRect(-1,-1,2,2);k.restore();
-    group.push({x,y,z,r,s,leaf,phase:rng()*Math.PI*2,soft:.072+rng()*.044});
+    group.push({x,y,z,r,s,leaf,phase:rng()*Math.PI*2,soft:.048+rng()*.036});
    }
    this.clusters.push({ax,ay,az,group});
   }
@@ -414,7 +482,7 @@ class Oak {
   const s=sheet(336,125),c=s.getContext('2d'),rng=randomStream(76);
   // Project overlapping leaf masses toward the ground along the same
   // sun vector used by the grass pass. Smaller gaps let flecks through.
-  for(const [,,,list] of boughs)for(const [x,y,z,r,b] of list){
+  for(const [,,,list] of this.boughs)for(const [x,y,z,r,b] of list){
    const height=(this.footY-y+.5*z)/.866;
    for(let i=0;i<14;i++){
     const px=sign*(x-this.footX)+.76*height+(rng()-.5)*r*1.26;
@@ -432,7 +500,7 @@ class Oak {
   let o=this.trees.get(seed);
   if(!o||o.sign!==sign||time<o.time){
 
-   o={sign,trunk:new Joint(6.85,5.1),joints:boughs.map((_,i)=>new Joint(9+i*.91,6+.5*i)),time:time-1};
+   o={sign,trunk:new Joint(6.85,5.1),joints:this.boughs.map((_,i)=>new Joint(9+i*.91,6+.5*i)),time:time-1};
    this.trees.set(seed,o);
   }
   const dt=time-o.time;
@@ -466,14 +534,14 @@ class Oak {
   ctx.scale(w,w);
   ctx.translate(-this.footX,-this.footY);
   ctx.drawImage(this.base,0,this.aspect-this.base.height/this.bark.width,1,this.base.height/this.bark.width);
-  ctx.translate(.238,.684);
+  ctx.translate(this.px,this.py);
   ctx.rotate(.053*f.x);
-  ctx.translate(-.238,-.684);
+  ctx.translate(-this.px,-this.py);
   ctx.drawImage(this.bark,0,0,1,this.aspect);
   const phase=seed*1.919;
   for(let i=0;i<this.clusters.length;i++){
    const {ax,ay,az,group}=this.clusters[i],joint=o.joints[i];
-   const drift=flex(ax-.238,ay-.684,az,0,.060*f.z);
+   const drift=flex(ax-this.px,ay-this.py,az,0,.060*f.z);
    const speed=Math.min(1,Math.hypot(joint.x,joint.z));
    for(const tip of group){
     const {x,y,z,r,s,leaf,soft}=tip;
@@ -482,7 +550,7 @@ class Oak {
     const [a,b]=flex(x-ax,y-ay,z-az,soft*joint.x+flutter,soft*joint.z+.36*flutter);
     ctx.save();
     ctx.translate(x+drift[0]+a,y+drift[1]+b);
-    ctx.rotate(.055*joint.x+.097*joint.z+flutter*1.35);
+    ctx.rotate(.042*joint.x+.061*joint.z+flutter*1.35);
     ctx.drawImage(leaf,-r,-s,r*2,s*2);
     ctx.restore();
    }
@@ -798,7 +866,7 @@ class Contacts {
  }
  texture(style,size,lift){
   const a=art[style],road=style.startsWith('path')||style.startsWith('trail');
-  const wall=style.startsWith('wall'),house=style==='house',tree=style==='tree',pool=style==='pond';
+  const wall=style.startsWith('wall'),house=style==='house',tree=style==='tree'||style==='maple',pool=style==='pond';
   if(tree){
    size=Math.round(size*12)/12;
    lift=Math.round(lift*64)/64;
@@ -855,7 +923,7 @@ const shadeMat=sheet(1,1),occlusion=shadeMat.getContext("2d");
 
 // Paths and contact shadows stay on the ground. The foreground follows
 // the air simulation and the original back-to-front drawing order.
-let oak,pond,actors=[],flowing=false,lastPaint=-1;
+let trees,pond,actors=[],flowing=false,lastPaint=-1;
 const floor=$('lanes'),base=floor.getContext('2d');
 function paint(){
  dirty=false;
@@ -866,9 +934,8 @@ function paint(){
  base.clearRect(0,0,width,height);
  base.imageSmoothingEnabled=true;base.imageSmoothingQuality='high';
  const u=tileSize(),px=centerX+dx,py=centerY+dy;
- const focus=hover>=0 && !pointers.size;
- const state=gesture?.brush?.next||(focus?cells.slice():cells);
- if(focus && choice!=='erase') state[hover]=plotCell(cells[hover]);
+ const focus=keyboardCursor&&hover>=0&&!pointers.size;
+ const state=gesture?.brush?.next||cells;
  const layered=!!breeze.renderer.gl;
  root.classList.toggle("layered",layered);
  if(layered){
@@ -884,36 +951,34 @@ function paint(){
  const patches=[],alive=new Set();
  let pools=0;
  actors=[];flowing=false;
- const planted=gesture?.brush?.next||cells;
  for(const t of order){
-  const c=planted[t.k];
-  if(c.id||c.path)patches.push({x:t.x,y:t.y,id:c.id||(c.trail?'trail':'path'),flip:c.flip});
-  if(!c.id&&!c.path&&t.k!==hover)continue;
+  const c=state[t.k];
+  if(c.stamps)for(const [x,z,weight] of c.stamps)patches.push({x,y:z*.5,id:'grass',flip:false,weight});
+  const links=c.path?roadLinks(t,state):0;
+  if((c.id&&!(c.id==='grass'&&c.stamps))||c.path)patches.push({x:t.x,y:t.y,id:c.id||(c.trail?'trail':'path'),flip:c.flip,links});
+  if(c.bend)patches.push({x:t.x,y:t.y,id:'wall',flip:true});
+  if(!c.id&&!c.path&&!(focus&&t.k===hover))continue;
   const x=px+t.x*u,y=py+t.y*u;
   if(x<-2.4*u||x>width+2.4*u||y<-u*1.15||y>height+2*u)continue;
   const a=state[t.k],id=a.id;
   const target=focus&&t.k===hover;
   if(a.path){
-   const key=pathID(t,state),extra=art.path0?Math.max(1.4,2.2/dpr):2;
+   const key=pathID(t,state,links),extra=art.path0?Math.max(1.4,2.2/dpr):2;
    draw(key,x,y,u,false,1,extra,base);
    if(layered)contacts.stamp(key,x,y,1,1,extra);
   }
   if((!id||id==='grass')&&!target)continue;
-  const size=u*variation(id,t),w=id?size*art[id].w:0;
   const style=styleID(id,t,state),sign=a.flip?-1:1;
+  const size=u*variation(id,t),w=id?size*art[style].w:0;
   const seed=t.k+scene*n*n;
-  const alpha=target?(choice==='erase' ? .47 : .76):1;
+  const alpha=1;
   if(id==='pond')pools++;
   alive.add(seed);
   actors.push({x,y,id,w,size,style,sign,seed,alpha,target,t});
  }
- if(focus&&choice==='grass'){
-  const {x,y}=tiles[hover];
-  patches.push({x,y,id:'grass',flip:flipped});
- }
  // Remove only the objects that left the view. Dense groves retain
  // all of their spring history, even at the widest camera setting.
- for(const cache of [oak.trees,pond.states]){
+ for(const cache of [trees.tree.trees,trees.maple.trees,pond.states]){
   for(const key of cache.keys())if(!alive.has(key))cache.delete(key);
  }
  const skip=actors.length>140?12:actors.length>65?6:actors.length>30?3:1;
@@ -929,7 +994,7 @@ function paint(){
   const y=item.y=flatY-u*elevations[t.k];
   if(layered){
    if(id&&id!=='grass')contacts.stamp(item.style,x,y,variation(id,t),sign,0,lift);
-   if(id==='tree')oak.shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.48*item.alpha);
+   if(id==='tree')trees[item.style].shade(occlusion,x,flatY,item.w,{sign,trunk:{x:0,z:0}},.355*item.alpha);
   }else if(["tree","rock","wall","house"].includes(id))item.verge=new Verge(id,seed,sign<0,skip);
   if(id==="pond"||id==="tree"||item.verge)flowing=true;
   if(id&&id!=='grass')shadow(id,x,layered?flatY:y,size,sign<0,layered?occlusion:base);
@@ -952,8 +1017,8 @@ function renderVillage(wind,t,edit){
  const u=tileSize();
  for(const p of actors){
   if(p.id!=='tree')continue;
-  p.oak=oak.update(p.seed,p.x,p.y,p.w,p.sign,wind,t);
-  oak.shade(ctx,p.x,p.y,p.w,p.oak,p.alpha*(breeze.renderer.gl?.11:.44));
+  p.motion=trees[p.style].update(p.seed,p.x,p.y,p.w,p.sign,wind,t);
+  trees[p.style].shade(ctx,p.x,p.y,p.w,p.motion,p.alpha*(breeze.renderer.gl?.11:.44));
  }
  const poolDPR=Math.min(dpr,pond.limit<442 ? .9 : 1.6);
  for(const p of actors){
@@ -966,7 +1031,7 @@ function renderVillage(wind,t,edit){
   if(!id||id==='grass')continue;
   if(id==='tree'){
    ctx.save();ctx.globalAlpha=alpha;ctx.translate(x,y);ctx.scale(sign,1);
-   oak.draw(ctx,p.oak,w,t,seed);
+   trees[style].draw(ctx,p.motion,w,t,seed);
    ctx.restore();
   }else{
    draw(style,x,y,size,sign<0,alpha);
@@ -1014,17 +1079,88 @@ function point(e){ return {x:e.clientX,y:e.clientY}; }
 function startStroke(){
  if(!gesture||gesture.moved||pointers.size!==1) return;
  gesture.moved=true;
- gesture.brush={tool:choice,flip:flipped,next:cells.slice(),visited:new Set(),point:gesture.start,last:-1};
+ gesture.brush={tool:choice,flip:flipped,next:cells.slice(),visited:new Set(),point:gesture.start,last:-1,links:new Map()};
  map.classList.add('placing');
+ if(choice==='grass'){
+  const b=gesture.brush;
+  b.surface=breeze.renderer.ground(breeze.scene).brushSurface();
+  b.carry=0;
+ }
  strokeTo(gesture.start);
 }
-function strokeTo(p){
+
+// Grass strokes are sampled in meadow coordinates at a constant spacing,
+// independent of zoom, frame rate or the number of events from a stylus.
+// Each plot owns its part of the stroke for erasing and undo.
+function paintGrass(b,p,end){
+ const u=tileSize(),x=(p.x-centerX-dx)/u,y=(p.y-centerY-dy)/u,z=b.surface(x,y);
+ function stamp(x,z,strength){
+  const k=idx(Math.round(z+x+4),Math.round(z-x+4));
+  if(k<0)return;
+  let c=b.next[k];
+  if(!b.visited.has(k)){
+   b.visited.add(k);
+   const base=c.id||c.path?c:plotCell(null,'grass',false);
+   c=b.next[k]={...base,stamps:(c.stamps||[]).slice()};
+   // Keep an existing, hand-planted tuft under the new pass.
+   if(c.id==='grass'&&!c.stamps.length&&cells[k].id==='grass'){
+    c.stamps.push([tiles[k].x,tiles[k].y*2,1]);
+   }
+  }
+  const samples=c.stamps;
+  let at=-1,best=Infinity;
+  for(let i=0;i<samples.length;i++){
+   const v=samples[i],d=(x-v[0])**2+(z-v[1])**2;
+   if(d<best){best=d;at=i;}
+  }
+  if(best<.0064||samples.length>=96){
+   const [a,d,w]=samples[at];
+   samples[at]=[a,d,Math.min(1.78,Math.round((w+strength)*100)/100)];
+  }else samples.push([Math.round(x*128)/128,Math.round(z*128)/128,strength]);
+  b.changed=true;invalidate();
+ }
+ if(!b.tip){
+  stamp(x,z,.96);
+ }else{
+  const vx=x-b.tip.x,vz=z-b.tip.z,len=Math.hypot(vx,vz),spacing=.14;
+  for(let s=spacing-b.carry;s<=len&&len>0;s+=spacing){
+   stamp(b.tip.x+vx*s/len,b.tip.z+vz*s/len,.39);
+  }
+  b.carry=(b.carry+len)%spacing;
+  if(end&&b.carry>.052)stamp(x,z,.32);
+ }
+ b.tip={x,z};b.point=p;
+}
+function strokeTo(p,end=false){
  const b=gesture.brush,deltaX=p.x-b.point.x,deltaY=p.y-b.point.y;
+ if(b.tool==='grass'){
+  // Trace the terrain between input events too. A straight chord in
+  // world space would otherwise cut across a crest on fast swipes.
+  const start=b.point;
+  const hops=Math.ceil(Math.hypot(deltaX,2*deltaY)/(.05*tileSize()));
+  for(let s=1;s<hops;s++)paintGrass(b,{x:start.x+deltaX*s/hops,y:start.y+deltaY*s/hops},false);
+  paintGrass(b,p,end);return;
+ }
  const count=Math.max(1,Math.ceil(Math.hypot(deltaX,deltaY)/(tileSize()*.1)));
  function dab(k){
-  if(k>=0&&!b.visited.has(k)){b.visited.add(k);place(k,b);}
+  if(k<0||k===b.last)return;
+  if(!b.visited.has(k)){b.visited.add(k);place(k,b);}
+  if(b.tool==='wall'&&!gesture.straight&&b.last>=0){
+   const a=tiles[b.last],t=tiles[k];
+   const d=t.i>a.i?1:t.i<a.i?3:t.j>a.j?2:0;
+   function link(at,edge){
+    const mask=(b.links.get(at)||0)|(1<<edge);
+    b.links.set(at,mask);
+    const turn=(mask&5)&&(mask&10);
+    const cell=plotCell(null,'wall',!turn&&!!(mask&5));
+    if(turn)cell.bend=mask;
+    b.next[at]=cell;b.changed=true;
+   }
+   link(b.last,d);link(k,(d+2)%4);invalidate();
+  }
+  b.last=k;
  }
- if(b.tool==='wall'){
+ if(b.tool==='wall'&&gesture.straight){
   // A drag follows a single isometric axis, with an exact, reversible endpoint.
   if(b.origin===undefined) b.origin=hit(gesture.start.x,gesture.start.y);
   if(b.origin<0) b.origin=hit(p.x,p.y);
@@ -1033,7 +1169,7 @@ function strokeTo(p){
   const i=2*Y+X+4,j=2*Y-X+4;
   const offset=b.flip?j-t.j:i-t.i;
   const steps=Math.min(n-1,Math.abs(Math.round(offset)));
-  b.next=cells.slice(); b.visited.clear(); b.changed=false;
+  b.next=cells.slice(); b.visited.clear(); b.changed=false;b.last=-1;
   for(let s=0;s<=steps;s++){
    const d=Math.sign(offset)*s;
    dab(idx(t.i+(b.flip?0:d),t.j+(b.flip?d:0)));
@@ -1043,7 +1179,7 @@ function strokeTo(p){
  for(let i=1;i<=count;i++){
   const k=hit(b.point.x+deltaX*i/count,b.point.y+deltaY*i/count);
   if(k===b.last)continue;
-  if((b.tool==='trail'||b.tool==='path')&&k>=0&&b.last>=0){
+  if((b.tool==='trail'||b.tool==='path'||b.tool==='wall')&&k>=0&&b.last>=0){
    const t=tiles[k],prev=tiles[b.last];
    if(t.i!==prev.i&&t.j!==prev.j) dab(idx(t.i,prev.j));
   }
@@ -1051,19 +1187,19 @@ function strokeTo(p){
  }
  b.point=p;
 }
-let chord=null, armed=false;
+let chord=null, armed=false, windOnly=false, chosen=false;
 function arm(){
- armed=true;
+ armed=true;windOnly=false;
 }
 map.addEventListener('pointerdown',e=>{
  if(!ready||e.button>1)return;
  if(e.isTrusted)map.setPointerCapture(e.pointerId);
  const p=point(e);
- pointers.set(e.pointerId,p);hover=-1;
+ pointers.set(e.pointerId,p);hover=-1;keyboardCursor=false;
  if(pointers.size===1){
   const pan=e.button===1||space||hit(p.x,p.y)<0;
-  const sweep=!pan&&!armed&&!opened;
-  gesture={start:p,dx,dy,moved:pan,pan,sweep};
+  const sweep=!pan&&windOnly&&!opened;
+  gesture={start:p,dx,dy,moved:pan,pan,sweep,straight:e.shiftKey};
   if(sweep)breeze.air(p.x,p.y);
   else if(!pan){
    arm();
@@ -1097,19 +1233,27 @@ map.addEventListener('pointermove',e=>{
      dx+=next.x-pinch.x;dy+=next.y-pinch.y;constrain();invalidate();
    }
    pinch=next;
-  }else if(gesture?.brush)strokeTo(p);
+  }else if(gesture?.brush){
+   for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
+   strokeTo(p);
+  }
   else if(gesture){
    const dX=p.x-gesture.start.x,dY=p.y-gesture.start.y;
    if(gesture.pan){
     map.classList.add('drag');dx=gesture.dx+dX;dy=gesture.dy+dY;constrain();invalidate();
    }else if(!gesture.moved&&Math.hypot(dX,dY)>5){
     if(gesture.sweep)gesture.moved=true;
-    else{clearTimeout(gesture.timer);startStroke();strokeTo(p);}
+    else{
+     clearTimeout(gesture.timer);startStroke();
+     for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
+     strokeTo(p);
+    }
    }
   }
  }else if(!pointers.size&&e.pointerType!=='touch'){
-   const k=armed&&!space?hit(p.x,p.y):-1;
-   if(hover!==k){hover=k;invalidate();}
+   // Track Delete's target silently. Only arrow navigation needs a marker.
+   hover=armed&&!space?hit(p.x,p.y):-1;
+   if(keyboardCursor){keyboardCursor=false;invalidate();}
  }
  if(!pointers.size||gesture?.brush||(gesture?.sweep&&pointers.size===1))breeze.air(p.x,p.y);
 });
@@ -1118,12 +1262,14 @@ function release(e){
  if(!pointers.has(e.pointerId))return;
  const up=e.type==='pointerup';
  if(!up)chord=null;
+ // A fast touch can begin and end between two animation frames.
+ if(up&&pointers.size===1&&gesture&&!gesture.moved&&!gesture.sweep)startStroke();
  pointers.delete(e.pointerId);
  if(!pointers.size){
   clearTimeout(gesture?.timer);
   if(up && gesture){
    if(gesture.brush){
-    strokeTo(point(e));
+    strokeTo(point(e),true);
     if(gesture.brush.changed)commit(gesture.brush.next);
    }else if(!gesture.moved){
     const moved=Math.hypot(e.clientX-gesture.start.x,e.clientY-gesture.start.y);
@@ -1168,7 +1314,7 @@ document.addEventListener('keydown',e=>{
  if(k==='t')tools(!opened);
  else if(k==='a')tools(true,$('actions').hidden);
  else if(k==='h'){hills=!hills;invalidate();}
- else if(k==='escape'){tools(false);armed=false;hover=-1;map.focus({preventScroll:true});invalidate();}
+ else if(k==='escape'){tools(false);armed=chosen=false;windOnly=true;hover=-1;map.focus({preventScroll:true});invalidate();}
  else if(k==='0'||(e.code==='Digit0'&&e.shiftKey))cycle(e.shiftKey?-1:1);
  else if(/^[1-6]$/.test(k))selectGroup(Number(k)-1);
  else if(k==='r')flip();
@@ -1180,7 +1326,7 @@ document.addEventListener('keydown',e=>{
  else if(k===' '&&e.target.tagName!=='BUTTON'){
   space=true;hover=-1;map.classList.add('pan');invalidate();
  }else if(k.startsWith('arrow')){
-  map.focus({preventScroll:true});arm();
+  map.focus({preventScroll:true});arm();keyboardCursor=true;
   const t=tiles[hover]||tiles[idx(4,4)],i=t.i+Number(k==='arrowright')-Number(k==='arrowleft');
   const j=t.j+Number(k==='arrowdown')-Number(k==='arrowup');
   const next=idx(i,j);hover=next===-1?t.k:next;invalidate();
@@ -1207,7 +1353,7 @@ async function load(){
  }));
  makePalette();
  breeze=new window.MeadowBreeze($('wind'));
- oak=new Oak(art.tree.image);
+ trees={tree:new Tree(art.tree,boughs,.2434,.715),maple:new Tree(art.maple,mapleBoughs,.3369,.8054)};
  pond=new PondSurface();
  breeze.onFrame=renderVillage;
  breeze.onPause=windButton;

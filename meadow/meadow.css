@@ -14,7 +14,7 @@ button:disabled{opacity:.28;cursor:default}
 button:enabled:active{transform:scale(.94)}
 button:focus-visible{outline:2px solid #36505a;outline-offset:-1px}
 button svg{display:block;width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-#controls{position:fixed;left:50%;bottom:var(--base);transform:translateX(-50%);display:grid;justify-items:center;row-gap:8px;pointer-events:none;width:min(484px,calc(100vw - 22px))}
+#controls{position:fixed;z-index:3;left:50%;bottom:var(--base);transform:translateX(-50%);display:grid;justify-items:center;row-gap:8px;pointer-events:none;width:min(484px,calc(100vw - 22px))}
 #controls>*{pointer-events:auto}
 [hidden]{display:none!important}
 nav{display:flex;gap:4px;align-items:center;border-radius:24px;opacity:.93;transition:opacity .36s}
