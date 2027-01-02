@@ -7,6 +7,7 @@ body{font:500 13px/1.2 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,s
 .ready #land,.ready #controls{opacity:1}
 #wind,#lanes{pointer-events:none}
 #map{cursor:url("./cross.svg") 11 11,crosshair;outline:0}
+#map.remove{cursor:url("./remove.svg") 11 11,crosshair}
 #map.drag{cursor:grabbing}
 #map.pan{cursor:grab}
 button{color:inherit;font:inherit;letter-spacing:inherit;margin:0;display:flex;align-items:center;justify-content:center;cursor:pointer;background:transparent;appearance:none;border:0;padding:0;touch-action:manipulation;transition:background .2s,opacity .18s,transform .24s var(--ease)}
@@ -33,6 +34,8 @@ nav,#tray,#notice{background:rgba(254,254,245,.78);border:1px solid #ffffffb8;bo
 #actions{display:flex;align-items:center;justify-content:center;gap:clamp(1px,1.3vw,10px);padding-top:4px}
 #actions button{width:clamp(36px,10vw,44px);height:39px;border-radius:50px}
 #actions button[aria-pressed=true],#tools[aria-expanded=true]{background:#ffffffaf}
+#erase[aria-pressed=true]{background:#ffede1;color:#963d22;box-shadow:inset 0 0 0 1px #b2461a30}
+#erase[aria-pressed=true] kbd{border-color:#963d2270}
 #actions i{height:15px;border-left:1px solid #26424826;margin:0 4px}
 #notice,#loading{position:fixed;top:max(20px,env(safe-area-inset-top));left:50%;transform:translate(-50%,-8px);padding:10px 16px;z-index:4;border-radius:30px;opacity:0;transition:transform .34s var(--ease),opacity .22s;max-width:95vw;pointer-events:none;text-align:center;white-space:nowrap}
 #notice.visible,#loading.error{opacity:1;transform:translate(-50%,0)}
@@ -43,8 +46,8 @@ nav,#tray,#notice{background:rgba(254,254,245,.78);border:1px solid #ffffffb8;bo
  #palette button:hover img{transform:translateY(-3px) scale(1.08)}
 }
 @media(pointer:coarse),(max-width:540px){
- nav{opacity:1;gap:8px}
- nav button{padding:0 15px;height:42px}
+ nav{opacity:1;gap:3px}
+ nav button{padding:0 clamp(6px,2.8vw,15px);height:42px}
  nav svg{display:block;width:16px;height:16px}
  nav kbd{display:none}
  #palette span{font-size:11px}
@@ -53,6 +56,7 @@ nav,#tray,#notice{background:rgba(254,254,245,.78);border:1px solid #ffffffb8;bo
  #palette button{border-radius:17px}
  #actions button{height:42px}
 }
+@media(max-width:355px){nav button{font-size:12px;gap:4px;padding:0 6px}}
 @media(max-height:550px){:root{--base:4px}#controls{row-gap:2px}#palette img{height:34px}#palette button{gap:2px;padding:2px 0 5px}#tray{padding:5px}#actions button,nav button{height:32px}#actions{padding-top:2px}}
 @media(prefers-reduced-motion:reduce){*,#land,#controls,#palette img{transition:none!important;animation:none!important}}
 #palette strong{font-weight:inherit}

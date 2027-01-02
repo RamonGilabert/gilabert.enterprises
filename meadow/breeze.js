@@ -299,8 +299,8 @@ class Sward {
     };
     return (x,y)=>{
       const z0=2*y+.115;
-      let front=1.75;
-      for(let dz=1.75;dz>=-.5;dz-=.07){
+      let front=3.32;
+      for(let dz=3.32;dz>=-.5;dz-=.07){
         const dist=dz-1.73205*height(x,z0+dz);
         if(dist<=0)return z0+dz+.07*(-dist)/(front-dist);
         front=dist;
@@ -333,6 +333,7 @@ class Sward {
         if(old.x0<old.x1&&old.z0<old.z1){
           this.base.copyWithin(to*4,from*4);
           this.field.copyWithin(to*4,from*4);
+          this.coat.copyWithin(to*4,from*4);
           this.depth.copyWithin(to,from);
           this.rough.copyWithin(to,from);
         }else old=null;
@@ -341,10 +342,12 @@ class Sward {
         const count=(this.w=w*k)*(this.h=h*k);
         this.base=new Float32Array(count*4);
         this.field=new Float32Array(count*4);
+        this.coat=new Uint8Array(count*4);
+        this.sculpt=new Float32Array(count);
         this.depth=new Float32Array(count);
         this.rough=new Float32Array(count);
         this.understory=new Float32Array(count);
-        this.snapshot=null;
+        this.snapshot=null;this.bankDistance=null;
       }
       this.x=x;this.z=z;
       if(!old){
@@ -426,10 +429,12 @@ class Sward {
     if(!bands.length&&same)return false;
     for(const band of bands)this.grow(band);
     let regions=bands;
+    const verge=!!(view.patches.ink?.material||view.patches.ink?.walls.length);
     if(!same){
-      const local=!bands.length&&this.hills===view.hills&&view.prior===this.patches&&view.dirt;
+      const local=(!this.verge||verge)&&!bands.length&&this.hills===view.hills&&view.prior===this.patches&&view.dirt;
       regions=[local||this.bounds];
     }
+    this.verge=verge;
     this.patches=view.patches;
     this.hills=view.hills;
     this.revision++;
@@ -437,8 +442,46 @@ class Sward {
     for(const area of regions)this.grade(area);
     return true;
   }
+  // Limit the slope at a cut into a high hill. The ground must descend
+  // gradually to a pool or lane even where two dabs meet at a tight bend.
+  banks(left,right,back,front){
+    const {w,step:k,coat,bounds}=this;
+    const dist=this.bankDistance??=new Uint8Array(this.w*this.h);
+    const pad=Math.ceil(1.44*k);
+    const x0=Math.max((bounds.x0-this.x)*k,left-pad),x1=Math.min((bounds.x1-this.x)*k-1,right+pad);
+    const z0=Math.max((bounds.z0-this.z)*k,back-pad),z1=Math.min((bounds.z1-this.z)*k-1,front+pad);
+    // Orthogonal and diagonal costs approximate Euclidean distance in
+    // units of one sixth of a ground sample. Only the nearby band matters.
+    for(let j=z0;j<=z1;j++)for(let i=x0,p=j*w+i;i<=x1;i++,p++){
+      const b=p*4;
+      let d=(coat[b]>111||coat[b+1]>111||coat[b+2]>111||coat[b+3]>126)?0:255;
+      if(i>x0)d=Math.min(d,dist[p-1]+6);
+      if(j>z0){
+        d=Math.min(d,dist[p-w]+6);
+        if(i>x0)d=Math.min(d,dist[p-w-1]+8);
+        if(i<x1)d=Math.min(d,dist[p-w+1]+8);
+      }
+      dist[p]=d;
+    }
+    for(let j=z1;j>=z0;j--)for(let i=x1,p=j*w+i;i>=x0;i--,p--){
+      let d=dist[p];
+      if(i<x1)d=Math.min(d,dist[p+1]+6);
+      if(j<z1){
+        d=Math.min(d,dist[p+w]+6);
+        if(i>x0)d=Math.min(d,dist[p+w-1]+8);
+        if(i<x1)d=Math.min(d,dist[p+w+1]+8);
+      }
+      dist[p]=d;
+    }
+    return dist;
+  }
   grade(area){
-    const {base,field,depth,rough,understory,w,h,step,patches,bounds}=this;
+    const {base,field,depth,rough,understory,sculpt,coat,w,h,step,patches,bounds}=this;
+    const ink=patches.ink;
+    const verge=ink?.material||ink?.walls.length;
+    // Foreground blades can otherwise project all the way across a track.
+    // Include the strip they occupy whenever the track behind them changes.
+    if(verge)area={x0:area.x0-1.33,x1:area.x1+1.33,z0:area.z0-1.33,z1:area.z1+1.9};
     let left=Math.max((bounds.x0-this.x)*step,Math.floor((area.x0-this.x)*step));
     let right=Math.min((bounds.x1-this.x)*step-1,Math.ceil((area.x1-this.x)*step)-1);
     let back=Math.max((bounds.z0-this.z)*step,Math.floor((area.z0-this.z)*step));
@@ -447,6 +490,7 @@ class Sward {
     for(let j=back;j<=front;j++){
       const i=j*w+left,end=j*w+right+1;
       depth.fill(1,i,end);rough.fill(0,i,end);understory.fill(1,i,end);
+      sculpt.fill(0,i,end);coat.fill(0,i*4,end*4);
     }
     // Trim blades in occupied areas, and let the surrounding vegetation
     // grow gradually back to full length. No diamond-shaped cutouts.
@@ -503,14 +547,48 @@ class Sward {
         }
       }
     }
+    if(ink?.blocks.size)ink.fill(this,left,right,back,front);
+    if(ink?.walls.length)ink.wallsAt(this,left,right,back,front);
+    const banks=verge?this.banks(left,right,back,front):null;
     const roll=this.hills===false ? .08 : 1;
     for(let j=back;j<=front;j++)for(let k=j*w+left;k<=j*w+right;k++){
-      const b=4*k,d=depth[k],g=rough[k];
+      const b=4*k,d=depth[k],g=rough[k],rise=sculpt[k];
       // Grade just the built footprints. Leave the undulating surface
       // uninterrupted under a tree, even where a grove meets a slope.
-      field[b]=roll*(base[b]+.103*g)*d*(.84+.16*d);
-      field[b+1]=understory[k]*(base[b+1]*(.285+.715*d*d)+.153*g*(.11+.89*d));
-      field[b+3]=base[b+3]+.08*g;
+      field[b]=(roll*(base[b]+.103*g)+1.04*rise)*d*(.84+.16*d);
+      if(banks&&banks[k]<step*8.34){
+        const gap=banks[k]/(6*step),limit=.022+gap*(.738+.39*gap);
+        field[b]=Math.min(field[b],limit);
+      }
+      field[b+1]=understory[k]*(base[b+1]*(.285+.715*d*d)+(.153*g+.13*rise)*(.11+.89*d));
+      field[b+3]=base[b+3]+.08*g+.057*rise;
+    }
+    if(verge){
+      for(let i=left;i<=right;i++){
+        let path=-Infinity,wall=-Infinity;
+        for(let j=Math.max((bounds.z0-this.z)*step,back-Math.ceil(step*1.85));j<=front;j++){
+          const b=4*(j*w+i);
+          if(coat[b]>142||coat[b+1]>117||coat[b+2]>117)path=j;
+          if(coat[b+3]>121)wall=j;
+          if(j<back)continue;
+          const dist=Math.min((j-path)/step,(j-wall)/step+.50);
+          // Golden grass grows right up to the water. Its roots stay on
+          // the bank while individual tips lean out over the reflection.
+          const wet=coat[b],fringe=wet>24&&wet<151?
+            Math.min(1,(wet-24)/49,(151-wet)/33):0;
+          if(fringe){
+            field[b+1]+=fringe*(.075+.067*base[b+3]);
+            field[b+3]+=.225*fringe;
+          }
+          if(dist>1.85)continue;
+          const limit=.037+dist*(.51+.10*dist)+.113*fringe;
+          const height=field[b]+field[b+1];
+          if(height>limit){
+            const f=limit/height;
+            field[b]*=f;field[b+1]*=f;
+          }
+        }
+      }
     }
     // Surface normals need one extra row of neighbouring samples.
     left=Math.max(0,left-1);right=Math.min(w-1,right+1);
@@ -520,7 +598,7 @@ class Sward {
       const a=(field[k+(i===w-1?0:4)]-field[k-(i===0?0:4)])*.5*step;
       const b=(field[k+(j===h-1?0:4*w)]-field[k-(j===0?0:4*w)])*.5*step;
       const normal=(.81*a+.59*b)/Math.sqrt(1+a*a+b*b);
-      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.52*normal+.038*rough[k>>2]-.069*(1-depth[k>>2])));
+      field[k+2]=Math.max(.09,Math.min(.94,base[k+2]+.52*normal+.038*rough[k>>2]-.069*(1-depth[k>>2])-.00245*coat[k+3]));
     }
     return true;
   }
@@ -765,7 +843,7 @@ class PastureGL {
       }
       for(const shader of shaders)gl.deleteShader(shader);
       gl.useProgram(p);
-      for(const [i,name] of ['surface','air','canopy','contacts','image','shade','profile','maple','mapleMask'].entries()){
+      for(const [i,name] of ['surface','air','canopy','contacts','image','shade','profile','maple','mapleMask','paintMap'].entries()){
         const loc=gl.getUniformLocation(p,name);
         if(loc!==null)gl.uniform1i(loc,i);
       }
@@ -779,7 +857,7 @@ class PastureGL {
     this.village=new window.MeadowVillage(gl,link);
     gl.bindVertexArray(gl.createVertexArray());
     this.target=gl.createFramebuffer();
-    for(let i=0;i<3;i++){
+    for(const i of [0,1,2,9]){
       const t=gl.createTexture();
       gl.activeTexture(gl.TEXTURE0+i);
       gl.bindTexture(gl.TEXTURE_2D,t);
@@ -831,6 +909,15 @@ class PastureGL {
       for(const {x,y,w,h} of regions){
         gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.FLOAT,m.field,4*(y*m.w+x));
       }
+      gl.activeTexture(gl.TEXTURE0+9);
+      if(fresh)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,m.w,m.h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+      const painted=!!(view.ink.material||view.ink.walls.length);
+      if(painted||this.painted){
+        for(const {x,y,w,h} of regions){
+          gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.UNSIGNED_BYTE,m.coat,4*(y*m.w+x));
+        }
+      }
+      this.painted=painted;
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH,0);
       this.uploaded=m;this.revision=m.revision;
       this.originX=m.x;this.originZ=m.z;
@@ -844,11 +931,11 @@ class PastureGL {
     const w=width/u,h=height/u,x=px/u,y=py/u;
     // Fade detail continuously with distance. Compute density using the
     // unrounded extent so crossing a grid boundary never shifts the field.
-    const stride=.125, budget=width<900?122000:141000;
-    const segments=u<58?2:u<170?3:4;
+    const stride=.125, budget=width<900?119000:134000;
+    const segments=u<62?2:u<205?3:4;
     const density=Math.min(46,Math.max(.16,budget*stride*stride/((w+1.84)*(2*h+3.64))));
     const left=Math.floor((-x-.92)/stride),back=Math.floor((-2*y-1.12)/stride);
-    const front=Math.ceil((2*(h-y)+2.52)/stride);
+    const front=Math.ceil((2*(h-y)+2.65)/stride);
     const cols=Math.ceil((w-x+.92)/stride)-left;
     const total=cols*(front-back+1)*Math.ceil(density);
     // A fixed, quantized shadow atlas avoids allocating and mipmapping a
@@ -898,7 +985,7 @@ class PastureGL {
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     gl.enable(gl.DEPTH_TEST);
     use(this.plants,1);
-    this.village.draw(view,wind.clock);
+    this.village.draw(view,wind.clock,m);
   }
 }
 
@@ -1245,9 +1332,10 @@ window.MeadowBreeze = class MeadowBreeze {
     if(this.renderer.gl){
       // Retain the same plant locations on slower GPUs. Reduce only the
       // backing resolution after a sustained run of expensive frames.
-      this.slow=!edit&&!this.lastEdit&&dt>24&&dt<180?Math.min(14,(this.slow||0)+1):Math.max(0,(this.slow||0)-1);
-      this.lastEdit=edit;
-      if(this.slow>=12 && this.budget>820000){
+      // Count slow drawing frames as well as idle frames. Ignore pauses
+      // between isolated edits, page loads and changes of visibility.
+      this.slow=!this.paused&&dt>24&&dt<110?Math.min(20,(this.slow||0)+1.5):Math.max(0,(this.slow||0)-1);
+      if(this.slow>=16 && this.budget>820000&&this.canvas.width*this.canvas.height>820000){
         this.budget=Math.max(820000,Math.floor(this.canvas.width*this.canvas.height*.7));
         this.slow=0;
         this.size();

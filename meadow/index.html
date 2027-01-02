@@ -19,20 +19,21 @@
 <meta property="og:image:alt" content="Two terracotta cottages and a little pond in a windswept meadow.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="./cross.svg">
-<link rel="stylesheet" href="./meadow.css?v=14">
+<link rel="stylesheet" href="./meadow.css?v=18">
 <link rel="preload" as="image" href="./art/tree.webp?v=16">
 <link rel="preload" as="image" href="./art/maple.webp?v=16">
 <link rel="preload" as="image" href="./art/house.webp?v=10">
 <script defer src="./pieces.js?v=16"></script>
-<script defer src="./village.js?v=17"></script>
-<script defer src="./breeze.js?v=17"></script>
-<script defer src="./meadow.js?v=17"></script>
+<script defer src="./brush.js?v=18"></script>
+<script defer src="./village.js?v=18"></script>
+<script defer src="./breeze.js?v=18"></script>
+<script defer src="./meadow.js?v=18"></script>
 </head>
 <body>
 <main id="land">
   <canvas id="wind" aria-hidden="true"></canvas>
   <canvas id="lanes" aria-hidden="true"></canvas>
-  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Drag to grow grass, or select a tool and drag to build. Hold Shift for a straight wall. Press Escape to switch to wind. Use T or hold to open tools, A for actions, H for hills, 1 through 6 to select, R to flip, E to erase, B to pause or resume wind, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
+  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Drag or hold to raise hills. Drag to build walls, paths and ponds. Hold to expand a pond. Hold Shift to draw straight. Press Escape to switch to wind. Use T or hold to open tools, A for actions, H for hills, 1 through 6 to select, R or E to toggle Remove, X to flip, B to pause or resume wind, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
 </main>
 <section id="controls" hidden aria-label="Meadow controls">
   <div id="tray" hidden>
@@ -40,8 +41,7 @@
     <div id="actions" hidden>
       <button id="undo" title="Undo (⌘ Z)" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M8 5 3 10l5 5M4 10h10a5 5 0 0 1 0 10h-3"/></svg></button>
       <button id="redo" title="Redo (⇧ ⌘ Z)" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="m16 5 5 5-5 5m4-5H10a5 5 0 0 0 0 10h3"/></svg></button>
-      <button id="flip" title="Flip (R)" aria-label="Flip horizontally"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 5v2m0 5v3M8 6v12H2zm8 0v12h6z"/></svg></button>
-      <button id="erase" title="Eraser (E)" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="m3 14 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H7l-4-4a1.5 1.5 0 0 1 0-2Zm4-4 9 8m-4 2h9"/></svg></button>
+      <button id="flip" title="Flip (X)" aria-label="Flip horizontally"><svg viewBox="0 0 24 24"><path d="M12 3v3m0 5v2m0 5v3M8 6v12H2zm8 0v12h6z"/></svg></button>
       <i></i>
       <button id="fit" title="Fit to screen (F)" aria-label="Fit to screen"><svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4m6 0h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4"/></svg></button>
       <button id="restore" aria-label="Restore this meadow" title="Restore this meadow"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.3 8.3 0 1 1 .8 6"/></svg></button>
@@ -50,6 +50,7 @@
   </div>
   <nav>
     <button id="tools" aria-expanded="false" aria-controls="tray" title="Show or hide tools (T)"><kbd>T</kbd><svg viewBox="0 0 24 24"><path d="M4 8h9m5 0h2M4 16h2m5 0h9"/><circle cx="15.5" cy="8" r="2.5"/><circle cx="8.5" cy="16" r="2.5"/></svg><span>Tools</span></button>
+    <button id="erase" title="Toggle Remove (R or E)" aria-label="Remove" aria-keyshortcuts="R E" aria-pressed="false"><kbd>R</kbd><svg viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></svg><span>Remove</span></button>
     <button id="next" title="Next meadow (0)"><kbd>0</kbd><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8-12 6 6-6 6"/></svg><span>Next meadow</span></button>
   </nav>
 </section>
