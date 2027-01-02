@@ -168,6 +168,7 @@ void main(){
 const painted=ripples+`
 uniform highp sampler2D paintMap;
 uniform vec4 drop;
+uniform vec4 wake;
 uniform vec4 terrain;
 float hash21(vec2 p){
   vec3 v=fract(p.xyx*vec3(.1031,.103,.0973));
@@ -191,14 +192,22 @@ vec3 track(vec2 p,float paving,float grit,float lichen){
   vec3 earth=vec3(.704,.574,.423)+vec3(1.,.94,.76)*grain;
   return mix(earth,stone*1.07+grain*.48,paving);
 }
+// A pair of reflected crests spreads across the water without moving
+// the shoreline. Keep the previous wave alive while a new one starts.
+vec3 disturbance(vec2 p,vec4 source){
+  float age=pond.x-source.z;
+  if(source.w<=0.||age<0.||age>1.18)return vec3(0.);
+  vec2 offset=p-source.xy;
+  float d=length(offset),q=d-age*(.86-.16*age);
+  float amplitude=source.w*smoothstep(.0,.07,age)*(1.-smoothstep(.10,1.18,age));
+  float slope=cos(58.*q)*exp(-98.*q*q)*amplitude*smoothstep(.01,.083,d);
+  return vec3(offset/max(.01,d)*slope,slope);
+}
 vec3 bank(vec2 p,float depth,float coarse,float grit){
-  vec3 water=reflection(world*420.);
-  float age=pond.x-drop.z;
-  if(drop.w>.0&&age<1.05){
-    float d=length(p-drop.xy),q=d-age*.84;
-    float wave=cos(q*68.)*exp(-q*q*80.)*(1.-smoothstep(.12,1.05,age));
-    water+=vec3(.143,.127,.087)*wave*smoothstep(.015,.128,d);
-  }
+  vec3 pulse=disturbance(p,drop)+disturbance(p,wake);
+  vec3 water=reflection(world*420.+pulse.xy*vec2(6.,3.));
+  // The side facing the sun catches more light than the far arc.
+  water+=vec3(1.,.96,.79)*(.104*pulse.z-.058*pulse.y-.022*pulse.x);
   float bed=clamp(.35+.56*coarse+.22*grit,0.,1.);
   vec3 mud=mix(vec3(.34,.33,.166),vec3(.76,.636,.40),bed);
   float green=1.-smoothstep(.35,.58,depth);
@@ -276,14 +285,31 @@ const wallVertex=projection+`
 layout(location=0) in vec3 position;
 layout(location=1) in vec2 tex;
 layout(location=2) in float light;
+uniform vec4 segment;
+uniform vec4 landing;
 out vec2 stoneUV;
 out vec3 surfacePoint;
 out float tone;
 void main(){
-  vec2 p=vec2(position.x,.5*position.y-.8660254*position.z);
+  vec3 stone=position;
+  tone=light;
+  if(landing.y>0.){
+    vec2 delta=position.xy-segment.xy;
+    vec2 axis=segment.zw-segment.xy;
+    float along=clamp(dot(delta,axis)/max(.0001,dot(axis,axis)),0.,1.);
+    // Weight the new run only. Existing walls sharing this mesh stay
+    // planted on the ground, including at a joined or closed corner.
+    float weight=1.-smoothstep(.13,.26,length(delta-along*axis));
+    float phase=clamp((landing.x-landing.z*along)/.26,0.,1.);
+    float settle=sin(6.2831853*phase)*(1.-phase)*(1.-phase);
+    float top=weight*smoothstep(.0,.36,position.z);
+    stone.z+=landing.y*top*settle;
+    tone+=.052*top*sin(3.14159265*phase);
+  }
+  vec2 p=vec2(stone.x,.5*stone.y-.8660254*stone.z);
   gl_Position=clip(screen(p));
-  gl_Position.z=2.*depthAt(p.y,position.z)-1.;
-  stoneUV=tex;surfacePoint=position;tone=light;
+  gl_Position.z=2.*depthAt(p.y,stone.z)-1.;
+  stoneUV=tex;surfacePoint=stone;
 }`;
 const wallPixel=projection+`
 in vec2 stoneUV;
@@ -409,8 +435,8 @@ window.MeadowVillage=class MeadowVillage {
     this.materials=new Map();
     const pipeline=(vs,fs)=>link(vs,fs,['rect','material','pond','crop','drop']);
     this.road=pipeline(vertex,paths);
-    this.ground=pipeline(vertex,painted);
-    this.masonry=pipeline(wallVertex,wallPixel);
+    this.ground=link(vertex,painted,['rect','material','pond','crop','drop','wake']);
+    this.masonry=link(wallVertex,wallPixel,['segment','landing']);
     this.wall=gl.createVertexArray();
     gl.bindVertexArray(this.wall);
     this.stones=gl.createBuffer();
@@ -545,6 +571,8 @@ window.MeadowVillage=class MeadowVillage {
       gl.uniform4f(current.pond,time,0,0,0);
       if(view.drop)gl.uniform4f(current.drop,...view.drop);
       else gl.uniform4f(current.drop,0,0,0,0);
+      if(view.wake)gl.uniform4f(current.wake,...view.wake);
+      else gl.uniform4f(current.wake,0,0,0,0);
       gl.uniform4f(current.material,1,0,0,1);
       this.bind({art:window.MeadowPieces.art.path15});
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
@@ -555,7 +583,20 @@ window.MeadowVillage=class MeadowVillage {
       gl.bindVertexArray(this.wall);
       this.updateWalls(view);
       gl.depthMask(true);
-      gl.drawArrays(gl.TRIANGLES,0,this.count);
+      const last=this.wallRanges.at(-1),landed=view.landing;
+      const moving=landed&&time-landed.time<.41&&last?.line===landed.line;
+      const fixed=moving?last.offset/24:this.count;
+      if(fixed){
+        gl.uniform4f(current.landing,0,0,0,0);
+        gl.drawArrays(gl.TRIANGLES,0,fixed);
+      }
+      if(moving){
+        const {from,to}=landed;
+        const delay=Math.min(.15,.052*Math.hypot(to[0]-from[0],to[1]-from[1]));
+        gl.uniform4f(current.segment,...from,...to);
+        gl.uniform4f(current.landing,time-landed.time,Math.min(.062,13/u),delay,0);
+        gl.drawArrays(gl.TRIANGLES,fixed,this.count-fixed);
+      }
       gl.depthMask(false);gl.bindVertexArray(this.quad);
     }
     if(view.focus){

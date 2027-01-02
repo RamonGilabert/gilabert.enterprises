@@ -5,8 +5,8 @@ const $=id=>document.getElementById(id);
 const map=$('map'),ctx=map.getContext('2d'),root=document.documentElement;
 // Keep the original coordinates and storage keys as the middle nine plots.
 const n=65,pad=(n-9)/2;
-const groups=[['house'],['wall'],['path','trail'],['tree'],['pond'],['grass','rock']];
-const labels={house:'House',wall:'Wall',path:'Path',trail:'Trail',tree:'Tree',pond:'Pond',grass:'Grass',rock:'Rock',erase:'Remove'};
+const groups=[['house'],['wall','curve'],['path','trail'],['tree'],['pond'],['grass','rock']];
+const labels={house:'House',wall:'Wall',curve:'Curve',path:'Path',trail:'Trail',tree:'Tree',pond:'Pond',grass:'Grass',rock:'Rock',erase:'Remove'};
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const controls=[], storageKey='meadow.v2.', Drawing=window.MeadowInk;
 const roadDirs=[[0,-1],[1,0],[0,1],[-1,0]];
@@ -76,6 +76,7 @@ function persist(){
  }
 }
 function refreshHistory(){
+ markJoint();
  $('undo').disabled=!pages[scene].back.length;
  $('redo').disabled=!pages[scene].forward.length;
  invalidate();
@@ -100,6 +101,7 @@ function message(s,ms=1150){
  noticeTimer=setTimeout(()=>el.classList.remove('visible'),ms);
 }
 function tools(show,actions=false){
+ markJoint();
  opened=show;
  $('controls').hidden=!show;
  $('tray').hidden=!show;
@@ -131,6 +133,10 @@ $('restore').onclick=()=>{
  commit(village(scenes[scene].layout));fit();reveal();message('Meadow restored');
 };
 function windButton(paused){
+ if(paused&&breeze?.scene&&(breeze.scene.landing||breeze.scene.drop)){
+  breeze.scene.landing=breeze.scene.drop=breeze.scene.wake=null;
+  invalidate();
+ }
  const button=$('breeze');
  const title=paused?'Resume wind':'Pause wind';
  button.title=title+' (B)';
@@ -167,6 +173,7 @@ function styleID(id,t,state=cells){
 
 function resize(){
  const rect=map.getBoundingClientRect(),oldUnit=unit;
+ if(rect.width!==width||rect.height!==height)markJoint();
  width=rect.width;height=rect.height;
  dpr=Math.min(2,window.devicePixelRatio||1,Math.sqrt(2380000/Math.max(1,width*height)));
  const w=Math.round(width*dpr),h=Math.round(height*dpr);
@@ -188,26 +195,28 @@ function resize(){
  dx*=unit/oldUnit;dy*=unit/oldUnit;
  hover=-1;constrain();invalidate();
 }
-function fit(){ zoom=1;dx=dy=0;hover=-1;constrain();invalidate(); }
+function fit(){ markJoint();zoom=1;dx=dy=0;hover=-1;constrain();invalidate(); }
 $('fit').onclick=fit;
 function constrain(){
  const mx=tileSize()*10,my=tileSize()*5;
  dx=Math.max(-mx,Math.min(mx,dx));dy=Math.max(-my,Math.min(my,dy));
 }
 function changeZoom(factor,x=centerX,y=centerY){
+ markJoint();
  const next=Math.max(.45,Math.min(5,zoom*factor)),scale=next/zoom;
  if(next===zoom)return;
  dx+=(x-centerX-dx)*(1-scale);dy+=(y-centerY-dy)*(1-scale);
  zoom=next;hover=-1;constrain();invalidate();
 }
 function updatePalette(){
+ markJoint();
  for(const [i,options] of groups.entries()){
    const active=options.includes(choice),id=active?choice:options[0],b=controls[i];
    b.setAttribute('aria-pressed',String(active));
    b.setAttribute('aria-label',labels[id]+(options.length>1?' · select again for '+labels[options.find(o=>o!==id)]:''));
    b.title=options.map(o=>labels[o]).join(' or ')+' ('+(i+1)+')';
-   const img=b.querySelector('img');
-   if(img.getAttribute('src')!==art[id].src)img.src=art[id].src;
+   const img=b.querySelector('img'),src=art[id==='curve'?'wall':id].src;
+   if(img.getAttribute('src')!==src)img.src=src;
    img.style.scale=active&&flipped?'-1 1':'1 1';
    b.querySelector('strong').textContent=labels[id];
  }
@@ -224,7 +233,8 @@ function select(id){
  previousTool=null;
  arm();chosen=true;choice=id;flipped=false;updatePalette();invalidate();
  if(!opened){
-  const help={grass:'Grass  ·  Hold to raise a hill',pond:'Pond  ·  Drag or hold to grow'};
+  const help={grass:'Grass  ·  Hold to raise a hill',pond:'Pond  ·  Paint or hold to widen',
+    wall:'Wall  ·  Drag straight or press 2 for curves',curve:'Curved wall  ·  Draw freely'};
   message(help[choice]||labels[choice],help[choice]?1150:770);
  }
 }
@@ -1139,8 +1149,13 @@ function paint(){
  const changed=!geometry||geometry.state!==state||area||brush&&!brush.drawing;
  if(changed)geometry=describe(state,geometry,local);
  const {patches,pieces,paths}=geometry;
- const view={width,height,dpr,px,py,u,patches,hills,focus,unit,ink,
-   drop:brush?.drop||(old?.ink===ink?old.drop:null)};
+ const view={width,height,dpr,px,py,u,patches,hills,focus,unit,ink};
+ if(!breeze.paused&&!reduced.matches){
+  const previous=old?.ink===ink?old:null;
+  view.landing=brush?.landing||previous?.landing;
+  view.drop=brush?.drop||previous?.drop;
+  view.wake=brush?.wake||previous?.wake;
+ }
  if(changed&&old&&old.hills===hills){
   // A history jump or a cancelled pinch may swap the entire drawing.
   // Only the live stroke knows exactly which region has changed.
@@ -1339,19 +1354,23 @@ function unifyWalls(board,repair=false){
 function cleared(c){
  return c.stamps?.length?{...plotCell(null,'grass',false),stamps:c.stamps}:plotCell(null,'erase',false);
 }
-const groundTools=new Set(['grass','wall','pond','path','trail','erase']);
-function newBrush(tool,p,straight=false){
+const groundTools=new Set(['grass','wall','curve','pond','path','trail','erase']);
+function newBrush(selected,p,shift=false){
+ const tool=selected==='curve'?'wall':selected;
+ const straight=selected==='wall'||shift&&(tool==='wall'||tool==='path'||tool==='trail');
  const drawing=groundTools.has(tool),next=copyBoard(cells,drawing);
  const b={tool,flip:flipped,next,source:cells,drawing,straight,point:p,visited:new Set(),carry:0,changed:false};
  if(tool==='grass'||tool==='erase')b.surface=breeze.renderer.ground(breeze.scene).brushSurface();
  if(tool==='wall'){
+  b.assist=straight&&!shift;
+  b.touch=gesture?.touch;
   b.original=cells.ink;
   // Until a stroke actually touches an old tile, leave its original
   // artwork alone. The projected copy is only used for hit testing.
   if(cells.some(c=>c.id==='wall')){
    const projected=copyBoard(cells,true);
    if(unifyWalls(projected)){
-    b.legacy=projected;
+    b.legacy=projected;b.plain=next;
     b.original=new Drawing(projected.ink);
    }
   }
@@ -1385,22 +1404,28 @@ function growOnHold(b){
    b.time=now;b.held+=dt;
    const {x,z}=b.tip;
    if(b.tool==='pond'){
-    b.radius=Math.min(2.65,b.radius+dt*.78);
-    lake(b,x,z,x,z);
+    // Take one measurement per pause. Even a long hold cannot feed
+    // the expanding shoreline back into the size of the brush.
+    b.base??=Math.max(waterBrush,b.next.ink.bankDistance(x,z,waterLimit));
+    const t=b.held,delta=.19*(t-.20*(1-Math.exp(-5*t))),room=waterLimit-b.base;
+    b.pool=delta>=room*Math.PI*.5?waterLimit:b.base+room*Math.sin(delta/room);
+    lake(b,x,z,x,z,b.pool);
    }else{
     const radius=.88+.63*Math.min(1,b.held*.65);
     b.next.ink.stroke(3,x,z,radius,x,z,dt*1.36);
    }
    if(b.next.ink.area){b.changed=true;invalidate();}
   }
-  if(b.held<3.2&&b.radius!==2.65)b.grow=requestAnimationFrame(grow);
+  if(b.tool==='pond'?b.pool!==waterLimit:b.held<3.2)b.grow=requestAnimationFrame(grow);
   else b.grow=null;
  };
  b.grow=requestAnimationFrame(grow);
 }
 function moving(b,x,z){
- if(!b.rest||Math.hypot(x-b.rest.x,z-b.rest.z)>.055){
-  b.rest={x,z};b.time=performance.now()+145;b.held=0;
+ const water=b.tool==='pond';
+ if(!b.rest||Math.hypot(x-b.rest.x,(z-b.rest.z)*(water?.5:1))>(water?Math.min(.04,3/tileSize()):.055)){
+  b.rest={x,z};b.time=performance.now()+(water?345:145);b.held=0;
+  if(water){b.base=b.pool=null;}
   if(b.grow===null)growOnHold(b);
  }
 }
@@ -1428,36 +1453,34 @@ function absorb(b,t){
  ink.stroke(0,t.x+.16*s,z+.025,.528,t.x-.125*s,z);
  b.next[t.k]=cleared(c);b.objects=true;
 }
-function lake(b,x,z,ax,az){
+const waterBrush=.45,waterLimit=1.14;
+function lake(b,x,z,ax,az,radius){
  const ink=b.next.ink;
  for(const t of b.pools){
   if(b.next[t.k].id!=='pond')continue;
   const dx=x-ax,dz=z-az;
   const f=Math.max(0,Math.min(1,((t.x-ax)*dx+(2*t.y-az)*dz)/(dx*dx+dz*dz||1)));
-  if(Math.hypot(.78*(t.x-ax-f*dx),2*t.y-az-f*dz)<b.radius+.55)absorb(b,t);
+  if(Math.hypot(.78*(t.x-ax-f*dx),2*t.y-az-f*dz)<radius+.55)absorb(b,t);
  }
- ink.stroke(0,x,z,b.radius,ax,az);
- const t=breeze.wind.clock;
- if(!breeze.paused&&(!b.drop||t-b.drop[2]>.48))b.drop=[x,z,t,1];
+ ink.stroke(0,x,z,radius,ax,az);
 }
-function pondStroke(b,x,z){
+function pondStroke(b,x,z,end){
  const a=b.tip||{x,z};
- if(!b.tip){
-  b.radius=b.next.ink.radius(x,z);
-  if(b.pools.some(t=>Math.hypot((x-t.x)*.78,z-2*t.y)<.52))b.radius=Math.max(.71,b.radius);
+ b.origin??=a;
+ if(Math.hypot(x-b.origin.x,(z-b.origin.z)*.5)>.04)b.started=true;
+ // Always paint with the same nib, even after a hold or a trip across
+ // deep water. A separate tap can nudge an existing bank one cell out.
+ let radius=waterBrush;
+ if(end&&!b.started){
+  const bank=b.source.ink.bankDistance(x,z,waterLimit);
+  radius=Math.min(waterLimit,Math.max(radius,bank+.045));
  }
- else{
-  const length=Math.hypot(x-a.x,z-a.z);
-  // Double back along a bank to push it farther out. A long stroke
-  // widening into a pool can narrow again as it leaves the old shore.
-  b.carry+=length;
-  if(b.carry>.38){
-   const r=b.next.ink.radius(x,z);
-   if(r>b.radius+.05)b.radius=Math.min(b.radius+.15,r);
-   b.carry%=.38;
-  }
+ lake(b,x,z,a.x,a.z,radius);
+ const t=breeze.wind.clock;
+ if(!breeze.paused&&!reduced.matches&&(!b.drop||end&&t-b.drop[2]>.14||
+     t-b.drop[2]>.29&&Math.hypot(b.drop[0]-x,b.drop[1]-z)>.22)){
+  b.wake=b.drop;b.drop=[x,z,t,end||!b.drop?1:.6];
  }
- lake(b,x,z,a.x,a.z);
  b.tip={x,z};moving(b,x,z);
 }
 function pave(b,x,z,end){
@@ -1480,72 +1503,128 @@ function pave(b,x,z,end){
  if(b.straight)b.previousArea={...ink.area};
  b.tip={x,z};
 }
-function wallTarget(b,x,z,range){
- const target=b.original.nearest(x,z,range);
- if(target&&b.legacy&&!b.source.ink.walls.includes(target.line)){
-  b.next=b.legacy;b.legacy=null;b.objects=true;
+function wallReach(touch){
+ return Math.min(.33,Math.max(.085,(touch?35:30)/tileSize()));
+}
+// Show an attachment point on the actual coping only within snapping
+// distance. No guide grid and no repaint of the scene on hover.
+let joint=null;
+function markJoint(p){
+ if(!p?.end){
+  if(joint){$('joint').classList.remove('visible');joint=null;}
+  return;
  }
- return target;
+ const u=tileSize(),x=centerX+dx+p.x*u,y=centerY+dy+(.5*p.z-.38)*u;
+ if(joint?.x===x&&joint.y===y)return;
+ joint={x,y};
+ $('joint').style.translate=x+'px '+y+'px';
+ $('joint').classList.add('visible');
 }
 function raiseWall(b,x,z,end){
  if(!b.tip){
-  const snap=wallTarget(b,x,z,.30);
+  const snap=b.original.nearest(x,z,wallReach(b.touch),true);
   b.origin={x,z};b.start=snap||b.origin;b.samples=[b.start];
-  b.tip=b.origin;b.lift=snap?Math.max(0,snap.z-z-.06):0;
+  markJoint(snap);
+  b.tip=b.origin;b.lift=snap?Math.min(.76,Math.max(0,snap.z-z)):0;
   b.anchor={x,z:z+b.lift};
+  b.slop=Math.min(.13,Math.max(.043,(b.touch?6:4)/tileSize()));
  }
  const dx=x-b.tip.x,dz=z-b.tip.z,len=Math.hypot(dx,dz);
- const span=Math.hypot(x-b.origin.x,z-b.origin.z);
+ const span=Math.hypot(x-b.origin.x,.5*(z-b.origin.z));
  const tip={x,z:z+b.lift},a=b.anchor,spacing=.082;
- // A tap still places a whole piece. Don't briefly flash that piece
- // across the start of every freehand stroke while the pointer is down.
- if(!b.started&&span<.032&&!end)return;
+ // A press with a few pixels of drift is a full stone. A drag can be
+ // reeled all the way back to its anchor to discard the preview.
+ if(!b.started&&span<b.slop&&!end)return;
  if(!b.straight&&len>0){
   for(let s=spacing-b.carry;s<=len;s+=spacing){
    b.samples.push({x:a.x+dx*s/len,z:a.z+dz*s/len});
   }
   b.carry=(b.carry+len)%spacing;
  }
- b.started=b.started||span>=.032;
- const ink=b.next.ink;
- ink.touch(a.x,a.z,1.55);ink.touch(tip.x,tip.z,1.55);
- if(b.straight)ink.touch(b.start.x,b.start.z,1.55);
+ b.started=b.started||span>=b.slop;
+ b.retract=b.started&&b.straight&&span<b.slop;
  b.tip={x,z};b.anchor=tip;b.pending=true;b.end=end;
+ b.changed=true;invalidate();
 }
-// Track every sample but fit the line and resolve its joins just once per
-// frame. This also runs synchronously for a quick down/up between frames.
+// Straight runs have two live points. Shortening, rotating or reversing a
+// run only moves its tip. Intermediate pointer samples never become stones.
 function finishStroke(b){
  if(b?.tool==='erase')b.next.ink.settle();
  if(!b?.pending)return;
- const {start,origin,anchor:tip,end}=b;
- let line;
- if(!b.started){
-  const dir=b.flip?-1:1,near=start.end?0:-.25;
-  line=[start.x+dir*near,start.z+near,start.x+dir*(near+.5),start.z+near+.5];
- }else{
-  let target=tip;
-  if(Math.hypot(b.tip.x-origin.x,b.tip.z-origin.z)>.26){
-   const snap=wallTarget(b,tip.x,tip.z,end?.32:.21);
-   if(snap&&Math.hypot(snap.x-start.x,snap.z-start.z)>.18)target=snap;
-  }
-  if(b.samples.length>12&&Math.hypot(tip.x-start.x,tip.z-start.z)<(end?.30:.17))target=start;
-  let points=b.samples;
-  if(target!==tip){
-   // Replace overshoot with the snapped endpoint, without doubling back.
-   const reach=Math.hypot(target.x-tip.x,target.z-tip.z)+.10;
-   let count=points.length;
-   while(count>1){
-    const p=points[count-1];
-    if(Math.hypot(tip.x-p.x,tip.z-p.z)>reach)break;
-    count--;
-   }
-   points=points.slice(0,count);
-   b.next.ink.touch(target.x,target.z,1.55);
-  }
-  line=Drawing.line(points,target,b.straight);
- }
- b.next.ink.walls=Drawing.join(b.legacy?b.source.ink.walls:b.original.walls,line);
  b.pending=false;
+ const {start,anchor:tip,end}=b;
+ let line,target=tip,snap;
+ if(!b.started){
+  if(start.end){
+   // Tapping the last stone continues the wall by a single section.
+   const {x,z,leg,line:old}=start;
+   const dx=2*x-old[leg-2]-old[leg],dz=2*z-old[leg-1]-old[leg+1];
+   const span=Math.SQRT1_2/(Math.hypot(dx,dz)||1);
+   target={x:x+(b.flip?-dz:dx)*span,z:z+(b.flip?dx:dz)*span};
+   snap=b.original.nearest(target.x,target.z,wallReach(b.touch),true);
+   if(snap?.end&&snap.line!==old)target=snap;
+   line=Drawing.run(start,target);
+  }else{
+   const dir=b.flip?-1:1;
+   line=[start.x-dir*.25,start.z-.25,start.x+dir*.25,start.z+.25];
+  }
+ }else if(!b.retract){
+  if(Math.hypot(tip.x-start.x,tip.z-start.z)>.2){
+   const reach=wallReach(b.touch);
+   snap=b.original.nearest(tip.x,tip.z,reach,true);
+   // It is natural to grab a wall by its top, then aim at the foot of
+   // another. Test both heights before releasing an existing endpoint.
+   if(b.lift>.12&&!snap?.end){
+    const lower=b.original.nearest(b.tip.x,b.tip.z,reach,true);
+    if(lower?.end||!snap)snap=lower;
+   }
+   if(snap&&Math.hypot(snap.x-start.x,snap.z-start.z)<.15)snap=null;
+  }
+  if(snap)target=snap;
+  else if(b.assist)target=Drawing.guide(start,tip,tileSize(),b.touch);
+  if(b.straight){
+   line=Drawing.run(start,target);
+  }else{
+   if(b.samples.length>12&&Math.hypot(tip.x-start.x,tip.z-start.z)<.30)target=start;
+   let points=b.samples;
+   if(target!==tip){
+    const reach=Math.hypot(target.x-tip.x,target.z-tip.z)+.10;
+    let count=points.length;
+    while(count>1){
+     const p=points[count-1];
+     if(Math.hypot(tip.x-p.x,tip.z-p.z)>reach)break;
+     count--;
+    }
+    points=points.slice(0,count);
+   }
+   line=Drawing.line(points,target,false);
+  }
+ }
+ // Older illustrated walls enter the new geometry only when we join to
+ // one. A temporary snap while aiming must never convert the saved board.
+ if(b.legacy){
+  const old=p=>p?.line&&!b.source.ink.walls.includes(p.line);
+  const next=line&&(old(start)||old(snap))?b.legacy:b.plain;
+  if(next!==b.next){b.next=next;b.objects=true;}
+ }
+ const ink=b.next.ink,walls=b.legacy&&b.next===b.legacy?b.original.walls:b.source.ink.walls;
+ ink.walls=line?Drawing.join(walls,line):walls;
+ // Include the previous preview in the refresh. Otherwise changing the
+ // direction would leave a stripe of short grass and shadow behind.
+ const touch=p=>ink.touch(p.x,p.z,1.55);
+ if(b.straight||!b.preview)touch(start);
+ if(b.preview)touch(b.preview);
+ if(!b.straight){
+  for(let i=b.seen||0;i<b.samples.length;i++)touch(b.samples[i]);
+  b.seen=b.samples.length;
+ }
+ touch(target);touch(tip);
+ b.preview=target;
+ if(!end)markJoint(line&&snap);
+ if(end&&!line)b.changed=false;
+ if(end&&line&&!breeze.paused&&!reduced.matches){
+  b.landing={line:ink.walls.at(-1),from:line.slice(-4,-2),to:line.slice(-2),time:breeze.wind.clock};
+ }
 }
 function removeAt(b,x,z){
  const ink=b.next.ink,u=tileSize();
@@ -1579,7 +1658,7 @@ function strokeTo(p,end=false){
   if(Math.abs(x)+Math.abs(z)>32.5)continue;
   if(b.tool==='wall')raiseWall(b,x,z,last);
   else if(b.tool==='grass')hill(b,x,b.surface(x,y),last);
-  else if(b.tool==='pond')pondStroke(b,x,z);
+  else if(b.tool==='pond')pondStroke(b,x,z,last);
   else if(b.tool==='trail'||b.tool==='path')pave(b,x,z,last);
   else if(b.tool==='erase'){
    if(!b.tip||Math.hypot(x-b.tip.x,z-b.tip.z)>.045){
@@ -1599,13 +1678,14 @@ function arm(){
 }
 map.addEventListener('pointerdown',e=>{
  if(!ready||e.button>1)return;
+ markJoint();
  if(e.isTrusted)map.setPointerCapture(e.pointerId);
  const p=point(e);
  pointers.set(e.pointerId,p);hover=-1;keyboardCursor=false;
  if(pointers.size===1){
   const pan=e.button===1||space||hit(p.x,p.y)<0;
   const sweep=!pan&&windOnly&&!opened;
-  gesture={start:p,dx,dy,moved:pan,pan,sweep,straight:e.shiftKey};
+  gesture={start:p,dx,dy,moved:pan,pan,sweep,straight:e.shiftKey,touch:e.pointerType==='touch'};
   if(sweep)breeze.air(p.x,p.y);
   else if(!pan){
    arm();
@@ -1641,7 +1721,7 @@ map.addEventListener('pointermove',e=>{
    }
    pinch=next;
   }else if(gesture?.brush){
-   for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
+   if(!gesture.brush.straight)for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
    strokeTo(p);
   }
   else if(gesture){
@@ -1652,7 +1732,7 @@ map.addEventListener('pointermove',e=>{
     if(gesture.sweep)gesture.moved=true;
     else{
      clearTimeout(gesture.timer);startStroke();
-     for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
+     if(!gesture.brush.straight)for(const sample of e.getCoalescedEvents?.()||[])strokeTo(point(sample));
      strokeTo(p);
     }
    }
@@ -1661,12 +1741,17 @@ map.addEventListener('pointermove',e=>{
    // Track Delete's target silently. Only arrow navigation needs a marker.
    hover=armed&&!space?hit(p.x,p.y):-1;
    if(keyboardCursor){keyboardCursor=false;invalidate();}
+   if(hover>=0&&(choice==='wall'||choice==='curve')){
+    const u=tileSize();
+    markJoint(cells.ink.nearest((p.x-centerX-dx)/u,2*(p.y-centerY-dy)/u,wallReach(false),true));
+   }else if(joint)markJoint();
  }
  if(!pointers.size||gesture?.brush||(gesture?.sweep&&pointers.size===1))breeze.air(p.x,p.y);
 });
-map.addEventListener('pointerleave',()=>{hover=-1;breeze?.leave();invalidate();});
+map.addEventListener('pointerleave',()=>{hover=-1;markJoint();breeze?.leave();invalidate();});
 function release(e){
  if(!pointers.has(e.pointerId))return;
+ markJoint();
  const up=e.type==='pointerup';
  if(!up)chord=null;
  // A fast touch can begin and end between two animation frames.
@@ -1701,6 +1786,7 @@ function release(e){
 }
 for(const ev of ['pointerup','pointercancel','lostpointercapture'])map.addEventListener(ev,release);
 function interrupt(){
+ markJoint();
  clearTimeout(gesture?.timer);cancelAnimationFrame(gesture?.brush?.grow);pointers.clear();pinch=gesture=chord=null;
  hover=-1;space=false;map.classList.remove('pan','drag','placing');breeze?.leave();invalidate();
 }
@@ -1716,6 +1802,9 @@ window.addEventListener('keyup',e=>{
  if(e.key===' '){space=false;map.classList.remove('pan');}
 });
 document.addEventListener('keydown',e=>{
+ if(pointers.size&&e.key==='Escape'&&gesture?.brush){
+   interrupt();e.preventDefault();return;
+ }
  if(!ready||e.defaultPrevented||e.isComposing||pointers.size||e.altKey)return;
  const k=e.key.toLowerCase();
  if(e.ctrlKey||e.metaKey){
@@ -1736,7 +1825,7 @@ document.addEventListener('keydown',e=>{
  else if(k==='+'||k==='=')changeZoom(1.25);
  else if(k==='-')changeZoom(.8);
  else if(k===' '&&e.target.tagName!=='BUTTON'){
-  space=true;hover=-1;map.classList.add('pan');invalidate();
+  markJoint();space=true;hover=-1;map.classList.add('pan');invalidate();
  }else if(k.startsWith('arrow')){
   map.focus({preventScroll:true});arm();keyboardCursor=true;
   const t=tiles[hover]||tiles[idx(4,4)],i=t.i+Number(k==='arrowright')-Number(k==='arrowleft');

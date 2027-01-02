@@ -19,21 +19,22 @@
 <meta property="og:image:alt" content="Two terracotta cottages and a little pond in a windswept meadow.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="./cross.svg">
-<link rel="stylesheet" href="./meadow.css?v=18">
+<link rel="stylesheet" href="./meadow.css?v=19">
 <link rel="preload" as="image" href="./art/tree.webp?v=16">
 <link rel="preload" as="image" href="./art/maple.webp?v=16">
 <link rel="preload" as="image" href="./art/house.webp?v=10">
 <script defer src="./pieces.js?v=16"></script>
-<script defer src="./brush.js?v=18"></script>
-<script defer src="./village.js?v=18"></script>
+<script defer src="./brush.js?v=19"></script>
+<script defer src="./village.js?v=19"></script>
 <script defer src="./breeze.js?v=18"></script>
-<script defer src="./meadow.js?v=18"></script>
+<script defer src="./meadow.js?v=19"></script>
 </head>
 <body>
 <main id="land">
   <canvas id="wind" aria-hidden="true"></canvas>
   <canvas id="lanes" aria-hidden="true"></canvas>
-  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Drag or hold to raise hills. Drag to build walls, paths and ponds. Hold to expand a pond. Hold Shift to draw straight. Press Escape to switch to wind. Use T or hold to open tools, A for actions, H for hills, 1 through 6 to select, R or E to toggle Remove, X to flip, B to pause or resume wind, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
+  <canvas id="map" role="application" tabindex="0" aria-label="Meadow. Drag or hold to raise hills. Press 2 and drag for a straight wall. Select Wall again for a curve. Start a drag near either end to join walls. Drag to draw paths and ponds. Hold still to widen a pond. Hold Shift for a straight line at any angle. Press Escape to switch to wind. Use T or hold to open tools, A for actions, H for hills, 1 through 6 to select, R or E to toggle Remove, X to flip, B to pause or resume wind, F to fit, and 0 to change meadow. Move with arrow keys and place with Enter."></canvas>
+  <span id="joint" aria-hidden="true"></span>
 </main>
 <section id="controls" hidden aria-label="Meadow controls">
   <div id="tray" hidden>

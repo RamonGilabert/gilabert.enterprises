@@ -113,15 +113,23 @@ class Drawing {
   const i=Math.floor(x*step),j=Math.floor(z*step);
   return this.blocks.get(address(i,j))?.[offset(i,j)+c]||0;
  }
- radius(x,z){
-  if(this.read(x,z,0)<128)return .58;
-  for(let r=.36;r<2.45;r+=.055){
-   for(let i=0;i<16;i++){
-    const a=i*Math.PI/8;
-    if(this.read(x+r*Math.cos(a),z+r*Math.sin(a),0)<128)return Math.max(.58,r+.19);
+ // Estimate the nearest bank only when a tap or a sustained hold needs
+ // it. The signed edge gives sub-cell precision for small adjustments.
+ bankDistance(x,z,limit){
+  if(this.read(x,z,0)<128)return 0;
+  let nearest=limit;
+  for(let i=0;i<16;i++){
+   const a=i*Math.PI/8,dx=Math.cos(a),dz=Math.sin(a);
+   for(let r=.18;r<nearest+.18;r+=.18){
+    const u=(Math.floor((x+r*dx)*step)+.5)/step;
+    const v=(Math.floor((z+r*dz)*step)+.5)/step;
+    const value=this.read(u,v,0);
+    if(value>199)continue;
+    nearest=Math.min(nearest,Math.hypot(u-x,v-z)+(value-128)/310);
+    break;
    }
   }
-  return 2.65;
+  return Math.max(0,nearest);
  }
  // Exactly cover a line segment, including both round ends. Sampling only
  // at pointer events leaves gaps in fast swipes, especially at low zoom.
@@ -261,33 +269,66 @@ class Drawing {
  }
  // Look for open ends first. The projected face of a wall is selectable
  // too, so dragging from its coping has the same effect as from its foot.
- nearest(x,z,range=.27){
+ nearest(x,z,range=.27,join=false){
   let best=Infinity,found,source;
-  const consider=(a,b,end)=>{
+  const height=join?.85:.78;
+  const consider=(a,b,end,leg)=>{
    const dx=x-a,dz=z-b;
-   const dy=dz+Math.max(0,Math.min(.78,-dz));
-   const d=dx*dx+dy*dy;
-   if(d>range*range)return;
-   const score=d+.035*dz*dz-(end?.042:0);
-   if(score<best){best=score;found={x:a,z:b,end,line:source};}
+   const dy=dz+Math.max(0,Math.min(height,-dz));
+   const d=dx*dx+dy*dy*(join?.25:1);
+   const limit=join&&!end?Math.max(.065,.48*range):range;
+   if(d>limit*limit)return;
+   const score=join?d+.004*dz*dz-(end?.74*range*range:0):d+.035*dz*dz-(end?.042:0);
+   if(score<best){
+    best=score;
+    found={x:a,z:b,end,line:source,leg};
+   }
   };
+  const depth=range*(join?2:1);
   for(const line of this.walls){
-   if(!Drawing.intersects(line,x-range,z-range,x+range,z+range+.78))continue;
+   if(!Drawing.intersects(line,x-range,z-depth,x+range,z+depth+height))continue;
    source=line;
    const last=line.length-2;
-   consider(line[0],line[1],true);
-   consider(line[last],line[last+1],true);
+   const open=line[0]!==line[last]||line[1]!==line[last+1];
+   consider(line[0],line[1],open,2);
+   consider(line[last],line[last+1],open,last);
    for(let j=2;j<line.length;j+=2){
     const a=line[j-2],b=line[j-1],dx=line[j]-a,dz=line[j+1]-b;
     if(x<Math.min(a,line[j])-range||x>Math.max(a,line[j])+range||
-       z<Math.min(b,line[j+1])-range-.78||z>Math.max(b,line[j+1])+range)continue;
-    for(const lift of [0,.39,.78]){
+       z<Math.min(b,line[j+1])-depth-height||z>Math.max(b,line[j+1])+depth)continue;
+    if(join&&Math.abs(dx)>.0001){
+     const t=clamp((x-a)/dx);
+     if(b+t*dz>=z&&b+t*dz<=z+height)consider(a+t*dx,b+t*dz,false,j);
+    }
+    for(const lift of [0,.39,height]){
      const t=clamp(((x-a)*dx+(z+lift-b)*dz)/(dx*dx+dz*dz||1));
-     consider(a+t*dx,b+t*dz,false);
+     consider(a+t*dx,b+t*dz,false,j);
     }
    }
   }
   return found;
+ }
+ // Trim a straight run back to the exposed ends of any stones it
+ // retraces. A gesture entirely on existing masonry is a no-op.
+ static run(a,b){
+  let dx=b.x-a.x,dz=b.z-a.z;
+  const length=Math.hypot(dx,dz);
+  if(length<.085)return null;
+  dx/=length;dz/=length;
+  const trim=(point,sign)=>{
+   const {line,leg}=point;
+   if(!line)return point;
+   for(let i=leg-2;i<=leg;i+=2){
+    const x=line[i]-point.x,z=line[i+1]-point.z;
+    const advance=sign*(dx*x+dz*z);
+    if(advance>.001&&Math.abs(dx*z-dz*x)<Math.min(.045,.03*advance))
+     return {x:line[i],z:line[i+1]};
+   }
+   return point;
+  };
+  const start=trim(a,1),end=trim(b,-1);
+  if((end.x-start.x)*dx+(end.z-start.z)*dz<.085)return null;
+  return [start.x,start.z,end.x,end.z];
  }
  // Fuse matching endpoints into a single strip with a shared offset on
  // both sides of the bend. Reversing a stroke leaves its shape unchanged.
@@ -302,7 +343,11 @@ class Drawing {
     if(other[0]===other[k]&&other[1]===other[k+1])continue;
     if(line[i]===other[k]&&line[i+1]===other[k+1])other=reverse(other);
     if(line[i]!==other[0]||line[i+1]!==other[1])continue;
-    line=line.concat(other.slice(2));rest.splice(j,1);break;
+    const ax=line[i]-line[i-2],az=line[i+1]-line[i-1];
+    const bx=other[2]-other[0],bz=other[3]-other[1];
+    const straight=ax*bx+az*bz>0&&Math.abs(ax*bz-az*bx)<.000001;
+    line=(straight?line.slice(0,i):line).concat(other.slice(2));
+    rest.splice(j,1);break;
    }
    line=reverse(line);
   }
@@ -379,6 +424,33 @@ class Drawing {
   }
  }
 }
+// In screen space the meadow's two main directions rise one pixel
+// for every two across. Ease into those guides so the tip never jumps
+// when changing direction. Follow a joined wall's own axes first.
+Drawing.guide=function(start,tip,scale,touch){
+ const x=tip.x-start.x,y=(tip.z-start.z)*.5,len=Math.hypot(x,y);
+ if(len<.10)return tip;
+ let best=1,point=tip;
+ const guide=(dx,dz,attached=false)=>{
+  const inv=1/Math.hypot(dx,dz*.5);
+  if(!Number.isFinite(inv))return;
+  const a=dx*inv,b=dz*.5*inv;
+  const gap=x*b-y*a;
+  const radius=Math.min(len*(attached?.17:.133),Math.max(.055,Math.min(.20,(touch?21:16)/scale)));
+  const distance=Math.abs(gap)/radius;
+  if(distance>=best)return;
+  best=distance;
+  const correction=gap*(1-smooth((distance-.56)/.44));
+  point={x:tip.x-b*correction,z:tip.z+2*a*correction};
+ };
+ if(start.line){
+  const {line,leg}=start,dx=line[leg]-line[leg-2],dz=line[leg+1]-line[leg-1];
+  guide(dx,dz,true);guide(-dz,dx,true);
+  if(best<.65)return point;
+ }
+ guide(1,1);guide(1,-1);guide(1,0);guide(0,1);
+ return point;
+};
 function reverse(line){
  const out=[];
  for(let i=line.length-2;i>=0;i-=2)out.push(line[i],line[i+1]);

@@ -10,6 +10,8 @@ body{font:500 13px/1.2 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,s
 #map.remove{cursor:url("./remove.svg") 11 11,crosshair}
 #map.drag{cursor:grabbing}
 #map.pan{cursor:grab}
+#joint{position:absolute;left:0;top:0;width:12px;height:12px;margin:-6px;pointer-events:none;border:2px solid #fffef0;border-radius:50%;background:#5c55368c;box-shadow:0 1px 4px #1e23186b,inset 0 0 1px #312b19;opacity:0;scale:.6;transition:opacity .1s,scale .16s var(--ease)}
+#joint.visible{opacity:1;scale:1}
 button{color:inherit;font:inherit;letter-spacing:inherit;margin:0;display:flex;align-items:center;justify-content:center;cursor:pointer;background:transparent;appearance:none;border:0;padding:0;touch-action:manipulation;transition:background .2s,opacity .18s,transform .24s var(--ease)}
 button:disabled{opacity:.28;cursor:default}
 button:enabled:active{transform:scale(.94)}
